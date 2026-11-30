@@ -147,9 +147,9 @@ export function AgentBadge() {
 
   return (
     <>
-      <button type="button" className="btn agent-badge" popoverTarget={menu} popoverTargetAction="toggle"
+      <button type="button" className="btn agent-badge" title={`Agent ${badgeWord(state)}`} popoverTarget={menu} popoverTargetAction="toggle"
         data-status={status.kind} data-running={running !== null || undefined}>
-        <span className="dot" aria-hidden="true" />Agent {badgeWord(state)}
+        <span className="dot" aria-hidden="true" /><span className="agent-badge-label">Agent {badgeWord(state)}</span>
       </button>
       <div id={menu} popover="auto" className="agent-menu" role="dialog" aria-label="Agent control">
         <p className="agent-status" data-status={status.kind} data-tone={tone(state)}>{statusText(state)}</p>

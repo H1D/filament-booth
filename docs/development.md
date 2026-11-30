@@ -40,6 +40,15 @@ The design note is `docs/design.md`. Read it before changing a module boundary.
 - `tools/viewport/drive.mjs` and `tools/print/drive.mjs` drive the viewport and print pipeline
   dev pages on their own.
 - `tools/check-clean-checkout.sh` builds and tests a fresh checkout of HEAD.
+- `bun tools/ui/welcome-audit.ts [label]` builds the app and measures the welcome splash at eleven
+  viewports in headless Chromium: text and button contrast against the pixels behind them, an
+  Itti-Koch saliency map with predicted fixations, axe-core, focus and keyboard behaviour, layout,
+  once-per-device and timing. It prints a score out of 10 and writes screenshots, saliency maps and
+  `report.json` to `tools/ui/out/welcome/<label>/`.
+
+The welcome splash shows once per device (`booth.welcomed` in localStorage). `?welcome` shows it
+again. Automated browsers (`navigator.webdriver`) skip it, so the drivers above are never blocked by
+it.
 
 Development builds put the live parts on `window.boothDev` for the e2e driver, and `?no-cycles`
 makes the Cycles engine report that it does not fit, to check the raster fallback.
