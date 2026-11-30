@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import { AGX_LOOKS, CLEAN_FILM_OPTICS, DEFAULT_FILM_OPTICS, type AgxLook, type FilmOptics } from "../src/document";
-import { agx, downscaleFrame, isOpticsClean, loadAgx, parseAgx, parseManifest, toneMapFrame, warmthGains, type AgxData, type RadianceFrame } from "../src/film";
+import { agx, downscaleFrame, isOpticsClean, loadAgx, parseAgx, parseManifest, prepareToneMap, toneMapFrame, toneMapRows, warmthGains, type AgxData, type RadianceFrame } from "../src/film";
 import { OPTICS_PRESETS } from "../src/presets";
 
 const LUT_DIR = new URL("../public/lut/", import.meta.url);
@@ -462,5 +462,30 @@ describe("film optics", () => {
     const out = toneMapFrame(f, data, OPTICS_PRESETS["desk-phone"].optics);
     expect(out).toHaveLength(w * h * 4);
     expect(performance.now() - t0).toBeLessThan(2000);
+  });
+});
+
+describe("toneMapRows", () => {
+  // film-parallel.ts tone maps bands of rows on workers; the bytes must be toneMapFrame's.
+  test("bands of rows give toneMapFrame's bytes, with and without optics", () => {
+    const w = 97, h = 61;
+    const rgba = new Float32Array(w * h * 4);
+    let seed = 7;
+    const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+    for (let p = 0; p < w * h; p++) {
+      const a = p % 13 === 0 ? 0 : p % 7 === 0 ? 0.5 : 1;
+      for (let c = 0; c < 3; c++) rgba[p * 4 + c] = rand() * 8 * a;
+      rgba[p * 4 + 3] = a;
+    }
+    const f: RadianceFrame = { width: w, height: h, samples: 1, rgba };
+    const all: FilmOptics = { ...DEFAULT_FILM_OPTICS, chromatic: 0.6, softness: 0.5, glare: 0.7, vignette: 0.4, warmth: 0.3, grain: 0.5 };
+    for (const optics of [CLEAN_FILM_OPTICS, DEFAULT_FILM_OPTICS, all]) {
+      const data = lut("medium-high-contrast");
+      const whole = toneMapFrame(f, data, optics);
+      const banded = new Uint8ClampedArray(w * h * 4);
+      const prep = prepareToneMap(f, optics);
+      for (const [y0, y1] of [[0, 5], [5, 30], [30, 31], [31, h]]) toneMapRows(f, data, optics, prep, y0, y1, banded);
+      expect(banded).toEqual(whole);
+    }
   });
 });

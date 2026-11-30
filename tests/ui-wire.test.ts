@@ -7,10 +7,12 @@ import { compileScene } from "../src/scene";
 import { FakePrint } from "../dev/fakes";
 import type { PrintPort } from "../src/booth";
 import type { SliceSettings } from "../src/document";
-import type { BeadMesh, LoadedPrint, PrintSource } from "../src/print";
+import type { BeadMesh, LoadedPrint, PrintSource, PrintState } from "../src/print";
+
+type LoadedPrintState = PrintState;
 import { Ui } from "../src/ui/store";
 import { PhotoSession } from "../src/ui/photo-session";
-import { agentControl, connectViewport, photoDesk, type ViewportLike } from "../src/ui/wire";
+import { agentControl, connectPhotoPrepare, connectViewport, photoDesk, PREPARE_AFTER_MS, type ViewportLike } from "../src/ui/wire";
 import { boothWith } from "./ui-fixtures";
 
 const scene = compileScene(defaultDocument(), null, 1);
@@ -110,4 +112,35 @@ test("a lite mesh that arrives after another part opened is not shown", async ()
   print.lites[0].resolve(lateLite);
   print.lites[1].resolve(lite);
   await vi.waitFor(() => { expect(viewport.lites).toEqual([lite]); });
+});
+
+test("the next photo gets its head start once the part is ready and the scene has settled", () => {
+  const timers: { fn: () => void; ms: number; live: boolean }[] = [];
+  const schedule = (fn: () => void, ms: number) => {
+    const t = { fn, ms, live: true };
+    timers.push(t);
+    return () => { t.live = false; };
+  };
+  const listeners = new Set<() => void>();
+  const withPart = compileScene(defaultDocument(), null, 2);
+  const booth = {
+    scene: scene as typeof scene,
+    print: { status: "empty" } as LoadedPrintState,
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+  };
+  const prepare = vi.fn();
+  const stop = connectPhotoPrepare(booth, { prepare }, schedule);
+  expect(timers.length).toBe(0);
+  // A ready part: armed, and every change re-arms, so only the last timer is live.
+  booth.scene = { ...withPart, part: {} as NonNullable<typeof scene.part> };
+  booth.print = { status: "ready", loaded: {} as LoadedPrint };
+  for (const fn of listeners) fn();
+  for (const fn of listeners) fn();
+  const live = timers.filter((t) => t.live);
+  expect(live.length).toBe(1);
+  expect(live[0].ms).toBe(PREPARE_AFTER_MS);
+  live[0].fn();
+  expect(prepare).toHaveBeenCalledWith(booth.scene);
+  stop();
+  expect(listeners.size).toBe(0);
 });

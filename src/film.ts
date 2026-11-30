@@ -36,6 +36,9 @@
  */
 import { AGX_LOOKS, CLEAN_FILM_OPTICS, type AgxLook, type FilmOptics } from "./document";
 import type { FilmSection } from "./scene";
+// film-parallel.ts imports this module back; neither uses the other while loading.
+import { toneMapFrameParallel } from "./film-parallel";
+import { measureStage } from "./photo/timing";
 
 /**
  * Shared physical constants for lens and sensor imperfections, read by both
@@ -300,10 +303,10 @@ function hash01(x: number, y: number, seed: number): number {
 const triNoise = (x: number, y: number, seed: number): number => hash01(x, y, seed) + hash01(x, y, seed + 17) - 1;
 
 /** Un-premultiplied, finite linear RGB buffer (3 floats/pixel) plus clamped alpha. */
-function unpackLinearRgb(frame: RadianceFrame): { rgb: Float32Array; alpha: Float32Array } {
+function unpackLinearRgb(frame: RadianceFrame, alloc: (length: number) => Float32Array = (length) => new Float32Array(length)): { rgb: Float32Array; alpha: Float32Array } {
   const n = frame.width * frame.height;
-  const rgb = new Float32Array(n * 3);
-  const alpha = new Float32Array(n);
+  const rgb = alloc(n * 3);
+  const alpha = alloc(n);
   for (let p = 0; p < n; p++) {
     const i = p * 4;
     const a = clamp01(finite0(frame.rgba[i + 3]));
@@ -401,7 +404,7 @@ function boxBlurRgb(buf: Float32Array, w: number, h: number, radius: number, pas
   return src;
 }
 
-interface GlareBuffers {
+export interface GlareBuffers {
   readonly tight: Float32Array;
   readonly tw: number;
   readonly th: number;
@@ -445,17 +448,47 @@ function buildGlare(linearRgb: Float32Array, w: number, h: number): GlareBuffers
 }
 
 /**
+ * What a tone map of a frame with optics needs from the whole frame before any
+ * one row: the un-premultiplied linear RGB the spatial effects sample, and the
+ * glare pyramids. Null fields when the optics need neither.
+ */
+export interface ToneMapPrep {
+  readonly unpacked: { readonly rgb: Float32Array; readonly alpha: Float32Array } | null;
+  readonly glare: GlareBuffers | null;
+}
+
+/** The whole-frame part of a tone map. `alloc` lets a caller put the big buffers in shared memory. */
+export function prepareToneMap(frame: RadianceFrame, optics: FilmOptics = CLEAN_FILM_OPTICS, alloc?: (length: number) => Float32Array): ToneMapPrep {
+  if (isOpticsClean(optics)) return { unpacked: null, glare: null };
+  const needsSpatial = optics.chromatic > 0 || optics.softness > 0 || optics.glare > 0;
+  const unpacked = needsSpatial ? unpackLinearRgb(frame, alloc) : null;
+  const glare = optics.glare > 0 && unpacked !== null ? buildGlare(unpacked.rgb, frame.width, frame.height) : null;
+  return { unpacked, glare };
+}
+
+/**
  * The whole frame to 8-bit sRGB RGBA, straight (not premultiplied) alpha as
  * canvases and PNG want it. Non-finite samples read as 0.
  * When `optics` has all zeros (the default), runs the clean AgX path untouched.
  */
 export function toneMapFrame(frame: RadianceFrame, lut: AgxData, optics: FilmOptics = CLEAN_FILM_OPTICS): Uint8ClampedArray {
-  const map = toneMapper(lut);
   const out = new Uint8ClampedArray(frame.width * frame.height * 4);
+  toneMapRows(frame, lut, optics, prepareToneMap(frame, optics), 0, frame.height, out);
+  return out;
+}
+
+/**
+ * Rows [y0, y1) of the tone map into `out` (the whole frame's RGBA8). Every
+ * pixel depends only on the frame, `prep` and its own coordinates, so any split
+ * of the rows gives the bytes toneMapFrame gives.
+ */
+export function toneMapRows(frame: RadianceFrame, lut: AgxData, optics: FilmOptics, prep: ToneMapPrep, y0: number, y1: number, out: Uint8ClampedArray): void {
+  const map = toneMapper(lut);
   const rgb = [0, 0, 0];
 
   if (isOpticsClean(optics)) {
-    for (let i = 0; i < out.length; i += 4) {
+    const end = y1 * frame.width * 4;
+    for (let i = y0 * frame.width * 4; i < end; i += 4) {
       const a = clamp01(finite0(frame.rgba[i + 3]));
       if (a === 0) continue; // transparent black
       const k = 1 / a;
@@ -465,13 +498,11 @@ export function toneMapFrame(frame: RadianceFrame, lut: AgxData, optics: FilmOpt
       out[i + 2] = Math.round(rgb[2] * 255);
       out[i + 3] = Math.round(a * 255);
     }
-    return out;
+    return;
   }
 
   const { width: w, height: h } = frame;
-  const needsSpatial = optics.chromatic > 0 || optics.softness > 0 || optics.glare > 0;
-  const unpacked = needsSpatial ? unpackLinearRgb(frame) : null;
-  const glare = optics.glare > 0 && unpacked !== null ? buildGlare(unpacked.rgb, w, h) : null;
+  const { unpacked, glare } = prep;
   const [wbR, wbG, wbB] = optics.warmth !== 0 ? warmthGains(optics.warmth) : [1, 1, 1];
   const vigK = optics.vignette * OPTICS_CONSTANTS.vignetteMaxK;
   const caScale = optics.chromatic * OPTICS_CONSTANTS.chromaticMaxFrac;
@@ -480,7 +511,7 @@ export function toneMapFrame(frame: RadianceFrame, lut: AgxData, optics: FilmOpt
   const sampleA = [0, 0, 0];
   const sampleB = [0, 0, 0];
 
-  for (let y = 0; y < h; y++) {
+  for (let y = y0; y < y1; y++) {
     const v = (y + 0.5) / h;
     const ny = v - 0.5;
     for (let x = 0; x < w; x++) {
@@ -573,7 +604,6 @@ export function toneMapFrame(frame: RadianceFrame, lut: AgxData, optics: FilmOpt
       out[i + 3] = Math.round(a * 255);
     }
   }
-  return out;
 }
 
 /** Box-filtered copy whose long edge is at most `maxEdgePx`, averaged in linear light. */
@@ -617,9 +647,15 @@ function paint(width: number, height: number, rgba: Uint8ClampedArray): Offscree
  * Denoising happens before this, in the photo desk (src/photo/denoise.ts).
  */
 export async function develop(frame: RadianceFrame, film: FilmSection): Promise<Blob> {
-  const rgba = toneMapFrame(frame, await loadAgx(film.look), film.optics);
+  const lut = await loadAgx(film.look);
+  const tToneMap = performance.now();
+  const rgba = await toneMapFrameParallel(frame, lut, film.optics);
   if (!film.transparent) for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
-  return paint(frame.width, frame.height, rgba).convertToBlob({ type: "image/png" });
+  measureStage("tonemap", tToneMap);
+  const tEncode = performance.now();
+  const png = await paint(frame.width, frame.height, rgba).convertToBlob({ type: "image/png" });
+  measureStage("encode", tEncode);
+  return png;
 }
 
 /** A quick displayable version of a partial frame, for progress. Same AgX and optics, no denoise. `lut` is loadAgx(look). */

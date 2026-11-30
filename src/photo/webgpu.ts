@@ -8,17 +8,20 @@
  * BVH in ~0 ms.
  */
 import { hiddenFacesSettled } from "../print";
-import type { BackdropSection, BeadMaterial, PartSection, PropItem } from "../scene";
+import type { BackdropSection, BeadMaterial, PartSection, PropItem, Scene } from "../scene";
 import { decodeRgbe, partNormals, partRoughness, pathTangents, plateMask, visiblePart, visibleTriangles, type WorldImage } from "./cycles-upload";
 import type { PhotoEngine } from "./photo";
 import { BVH_NODE_WORDS, buildBvhParallel, buildBvhSync, type BvhData } from "./webgpu-bvh";
 import { PATH_TRACE_WGSL, RESOLVE_WGSL } from "./webgpu-shader";
+import { measureStage } from "./timing";
 import { buildBlackmanHarrisCdf, buildHdrCdf, GGX_TABLE_FLOATS, packGgxTables, type HdrImportanceData } from "./webgpu-tables";
 
 const BASE = import.meta.env.BASE_URL;
 export const IDLE_MS = 120_000;
 const TILE_SIZE = 512;
 const PASS_INTERVAL_MS = 450;
+/** Samples queued on the GPU ahead of the page. Two keep it busy while the page reads back a pass. */
+const SAMPLES_IN_FLIGHT = 2;
 
 const USAGE = { MAP_READ: 0x1, COPY_SRC: 0x4, COPY_DST: 0x8, UNIFORM: 0x40, STORAGE: 0x80 } as const;
 const MAP_MODE_READ = 0x1;
@@ -102,9 +105,11 @@ interface CacheState {
 const alignUp = (n: number, a: number) => Math.ceil(n / a) * a;
 
 /** Float32 to IEEE 754 binary16 bits (round-to-nearest-even). */
+const halfScratchF32 = new Float32Array(1);
+const halfScratchU32 = new Uint32Array(halfScratchF32.buffer);
 function floatToHalf(value: number): number {
-  const f32 = Float32Array.of(value);
-  const u32 = new Uint32Array(f32.buffer)[0];
+  halfScratchF32[0] = value;
+  const u32 = halfScratchU32[0];
   const sign = (u32 >>> 16) & 0x8000;
   const exp = (u32 >>> 23) & 0xff;
   const mant = u32 & 0x7fffff;
@@ -322,6 +327,23 @@ function loadHdrImage(hdrId: string): Promise<WorldImage> {
   return pending;
 }
 
+/** Whether two scenes need the same cached GPU resources (part BVH and shading, studio, world). */
+function samePreparedWork(a: Scene, b: Scene): boolean {
+  return a.part?.mesh === b.part?.mesh && a.part?.material.layers === b.part?.material.layers
+    && a.part?.material.speedGain === b.part?.material.speedGain
+    && a.backdrop === b.backdrop && a.props === b.props && a.world.hdrId === b.world.hdrId;
+}
+
+/** `work`, or a rejection with the abort reason as soon as `signal` is cancelled. "finish" does not cancel. */
+function untilCancelled<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted && signal.reason !== "finish") return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => { if (signal.reason !== "finish") reject(signal.reason); };
+    signal.addEventListener("abort", onAbort);
+    work.then(resolve, reject).finally(() => { signal.removeEventListener("abort", onAbort); });
+  });
+}
+
 export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
   let runtime: Promise<GpuRuntime> | null = null;
   const cache: CacheState = { partBlas: null, partShading: null, studio: null, hdr: null, timer: null };
@@ -419,6 +441,151 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
     return runtime;
   };
 
+  /**
+   * Makes the cached part BVH, part shading vertices, studio and world match `scene`, building and
+   * uploading only what changed. Runs one at a time (see `serialized`), for a render or for prepare.
+   */
+  const ensureResources = async (scene: Scene, rt: GpuRuntime, signal: AbortSignal): Promise<{ bvhMs: number; bvhCached: boolean }> => {
+    const { device } = rt;
+    if (scene.part) await hiddenFacesSettled(scene.part.mesh);
+    const hidden = scene.part?.mesh.hidden;
+    const triCount = scene.part ? visibleTriangles(scene.part.mesh) : 0;
+    const maxLeaf = rt.maxBindingBytes >= 512 * 1024 * 1024 ? 4 : rt.maxBindingBytes >= 256 * 1024 * 1024 ? 6 : 8;
+    let bvhMs = 0;
+    let bvhCached = false;
+    // 1. Part BLAS and 2. part shading vertices. The BVH builds in workers while the page packs
+    // the shading vertices, and both use one copy of the visible part.
+    if (scene.part) {
+      const part = scene.part;
+      let vis: PartSection["mesh"] | null = null;
+      const visible = () => {
+        if (vis === null) {
+          const tVis = performance.now();
+          vis = visiblePart(part.mesh);
+          measureStage("visible", tVis);
+        }
+        return vis;
+      };
+      let pendingBvh: { readonly vis: PartSection["mesh"]; readonly build: Promise<BvhData>; readonly startedAt: number } | null = null;
+      if (cache.partBlas && cache.partBlas.mesh === part.mesh && cache.partBlas.hidden === hidden) {
+        bvhCached = true;
+      } else {
+        if (cache.partBlas) {
+          cache.partBlas.posBuf.destroy();
+          cache.partBlas.trisBuf.destroy();
+          cache.partBlas.nodesBuf.destroy();
+          cache.partBlas = null;
+        }
+        const v = visible();
+        const startedAt = performance.now();
+        const build = buildBvhParallel(v.position, v.index, { maxLeaf, signal });
+        // Awaited below; if packing throws first, the build's own failure is not the one to report.
+        build.catch(() => {});
+        pendingBvh = { vis: v, build, startedAt };
+      }
+
+      const mat = part.material;
+      if (!(cache.partShading && cache.partShading.mesh === part.mesh && cache.partShading.hidden === hidden
+        && cache.partShading.layers === mat.layers && cache.partShading.speedGain === mat.speedGain)) {
+        if (cache.partShading) {
+          cache.partShading.vertsBuf.destroy();
+          cache.partShading = null;
+        }
+        const tPack = performance.now();
+        const packed = packPartVerts(visible(), mat);
+        measureStage("pack-verts", tPack);
+        cache.partShading = {
+          mesh: part.mesh, hidden, layers: mat.layers, speedGain: mat.speedGain,
+          vertsBuf: uploadStorage(device, packed), bytes: packed.byteLength,
+        };
+      }
+
+      if (pendingBvh !== null) {
+        const bvh = await pendingBvh.build;
+        bvhMs = performance.now() - pendingBvh.startedAt;
+        measureStage("bvh", pendingBvh.startedAt);
+        if (bvh.nodes.byteLength > rt.maxBindingBytes) {
+          throw new Error(`part BVH (${(bvh.nodes.byteLength / 1048576).toFixed(0)} MiB) exceeds GPU storage binding limit`);
+        }
+        const posBuf = uploadStorage(device, pendingBvh.vis.position);
+        const trisBuf = uploadStorage(device, bvh.reorderedIndices);
+        const nodesBuf = uploadStorage(device, bvh.nodes);
+        cache.partBlas = {
+          mesh: part.mesh, hidden, triCount, nodeCount: bvh.nodeCount, triOrder: bvh.triOrder,
+          posBuf, trisBuf, nodesBuf,
+          posBytes: pendingBvh.vis.position.byteLength, trisBytes: bvh.reorderedIndices.byteLength, nodesBytes: bvh.nodes.byteLength,
+        };
+      }
+    } else {
+      // Empty dummy part buffers when scene.part === null
+      bvhCached = true;
+    }
+
+    // 3. Studio BLAS
+    if (!(cache.studio && cache.studio.backdrop === scene.backdrop && cache.studio.props === scene.props)) {
+      if (cache.studio) {
+        cache.studio.buf.destroy();
+        cache.studio = null;
+      }
+      const tStudio = performance.now();
+      const st = buildStudioData(scene.backdrop, scene.props);
+      measureStage("studio", tStudio);
+      cache.studio = {
+        backdrop: scene.backdrop, props: scene.props,
+        buf: uploadStorage(device, st.u32),
+        trisOff: st.trisOff, posOff: st.posOff, normOff: st.normOff, matsOff: st.matsOff,
+        bytes: st.u32.byteLength,
+      };
+    }
+
+    // 4. HDR World + CDF
+    if (!(cache.hdr && cache.hdr.hdrId === scene.world.hdrId)) {
+      if (cache.hdr) {
+        cache.hdr.buf.destroy();
+        cache.hdr = null;
+      }
+      const tHdr = performance.now();
+      const worldImg = await loadHdrImage(scene.world.hdrId);
+      const hdrData: HdrImportanceData = buildHdrCdf(worldImg);
+      const totalF = hdrData.rgba.length + hdrData.marginalCdf.length + hdrData.condCdf.length + hdrData.pdfMap.length;
+      const packedHdr = new Float32Array(totalF);
+      let at = 0;
+      packedHdr.set(hdrData.rgba, at); at += hdrData.rgba.length;
+      packedHdr.set(hdrData.marginalCdf, at); at += hdrData.marginalCdf.length;
+      packedHdr.set(hdrData.condCdf, at); at += hdrData.condCdf.length;
+      packedHdr.set(hdrData.pdfMap, at);
+      let envPower = 0;
+      const dTheta = Math.PI / hdrData.height;
+      const dPhi = (2 * Math.PI) / hdrData.width;
+      for (let y = 0; y < hdrData.height; y++) {
+        const sinT = Math.sin(((y + 0.5) * Math.PI) / hdrData.height);
+        const rowW = sinT * dTheta * dPhi * 0.5;
+        for (let x = 0; x < hdrData.width; x++) {
+          const o = (y * hdrData.width + x) * 4;
+          const lum = (hdrData.rgba[o] + hdrData.rgba[o + 1] + hdrData.rgba[o + 2]) * (1 / 3);
+          envPower += lum * rowW;
+        }
+      }
+      cache.hdr = {
+        hdrId: scene.world.hdrId, width: hdrData.width, height: hdrData.height,
+        envPower, buf: uploadStorage(device, packedHdr), bytes: packedHdr.byteLength,
+      };
+      measureStage("hdr", tHdr);
+    }
+
+    return { bvhMs, bvhCached };
+  };
+
+  /** Resource work runs one job at a time, so a render that arrives during a prepare reuses its result. */
+  let resourceQueue: Promise<unknown> = Promise.resolve();
+  const serialized = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = resourceQueue.then(work, work);
+    resourceQueue = run.catch(() => {});
+    return run;
+  };
+  let rendering = 0;
+  let preparing: { readonly scene: Scene; readonly controller: AbortController } | null = null;
+
   return {
     id: "webgpu",
     fits: async (scene) => {
@@ -448,17 +615,45 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         return { reason: error instanceof Error ? error.message : String(error) };
       }
     },
+    prepare: async (scene) => {
+      if (rendering > 0 || scene.part === null) return;
+      if (preparing !== null) {
+        if (samePreparedWork(preparing.scene, scene)) return;
+        preparing.controller.abort("superseded");
+      }
+      const controller = new AbortController();
+      const mine = { scene, controller };
+      preparing = mine;
+      try {
+        const rt = await getRuntime();
+        await serialized(async () => {
+          // A render that started since owns the cache; it builds what it needs itself.
+          if (rendering > 0 || controller.signal.aborted) return;
+          cancelEviction();
+          const t0 = performance.now();
+          await ensureResources(scene, rt, controller.signal);
+          measureStage("prepare", t0);
+        });
+      } catch {
+        // Preparing is only ever a head start. The photo builds whatever is missing.
+      } finally {
+        if (preparing === mine) preparing = null;
+        if (runtime !== null && rendering === 0 && (cache.partBlas || cache.partShading || cache.studio || cache.hdr)) scheduleEviction();
+      }
+    },
     render: async (scene, onPass, signal) => {
       if (signal.aborted && signal.reason !== "finish") throw signal.reason;
       const tStart = performance.now();
       const rt = await getRuntime();
       const { device } = rt;
       if (scene.part) await hiddenFacesSettled(scene.part.mesh);
+      measureStage("gpu-ready", tStart);
       if (signal.aborted && signal.reason !== "finish") throw signal.reason;
 
-      const hidden = scene.part?.mesh.hidden;
       const triCount = scene.part ? visibleTriangles(scene.part.mesh) : 0;
-      const maxLeaf = rt.maxBindingBytes >= 512 * 1024 * 1024 ? 4 : rt.maxBindingBytes >= 256 * 1024 * 1024 ? 6 : 8;
+      // A prepare for another scene would only hold this render up, and none may change the cache under it.
+      if (preparing !== null && !samePreparedWork(preparing.scene, scene)) preparing.controller.abort("superseded");
+      rendering++;
 
       let bvhMs = 0;
       let bvhCached = false;
@@ -482,101 +677,12 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       let readNrmBuf: GPUBuffer | null = null;
 
       try {
-        // 1. Part BLAS
-        if (scene.part) {
-          if (cache.partBlas && cache.partBlas.mesh === scene.part.mesh && cache.partBlas.hidden === hidden) {
-            bvhCached = true;
-          } else {
-            if (cache.partBlas) {
-              cache.partBlas.posBuf.destroy();
-              cache.partBlas.trisBuf.destroy();
-              cache.partBlas.nodesBuf.destroy();
-              cache.partBlas = null;
-            }
-            const vis = visiblePart(scene.part.mesh);
-            const tBvh0 = performance.now();
-            const bvh: BvhData = await buildBvhParallel(vis.position, vis.index, { maxLeaf, signal });
-            bvhMs = performance.now() - tBvh0;
-            if (bvh.nodes.byteLength > rt.maxBindingBytes) {
-              throw new Error(`part BVH (${(bvh.nodes.byteLength / 1048576).toFixed(0)} MiB) exceeds GPU storage binding limit`);
-            }
-            const posBuf = uploadStorage(device, vis.position);
-            const trisBuf = uploadStorage(device, bvh.reorderedIndices);
-            const nodesBuf = uploadStorage(device, bvh.nodes);
-            cache.partBlas = {
-              mesh: scene.part.mesh, hidden, triCount, nodeCount: bvh.nodeCount, triOrder: bvh.triOrder,
-              posBuf, trisBuf, nodesBuf,
-              posBytes: vis.position.byteLength, trisBytes: bvh.reorderedIndices.byteLength, nodesBytes: bvh.nodes.byteLength,
-            };
-          }
-
-          // 2. Part Shading Vertices
-          const mat = scene.part.material;
-          if (!(cache.partShading && cache.partShading.mesh === scene.part.mesh && cache.partShading.hidden === hidden
-            && cache.partShading.layers === mat.layers && cache.partShading.speedGain === mat.speedGain)) {
-            if (cache.partShading) {
-              cache.partShading.vertsBuf.destroy();
-              cache.partShading = null;
-            }
-            const vis = visiblePart(scene.part.mesh);
-            const packed = packPartVerts(vis, mat);
-            cache.partShading = {
-              mesh: scene.part.mesh, hidden, layers: mat.layers, speedGain: mat.speedGain,
-              vertsBuf: uploadStorage(device, packed), bytes: packed.byteLength,
-            };
-          }
-        } else {
-          // Empty dummy part buffers when scene.part === null
-          bvhCached = true;
-        }
-
-        // 3. Studio BLAS
-        if (!(cache.studio && cache.studio.backdrop === scene.backdrop && cache.studio.props === scene.props)) {
-          if (cache.studio) {
-            cache.studio.buf.destroy();
-            cache.studio = null;
-          }
-          const st = buildStudioData(scene.backdrop, scene.props);
-          cache.studio = {
-            backdrop: scene.backdrop, props: scene.props,
-            buf: uploadStorage(device, st.u32),
-            trisOff: st.trisOff, posOff: st.posOff, normOff: st.normOff, matsOff: st.matsOff,
-            bytes: st.u32.byteLength,
-          };
-        }
-
-        // 4. HDR World + CDF
-        if (!(cache.hdr && cache.hdr.hdrId === scene.world.hdrId)) {
-          if (cache.hdr) {
-            cache.hdr.buf.destroy();
-            cache.hdr = null;
-          }
-          const worldImg = await loadHdrImage(scene.world.hdrId);
-          const hdrData: HdrImportanceData = buildHdrCdf(worldImg);
-          const totalF = hdrData.rgba.length + hdrData.marginalCdf.length + hdrData.condCdf.length + hdrData.pdfMap.length;
-          const packedHdr = new Float32Array(totalF);
-          let at = 0;
-          packedHdr.set(hdrData.rgba, at); at += hdrData.rgba.length;
-          packedHdr.set(hdrData.marginalCdf, at); at += hdrData.marginalCdf.length;
-          packedHdr.set(hdrData.condCdf, at); at += hdrData.condCdf.length;
-          packedHdr.set(hdrData.pdfMap, at);
-          let envPower = 0;
-          const dTheta = Math.PI / hdrData.height;
-          const dPhi = (2 * Math.PI) / hdrData.width;
-          for (let y = 0; y < hdrData.height; y++) {
-            const sinT = Math.sin(((y + 0.5) * Math.PI) / hdrData.height);
-            const rowW = sinT * dTheta * dPhi * 0.5;
-            for (let x = 0; x < hdrData.width; x++) {
-              const o = (y * hdrData.width + x) * 4;
-              const lum = (hdrData.rgba[o] + hdrData.rgba[o + 1] + hdrData.rgba[o + 2]) * (1 / 3);
-              envPower += lum * rowW;
-            }
-          }
-          cache.hdr = {
-            hdrId: scene.world.hdrId, width: hdrData.width, height: hdrData.height,
-            envPower, buf: uploadStorage(device, packedHdr), bytes: packedHdr.byteLength,
-          };
-        }
+        const resources = await untilCancelled(serialized(() => ensureResources(scene, rt, signal)), signal);
+        bvhMs = resources.bvhMs;
+        bvhCached = resources.bvhCached;
+        if (cache.studio === null || cache.hdr === null) throw new Error("the studio or world did not upload");
+        const studio = cache.studio;
+        const hdrCache = cache.hdr;
 
         // 5. Aux buffer: GGX LUTs + Blackman-Harris CDF + Emitters
         const bhCdf = buildBlackmanHarrisCdf(scene.film.filterWidthPx, 65);
@@ -682,8 +788,8 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
             { binding: 2, resource: { buffer: partVertsBuf } },
             { binding: 3, resource: { buffer: partTrisBuf } },
             { binding: 4, resource: { buffer: partNodesBuf } },
-            { binding: 5, resource: { buffer: cache.studio.buf } },
-            { binding: 6, resource: { buffer: cache.hdr.buf } },
+            { binding: 5, resource: { buffer: studio.buf } },
+            { binding: 6, resource: { buffer: hdrCache.buf } },
             { binding: 7, resource: { buffer: auxBuf } },
             { binding: 8, resource: { buffer: accumBuf } },
           ],
@@ -708,9 +814,9 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         pU32[11] = scene.film.transparent ? 1 : 0;
         pU32[12] = scene.part ? 1 : 0; pU32[13] = hasSc ? 1 : 0;
         pU32[14] = scene.lights.floorCards ? 1 : 0; pU32[15] = emitters.length;
-        pU32[16] = cache.studio.trisOff; pU32[17] = cache.studio.posOff; pU32[18] = cache.studio.normOff; pU32[19] = cache.studio.matsOff;
+        pU32[16] = studio.trisOff; pU32[17] = studio.posOff; pU32[18] = studio.normOff; pU32[19] = studio.matsOff;
         pU32[20] = bhOff; pU32[21] = emOff; pU32[22] = bhCdf.length; pU32[23] = 0;
-        pU32[24] = cache.hdr.width; pU32[25] = cache.hdr.height;
+        pU32[24] = hdrCache.width; pU32[25] = hdrCache.height;
 
         pF32[28] = scene.film.clampDirect; pF32[29] = scene.film.clampIndirect; pF32[30] = scene.film.filterWidthPx; pF32[31] = totalEmitterWeightStudio;
         pF32[32] = cam.position[0]; pF32[33] = cam.position[1]; pF32[34] = cam.position[2]; pF32[35] = cam.fovYRad;
@@ -718,7 +824,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         pF32[40] = up[0]; pF32[41] = up[1]; pF32[42] = up[2]; pF32[43] = cam.focusDistanceM;
         pF32[44] = fwd[0]; pF32[45] = fwd[1]; pF32[46] = fwd[2]; pF32[47] = cam.clipStartM;
         pF32[48] = scene.world.strength; pF32[49] = scene.world.rotationRad;
-        pF32[50] = scene.world.strength * cache.hdr.envPower; pF32[51] = totalEmitterWeightPart;
+        pF32[50] = scene.world.strength * hdrCache.envPower; pF32[51] = totalEmitterWeightPart;
 
         const pMat = scene.part?.material;
         pF32[52] = pMat?.baseColor[0] ?? 0.5; pF32[53] = pMat?.baseColor[1] ?? 0.5;
@@ -738,6 +844,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         pF32[107] = 0;
 
         const uploadMs = performance.now() - tUpload0;
+        measureStage("setup", tUpload0);
         const tSample0 = performance.now();
 
         const rgbaOut = new Float32Array(npix * 4);
@@ -775,47 +882,82 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
           return null;
         };
 
-        let finishing = signal.aborted && signal.reason === "finish";
-        for (let s = 0; s < samples; s++) {
-          if (signal.aborted) {
-            if (signal.reason === "finish" && doneSamples > 0) { finishing = true; break; }
-            if (signal.reason !== "finish") throw signal.reason;
-          }
-          for (let ty = 0; ty < height; ty += TILE_SIZE) {
-            const th = Math.min(TILE_SIZE, height - ty);
-            for (let tx = 0; tx < width; tx += TILE_SIZE) {
-              const tw = Math.min(TILE_SIZE, width - tx);
-              if (signal.aborted && signal.reason !== "finish") throw signal.reason;
-              pU32[2] = tx; pU32[3] = ty;
-              pU32[4] = tw; pU32[5] = th;
-              pU32[6] = s;
-              device.queue.writeBuffer(traceUniformBuf, 0, paramsAb);
-              const enc = device.createCommandEncoder();
-              const pass = enc.beginComputePass();
-              pass.setPipeline(rt.tracePipeline);
-              pass.setBindGroup(0, traceBg);
-              pass.dispatchWorkgroups(Math.ceil(tw / 8), Math.ceil(th / 8), 1);
-              pass.end();
-              device.queue.submit([enc.finish()]);
-              await device.queue.onSubmittedWorkDone();
-            }
-          }
-          doneSamples = s + 1;
-          const now = performance.now();
-          if (doneSamples < samples && !finishing && (doneSamples === 1 || now - lastPassAt >= PASS_INTERVAL_MS)) {
-            await resolveAndRead(doneSamples, false);
+        // The GPU keeps up to SAMPLES_IN_FLIGHT samples queued, so it never waits for the page between
+        // tiles or samples. A refining pass is resolved in queue order after the samples it holds and read
+        // back while later samples run; the next one is not started until it has been handed over.
+        const inFlight: Promise<unknown>[] = [];
+        let preview: Promise<void> | null = null;
+        let previewClosed = false;
+        const startPreview = (sampleCount: number) => {
+          const rUni = new Uint32Array([width, height, sampleCount, hasSc ? 1 : 0]);
+          device.queue.writeBuffer(resolveUniformBuf, 0, rUni);
+          const enc = device.createCommandEncoder();
+          const pass = enc.beginComputePass();
+          pass.setPipeline(rt.resolvePipeline);
+          pass.setBindGroup(0, resolveBg);
+          pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8), 1);
+          pass.end();
+          enc.copyBufferToBuffer(outRgbaBuf!, 0, readRgbaBuf!, 0, frameBytes);
+          device.queue.submit([enc.finish()]);
+          const read = readRgbaBuf!;
+          preview = read.mapAsync(MAP_MODE_READ).then(() => {
+            if (previewClosed) return;
+            rgbaOut.set(new Float32Array(read.getMappedRange()));
+            read.unmap();
             lastPassAt = performance.now();
             if (!signal.aborted || signal.reason === "finish") {
-              onPass({ width, height, samples: doneSamples, rgba: rgbaOut }, doneSamples / samples);
+              onPass({ width, height, samples: sampleCount, rgba: rgbaOut }, sampleCount / samples);
             }
+          }, () => {}).finally(() => { preview = null; });
+        };
+
+        let finishing = signal.aborted && signal.reason === "finish";
+        try {
+          for (let s = 0; s < samples; s++) {
+            if (signal.aborted) {
+              if (signal.reason === "finish" && doneSamples > 0) { finishing = true; break; }
+              if (signal.reason !== "finish") throw signal.reason;
+            }
+            for (let ty = 0; ty < height; ty += TILE_SIZE) {
+              const th = Math.min(TILE_SIZE, height - ty);
+              for (let tx = 0; tx < width; tx += TILE_SIZE) {
+                const tw = Math.min(TILE_SIZE, width - tx);
+                if (signal.aborted && signal.reason !== "finish") throw signal.reason;
+                pU32[2] = tx; pU32[3] = ty;
+                pU32[4] = tw; pU32[5] = th;
+                pU32[6] = s;
+                device.queue.writeBuffer(traceUniformBuf, 0, paramsAb);
+                const enc = device.createCommandEncoder();
+                const pass = enc.beginComputePass();
+                pass.setPipeline(rt.tracePipeline);
+                pass.setBindGroup(0, traceBg);
+                pass.dispatchWorkgroups(Math.ceil(tw / 8), Math.ceil(th / 8), 1);
+                pass.end();
+                device.queue.submit([enc.finish()]);
+              }
+            }
+            doneSamples = s + 1;
+            inFlight.push(device.queue.onSubmittedWorkDone());
+            if (inFlight.length >= SAMPLES_IN_FLIGHT) await inFlight.shift();
+            if (signal.aborted && signal.reason !== "finish") throw signal.reason;
+            const now = performance.now();
+            if (doneSamples < samples && !finishing && preview === null && (doneSamples === 1 || now - lastPassAt >= PASS_INTERVAL_MS)) {
+              startPreview(doneSamples);
+            }
+            if (signal.aborted && signal.reason === "finish") break;
           }
-          if (signal.aborted && signal.reason === "finish") break;
+          // The final resolve below reuses the readback buffer, so a refining pass still in flight lands first.
+          await (preview ?? Promise.resolve());
+        } finally {
+          previewClosed = true;
         }
 
         const samplingMs = performance.now() - tSample0;
+        measureStage("sampling", tSample0);
         const tRead0 = performance.now();
         const guides = await resolveAndRead(Math.max(1, doneSamples), true);
         const readbackMs = performance.now() - tRead0;
+        measureStage("readback", tRead0);
 
         scopesOpen = false;
         const [validation, oom] = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
@@ -852,7 +994,8 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         readRgbaBuf?.destroy();
         readAlbBuf?.destroy();
         readNrmBuf?.destroy();
-        if (runtime !== null && (cache.partBlas || cache.partShading || cache.studio || cache.hdr)) {
+        rendering--;
+        if (runtime !== null && rendering === 0 && (cache.partBlas || cache.partShading || cache.studio || cache.hdr)) {
           scheduleEviction();
         }
       }

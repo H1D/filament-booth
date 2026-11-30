@@ -18,6 +18,7 @@ import { webgpuEngine, type WebGpuEngineOptions } from "../photo/webgpu";
 import type { BeadMesh, LoadedPrint } from "../print";
 import type { Viewport, ViewportEvents } from "../viewport/viewport";
 import type { Scene } from "../scene";
+import { setTimer, type Schedule } from "../schedule";
 import { encodeShareUrl } from "../share";
 import type { PhotoSession } from "./photo-session";
 import type { Ui } from "./store";
@@ -86,6 +87,30 @@ export function connectPhotos(booth: Booth, photos: PhotoSession): () => void {
     photos.keepScenePhotos(now === part ? booth.scenes.map((s) => s.id) : []);
     part = now;
   });
+}
+
+/** How long the scene must stay unchanged before the next photo gets its head start. */
+export const PREPARE_AFTER_MS = 1000;
+
+/**
+ * Gives the next photo a head start (PhotoDesk.prepare) once a part is ready and the scene has
+ * stayed unchanged for PREPARE_AFTER_MS, so PHOTO need not wait for the BVH and the rest.
+ * Returns the function that disconnects it.
+ */
+export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "print">, desk: Pick<PhotoDesk, "prepare">, schedule: Schedule = setTimer): () => void {
+  let cancel: (() => void) | null = null;
+  const arm = () => {
+    cancel?.();
+    cancel = null;
+    if (booth.scene.part === null || booth.print.status !== "ready") return;
+    cancel = schedule(() => {
+      cancel = null;
+      if (booth.scene.part !== null && booth.print.status === "ready") desk.prepare(booth.scene);
+    }, PREPARE_AFTER_MS);
+  };
+  arm();
+  const stop = booth.subscribe(arm);
+  return () => { stop(); cancel?.(); };
 }
 
 /** Orbiting and focus picks become document edits. A pick ends the focus tool, so the next click orbits again. */

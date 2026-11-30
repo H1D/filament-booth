@@ -80,6 +80,8 @@ interface Shot {
   readonly identical: boolean;
   readonly psnrDb: number;
   readonly maxAbs: number;
+  /** The app's own photo:<stage> User Timing measures, in ms, summed per stage. */
+  readonly stages: Record<string, number>;
 }
 
 /** Drops a real file on the window the way a desktop drag does. */
@@ -101,7 +103,7 @@ async function drop(page: Page, path: string): Promise<void> {
 }
 
 /** Presses PHOTO and times its phases in the page. */
-async function photo(page: Page): Promise<{ marks: { state: string; t: number }[]; t0: number }> {
+async function photo(page: Page): Promise<{ marks: { state: string; t: number }[]; t0: number; stages: Record<string, number> }> {
   await page.evaluate(() => {
     const el = () => document.querySelector(".photo-card .state")?.textContent ?? "";
     const marks: { state: string; t: number }[] = [];
@@ -116,6 +118,7 @@ async function photo(page: Page): Promise<{ marks: { state: string; t: number }[
     observer.observe(document.body, { subtree: true, childList: true, characterData: true });
     const button = document.querySelector<HTMLButtonElement>(".topbar .photo");
     if (button === null || button.disabled) throw new Error("PHOTO is not pressable");
+    performance.clearMeasures();
     Object.assign(window, { benchMarks: marks, benchObserver: observer, benchT0: performance.now() });
     button.click();
   });
@@ -125,11 +128,15 @@ async function photo(page: Page): Promise<{ marks: { state: string; t: number }[
     if (end === "Failed" || end === "Cancelled") throw new Error(`photo ${end}: ${await page.locator(".photo-card").innerText()}`);
     return end === "Done" ? m : null;
   }, 900_000, 50);
-  const t0 = await page.evaluate(() => {
+  const { t0, stages } = await page.evaluate(() => {
     (Reflect.get(window, "benchObserver") as MutationObserver).disconnect();
-    return Reflect.get(window, "benchT0") as number;
+    const stages: Record<string, number> = {};
+    for (const m of performance.getEntriesByType("measure")) {
+      if (m.name.startsWith("photo:")) stages[m.name.slice(6)] = (stages[m.name.slice(6)] ?? 0) + m.duration;
+    }
+    return { t0: Reflect.get(window, "benchT0") as number, stages };
   });
-  return { marks, t0 };
+  return { marks, t0, stages };
 }
 
 const pixelSha = (img: Rgba8) => createHash("sha256").update(img.data).digest("hex").slice(0, 16);
@@ -191,7 +198,7 @@ try {
       await sleep(SETTLE_MS);
 
       for (let k = 0; k <= WARM; k++) {
-        const { marks, t0 } = await photo(page);
+        const { marks, t0, stages } = await photo(page);
         const at = (state: string) => marks.find((m) => m.state === state)?.t ?? NaN;
         const done = at("Done"), rendering = at("Rendering"), developing = at("Developing");
         const readout = await page.locator(".photo-card .readout").first().innerText();
@@ -205,10 +212,11 @@ try {
           kind: k === 0 ? "cold" : "warm", browser: b, index: k,
           totalMs: done - t0, preparingMs: rendering - t0, renderMs: developing - rendering, developMs: done - developing,
           readout, pixelSha: pixelSha(img), identical: d.psnrDb === Infinity && maxAbsDiff(img, reference) === 0,
-          psnrDb: d.psnrDb, maxAbs: maxAbsDiff(img, reference),
+          psnrDb: d.psnrDb, maxAbs: maxAbsDiff(img, reference), stages,
         };
         shots.push(shot);
-        say(`${shot.kind} b${b} p${k}: total ${s2(shot.totalMs)} s = preparing ${s2(shot.preparingMs)} + render ${s2(shot.renderMs)} + develop ${s2(shot.developMs)}; ${readout}; pixels ${shot.pixelSha} ${shot.identical ? "identical" : `DIFFER (PSNR ${shot.psnrDb.toFixed(2)} dB, max ${shot.maxAbs})`}`);
+        const stageLine = Object.entries(stages).map(([k, v]) => `${k} ${s2(v)}`).join(", ");
+        say(`${shot.kind} b${b} p${k}: total ${s2(shot.totalMs)} s = preparing ${s2(shot.preparingMs)} + render ${s2(shot.renderMs)} + develop ${s2(shot.developMs)}; ${readout}; pixels ${shot.pixelSha} ${shot.identical ? "identical" : `DIFFER (PSNR ${shot.psnrDb.toFixed(2)} dB, max ${shot.maxAbs})`}${stageLine ? `\n@   stages: ${stageLine}` : ""}`);
         await page.getByRole("button", { name: "Close the photo card" }).click().catch(() => {});
         await sleep(1000);
       }
@@ -226,7 +234,9 @@ try {
 const summarise = (kind: Shot["kind"]) => {
   const xs = shots.filter((s) => s.kind === kind);
   const pick = (f: (s: Shot) => number) => ({ median: median(xs.map(f)), min: Math.min(...xs.map(f)), max: Math.max(...xs.map(f)) });
-  return { n: xs.length, total: pick((s) => s.totalMs), preparing: pick((s) => s.preparingMs), render: pick((s) => s.renderMs), develop: pick((s) => s.developMs) };
+  const names = [...new Set(xs.flatMap((s) => Object.keys(s.stages)))];
+  const stages = Object.fromEntries(names.map((n) => [n, median(xs.map((s) => s.stages[n] ?? 0))]));
+  return { n: xs.length, total: pick((s) => s.totalMs), preparing: pick((s) => s.preparingMs), render: pick((s) => s.renderMs), develop: pick((s) => s.developMs), stages };
 };
 const summary = { cold: summarise("cold"), warm: summarise("warm") };
 const allIdentical = shots.every((s) => s.identical);
@@ -234,6 +244,7 @@ writeFileSync(join(OUT, `${LABEL}.json`), JSON.stringify({ label: LABEL, part: P
 for (const kind of ["cold", "warm"] as const) {
   const s = summary[kind];
   say(`${kind.padEnd(4)} n=${s.n}: total median ${s2(s.total.median)} s (min ${s2(s.total.min)}, max ${s2(s.total.max)}); preparing ${s2(s.preparing.median)}, render ${s2(s.render.median)}, develop ${s2(s.develop.median)}`);
+  if (Object.keys(s.stages).length > 0) say(`     stage medians: ${Object.entries(s.stages).map(([k, v]) => `${k} ${s2(v)}`).join(", ")}`);
 }
 say(`pixels: ${allIdentical ? "every photo identical to the reference" : "SOME PHOTOS DIFFER from the reference"}`);
 say(`wrote ${join(OUT, `${LABEL}.json`)}`);

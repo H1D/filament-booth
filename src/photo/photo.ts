@@ -12,7 +12,9 @@ import type { AgxLook, FilmOptics } from "../document";
 import { develop, loadAgx, quickLook, type AgxData, type RadianceFrame } from "../film";
 import type { FilmSection, Scene } from "../scene";
 import { setTimer, type Schedule } from "../schedule";
-import { denoise } from "./denoise";
+import { prepareToneMapPool } from "../film-parallel";
+import { denoise, prepareDenoiser } from "./denoise";
+import { measureStage } from "./timing";
 
 /** What ended sampling. A photo that ran to its target says so too. */
 export type StoppedBy =
@@ -80,6 +82,12 @@ export interface PhotoEngine {
    * reason "finish" resolves with the frame so far. Any other abort rejects.
    */
   render(scene: Scene, onPass: (frame: RadianceFrame, fraction: number) => void, signal: AbortSignal): Promise<RadianceFrame>;
+  /**
+   * Optional head start: builds and uploads what a render of this scene would build first, so a
+   * photo taken soon after starts sampling sooner. Never rejects, and changes nothing a render
+   * would produce. An engine ignores it while it renders.
+   */
+  prepare?(scene: Scene): Promise<void>;
 }
 
 /**
@@ -96,10 +104,17 @@ export interface PhotoTools {
   readonly now: () => number;
   /** Arms the photo time limit. */
   readonly schedule: Schedule;
+  /** Optional head start on developing a photo of this film: tables, weights, workers. Never throws. */
+  readonly prepare?: (film: FilmSection) => void;
 }
 
 const BROWSER_TOOLS: PhotoTools = {
   loadAgx: (look) => loadAgx(look), quickLook, denoise: async (frame) => (await denoise(frame)).frame, develop, now: Date.now, schedule: setTimer,
+  prepare: (film) => {
+    loadAgx(film.look).catch(() => {});
+    if (film.denoise) prepareDenoiser().catch(() => {});
+    prepareToneMapPool();
+  },
 };
 
 const QUICK_LOOK_INTERVAL_MS = 500;
@@ -109,6 +124,7 @@ export class PhotoDesk {
   readonly #engines: readonly PhotoEngine[];
   readonly #tools: PhotoTools;
   #current: Run | null = null;
+  #busy = false;
 
   /** Engines in order of preference (default desk: WebGPU, then Cycles, then raster). */
   constructor(engines: readonly PhotoEngine[], tools: PhotoTools = BROWSER_TOOLS) {
@@ -126,7 +142,30 @@ export class PhotoDesk {
     previous?.cancel();
     const run = new Run(this.#engines, this.#tools, scene, partName, previous?.finished ?? Promise.resolve());
     this.#current = run;
+    this.#busy = true;
+    void run.finished.then(() => { if (this.#current === run) this.#busy = false; });
     return run;
+  }
+
+  /**
+   * A head start on the next photo of `scene`: the preferred engine builds what its render would
+   * build first (for WebGPU the part BVH, shading vertices, studio and world) and the tools load
+   * what developing needs. The photo is the same with or without it. Does nothing while a photo
+   * runs, and never throws.
+   */
+  prepare(scene: Scene): void {
+    if (this.#busy) return;
+    try {
+      this.#tools.prepare?.(scene.film);
+    } catch (error) {
+      console.error("photo prepare failed", error);
+    }
+    const engine = this.#engines[0];
+    if (engine?.prepare === undefined) return;
+    void (async () => {
+      if ((await engine.fits(scene).catch(() => null)) !== true || this.#busy) return;
+      await engine.prepare?.(scene);
+    })().catch(() => {});
   }
 }
 
@@ -341,11 +380,15 @@ class Run implements PhotoRun {
   async #develop(engine: PhotoEngine, frame: RadianceFrame): Promise<void> {
     this.#stopClock();
     this.#publish({ state: "developing" });
+    const tDenoise = performance.now();
     const { frame: developing, denoising } = await this.#denoise(frame);
+    measureStage("denoise", tDenoise);
     if (this.#settled) return;
     let png: Blob;
     try {
+      const tDevelop = performance.now();
       png = await this.#tools.develop(developing, this.#scene.film);
+      measureStage("develop", tDevelop);
     } catch (error) {
       this.#end({ state: "failed", message: `Could not develop the photo: ${errorText(error)}` });
       return;

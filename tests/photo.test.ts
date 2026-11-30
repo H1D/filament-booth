@@ -1012,3 +1012,46 @@ describe("the photo time limit", () => {
     expect(photo).toMatchObject({ engine: "raster", samples: 3, stoppedBy: { kind: "time-limit", limitS: 100 } });
   });
 });
+
+describe("prepare", () => {
+  test("gives the preferred engine and the tools a head start when it fits", async () => {
+    const { engines } = setup(["webgpu", "cycles"]);
+    const prepared: Scene[] = [];
+    const films: FilmSection[] = [];
+    const first = Object.assign(engines[0], { prepare: async (s: Scene) => { prepared.push(s); } });
+    const second = Object.assign(engines[1], { prepare: vi.fn(async () => {}) });
+    const withTools = new PhotoDesk([first, second], { ...new Bench().tools, prepare: (film) => { films.push(film); } });
+    withTools.prepare(scene);
+    await vi.waitFor(() => { expect(prepared).toEqual([scene]); });
+    expect(films).toEqual([scene.film]);
+    expect(second.prepare).not.toHaveBeenCalled();
+  });
+
+  test("does nothing for an engine that does not fit", async () => {
+    const { engines } = setup(["webgpu"]);
+    engines[0].fit = { reason: "no adapter" };
+    const prepare = vi.fn(async () => {});
+    const desk = new PhotoDesk([Object.assign(engines[0], { prepare })], new Bench().tools);
+    desk.prepare(scene);
+    await tick();
+    await tick();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  test("does nothing while a photo runs, and works again once it has ended", async () => {
+    const bench = new Bench();
+    const engine = new FakeEngine("webgpu", bench);
+    const prepare = vi.fn(async () => {});
+    const desk = new PhotoDesk([Object.assign(engine, { prepare })], bench.tools);
+    const run = desk.take(scene, "part");
+    await vi.waitFor(() => { expect(engine.renders).toBe(1); });
+    desk.prepare(scene);
+    await tick();
+    expect(prepare).not.toHaveBeenCalled();
+    engine.complete(4);
+    await run.result;
+    await tick();
+    desk.prepare(scene);
+    await vi.waitFor(() => { expect(prepare).toHaveBeenCalledTimes(1); });
+  });
+});

@@ -12,6 +12,7 @@
  * ReLU; an upsample and a concat are folded into the convolution that reads them.
  */
 import { halfToFloat, type RadianceFrame } from "../film";
+import { measureStage } from "./timing";
 
 /** Where the app serves the weights. */
 export const WEIGHTS_URL = `${import.meta.env.BASE_URL}oidn/rt_hdr_alb_nrm.tza`;
@@ -524,6 +525,11 @@ function getNet(): Promise<Net> {
   return net;
 }
 
+/** Fetches the weights and builds the network now, so the first photo's denoise does not wait for it. */
+export async function prepareDenoiser(): Promise<void> {
+  await getNet();
+}
+
 function uniforms(device: GPUDevice, words: readonly number[], floats: readonly number[] = []): GPUBuffer {
   const data = new ArrayBuffer(Math.max(16, roundUp((words.length + floats.length) * 4, 16)));
   new Uint32Array(data, 0, words.length).set(words);
@@ -625,6 +631,7 @@ export async function denoise(frame: RadianceFrame, options: { readonly maxTileP
   const { albedo, normal } = frame;
   if (!albedo || !normal) throw new Error("the frame has no albedo and normal guides");
   const n = await getNet();
+  measureStage("denoise-net", t0);
   const { device } = n;
   const tiles = planTiles(frame.width, frame.height, Math.min(n.maxTilePixels, options.maxTilePixels ?? Infinity));
   const tw = Math.max(...tiles.map((t) => t.tw));
