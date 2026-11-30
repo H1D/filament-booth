@@ -18,7 +18,7 @@ export const WIDTH = 1440, HEIGHT = 900;
 export const SCRATCH = process.env.BOOTH_TMP ?? join(homedir(), ".t3/scratch/e2e-tmp");
 
 /** The 2D canvas stays accelerated, as in a user's browser: the driver must see what they would. */
-const GPU_FLAGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--ozone-platform=x11", "--ignore-gpu-blocklist"];
+export const GPU_FLAGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--ozone-platform=x11", "--ignore-gpu-blocklist"];
 
 /**
  * Re-runs this script inside gamescope unless it already is there. Returns, in
