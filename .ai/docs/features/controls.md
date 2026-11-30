@@ -8,7 +8,7 @@ depends_on[3]: booth,preview,photo
 entry_point: src/App.tsx
 test_cmd: bunx vitest run tests/ui-controls.test.tsx tests/ui-agent.test.tsx tests/ui-panels.test.tsx tests/ui-model.test.ts tests/ui-wire.test.ts tests/ui-bounds.test.ts tests/ui-color.test.ts tests/ui-photo-session.test.ts
 
-files[26]{path,purpose}:
+files[30]{path,purpose}:
   src/App.tsx,app shell
   src/main.tsx,builds the real parts and mounts the app
   src/index.css,all styles in plain CSS
@@ -21,6 +21,10 @@ files[26]{path,purpose}:
   src/ui/color.ts,sRGB hex for the picker against linear RGB in the document
   src/ui/controls.tsx,labelled slider and numeric field and select and toggle
   src/ui/Rail.tsx,the rail
+  src/ui/Welcome.tsx,the once-per-device welcome splash (a modal dialog in its own React root)
+  src/ui/welcome-state.ts,whether this device has seen the splash (booth.welcomed and ?welcome)
+  src/ui/file-drop.ts,dropping a part anywhere on the window
+  tools/ui/welcome-audit.ts,measures the splash (contrast and saliency and a11y and layout) and scores it
   src/ui/Section.tsx,collapsible section with reset-when-modified
   src/ui/ScenesPanel.tsx,the scene list: switch and add (a copy of the one on show) and rename and remove and Render all and Download all
   src/ui/zip.ts,stored (uncompressed) ZIP writer with CRC-32 for Download all
@@ -41,6 +45,7 @@ files[26]{path,purpose}:
 
 - Pattern follows the keenface project. Rail sections collapse, show a reset when modified, and sliders carry a numeric readout.
 - Limits come from `BOUNDS` in `src/document.ts`. Do not hard-code a min or max in a panel.
+- The welcome splash is mounted by `main.tsx` in its own root before the preview starts, so it takes `Booth` as a prop rather than the host context. It shows once per device; automated browsers skip it unless the URL has `?welcome`.
 - Focal presets keep the framing by moving the camera (`setFocal` in `src/edits.ts`).
 - Plain CSS and native inputs. Popovers and menus use the native Popover API, never hand-rolled z-index.
 - `PhotoSession` files each photo under its scene (`byScene` keeps the newest per scene) and `takeAll(ids)` is the render queue: one scene after another through the same photo card, a failed photo moves on, Cancel ends the queue. Download all zips `byScene` uncompressed, since PNG is already compressed. `connectPhotos` (wire.ts) drops a removed scene's photo and every photo once the part changes.

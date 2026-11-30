@@ -1,4 +1,5 @@
 import { StrictMode } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type { AgentControl } from "./agent/agent";
 import { parsePairingHash } from "./agent/protocol";
@@ -11,6 +12,8 @@ import { PrintPipeline } from "./print";
 import { decodeShareHash, encodeShareHash, isDefaultDocument, isShareHash } from "./share";
 import { PhotoSession } from "./ui/photo-session";
 import { Ui } from "./ui/store";
+import { Welcome } from "./ui/Welcome";
+import { markWelcomed, shouldWelcome } from "./ui/welcome-state";
 import { agentControl, connectPhotos, connectViewport, photoDesk, viewportEvents } from "./ui/wire";
 import { Viewport } from "./viewport/viewport";
 
@@ -26,6 +29,27 @@ const booth = new Booth({
   print: new PrintPipeline(() => new Worker(new URL("./print/worker.ts", import.meta.url), { type: "module" })),
   takePhoto: (scene, partName) => desk.take(scene, partName),
 });
+// The welcome splash goes up before the preview starts, in a root of its own, and is gone for good once closed.
+function showWelcome(): HTMLElement | null {
+  let storage: Storage | null = null;
+  try { storage = localStorage; } catch { /* blocked site data */ }
+  if (!shouldWelcome({ storage, search: location.search, automated: navigator.webdriver })) return null;
+  const slot = document.createElement("div");
+  document.body.append(slot);
+  const welcomeRoot = createRoot(slot);
+  // Committed now, not on React's schedule: the preview's start below can hold the main thread for seconds.
+  flushSync(() => { welcomeRoot.render(
+    <StrictMode>
+      <Welcome booth={booth} onClose={() => {
+        markWelcomed(storage);
+        welcomeRoot.unmount();
+        slot.remove();
+      }} />
+    </StrictMode>,
+  ); });
+  return slot;
+}
+
 const photos = new PhotoSession((sceneId) => booth.takePhoto(sceneId), undefined, () => booth.activeSceneId);
 connectPhotos(booth, photos);
 
@@ -36,6 +60,17 @@ async function startViewport(): Promise<Viewport | null> {
     ui.setNotice(`The preview could not start. ${e instanceof Error ? e.message : String(e)}`);
     return null;
   }
+}
+
+// The splash covers the preview on a first visit, so the preview's start (which holds the main thread while
+// the GPU device and shaders come up) waits for the splash photo to decode and paint (the second frame
+// callback runs after the first frame is drawn), 400 ms at most. A
+// background tab draws no frames, so the timer bounds that too.
+const welcomeSlot = showWelcome();
+if (welcomeSlot !== null) {
+  const photo = welcomeSlot.querySelector("img");
+  const painted = (photo?.decode() ?? Promise.resolve()).then(() => new Promise((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(resolve); }); }));
+  await Promise.race([painted.catch(() => {}), new Promise((resolve) => { setTimeout(resolve, 400); })]);
 }
 
 // The raster engine renders on the preview's renderer, so the desk is built once the preview exists.

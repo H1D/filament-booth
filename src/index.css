@@ -481,8 +481,29 @@ progress:indeterminate::-webkit-progress-bar {
   .brand span { display: none; }
 }
 
+@media (max-width: 40rem) {
+  /* The top bar fits a 360 px phone: the Look label stays for screen readers only. */
+  .topbar { gap: 0.4rem; padding: 0 0.5rem; }
+  .brand { margin-right: 0; }
+  .topbar .btn, .topbar .photo { flex: none; white-space: nowrap; }
+  .topbar .btn { padding: 0 0.55rem; }
+  .photo { padding: 0 0.75rem; }
+  /* No spacer item, so no gap on each side of it: the Look picker pushes the rest right instead. */
+  .topbar .spacer { display: none; }
+  .look-pick { flex: 0 1 auto; min-width: 0; margin-right: auto; }
+  .look-pick label, .agent-badge-label {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .look-pick select { min-width: 4.25rem; max-width: 8.5rem; }
+  .look-pick .tag { display: none; }
+  /* The agent badge keeps its dot, a square as tall as PHOTO; its words stay its accessible name
+     (clipped above, so a minimum font size cannot spill them) and are in its menu. */
+  .topbar .agent-badge { gap: 0; padding: 0; width: 2rem; min-height: 2rem; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  *, *::before, *::after, ::backdrop { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 
 /* ---- scenes ---- */
@@ -491,3 +512,138 @@ progress:indeterminate::-webkit-progress-bar {
 .scene-index { min-width: 1.2rem; color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .scene[aria-pressed="true"] .scene-index { color: inherit; }
 .scene-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+
+/* ---- welcome splash (native modal dialog, once per device) ---------------------------- */
+
+/* Tiers, each (width, height) in exactly one (later rules refine earlier ones):
+     wide card       photo beside the words                 the default
+     compact card    the same, shorter                      40-60rem wide and 28-40rem tall, or wider and 28-32rem tall
+     stacked card    photo above the words, whole at 2:1    40-60rem wide and taller than 40rem, or portrait
+     phone sheet     full screen, photo on top              up to 40rem wide and taller than 28rem, or portrait
+       short phone   the photo gives way first              ... and up to 34.5rem tall
+       tall phone    the photo takes the spare height       ... and at least 50rem tall
+     side sheet      full screen, photo beside the words    up to 28rem tall, landscape
+   The backdrop hides the booth almost entirely so the photo, the headline and the button are
+   what the eye finds. Type is in rem so it follows the reader's font size. */
+.welcome {
+  width: min(62rem, calc(100vw - 3rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 0; overflow: auto;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 24px 64px oklch(0 0 0 / 0.6);
+}
+.welcome:focus { outline: none; }
+.welcome[open] {
+  display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(24.5rem, 1fr);
+  animation: welcome-in 320ms var(--ease);
+}
+.welcome::backdrop { background: oklch(0.12 0.006 255 / 0.97); }
+.welcome[open]::backdrop { animation: welcome-fade 320ms var(--ease); }
+@keyframes welcome-in { from { opacity: 0; translate: 0 12px; } }
+@keyframes welcome-fade { from { opacity: 0; } }
+
+/* The photo and its vignette melt into the panel together, on an eased ramp so the edge
+   is neither a hard line competing with the headline nor a visible crease. */
+.welcome-photo {
+  display: block; position: relative; min-height: 0;
+  -webkit-mask-image: linear-gradient(to right, #000 77%, rgb(0 0 0 / 0.62) 86%, rgb(0 0 0 / 0.2) 94%, transparent);
+  mask-image: linear-gradient(to right, #000 77%, rgb(0 0 0 / 0.62) 86%, rgb(0 0 0 / 0.2) 94%, transparent);
+}
+.welcome-photo img {
+  display: block; width: 100%; height: 100%; min-height: min(29rem, calc(100dvh - 4rem));
+  object-fit: cover; object-position: 43% 50%;
+}
+/* A darkroom vignette that reaches the frame (radii are semi-axes). On a card the photo's outer and
+   bottom edges meet the dark backdrop, so they get a shade too and stop glowing; the eye stays on
+   the boat and the words. The stacked card and the sheets override this with a centred vignette. */
+.welcome-photo::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(to right, oklch(0.14 0.008 255 / 0.34), transparent 16%),
+    linear-gradient(to top, oklch(0.14 0.008 255 / 0.34), transparent 14%),
+    radial-gradient(66% 68% at 46% 50%, transparent 46%, oklch(0.14 0.008 255 / 0.48) 100%);
+}
+
+.welcome-text { display: grid; align-content: center; align-content: safe center; padding: clamp(1.75rem, 3.5vw, 2.75rem); }
+.welcome-kicker {
+  display: flex; align-items: center; gap: 0.45rem; margin-bottom: 0.75rem;
+  font-size: 0.75rem; font-weight: 650; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim);
+}
+.welcome h1 {
+  margin-bottom: 1.125rem;
+  font-size: clamp(2.25rem, 0.9rem + 3.2vw, 3.5rem); line-height: 1.02; font-weight: 780; letter-spacing: -0.025em;
+  color: oklch(0.98 0.004 255); text-wrap: balance;
+}
+.welcome #welcome-body { font-size: 1rem; line-height: 1.55; color: var(--text-dim); max-width: 48ch; text-wrap: balance; }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1.75rem; }
+.welcome-actions .btn { min-height: 2.75rem; padding: 0 1.25rem; font-size: 0.875rem; white-space: nowrap; }
+/* The secondary button keeps a 3:1 boundary on the panel (WCAG 1.4.11), still well below the amber fill. */
+.welcome-file { border-color: oklch(0.54 0.012 255); }
+/* A ring that reads on the amber fill as well as on the panel. */
+.welcome-cta:focus-visible { outline-color: var(--text); outline-offset: 3px; }
+
+/* A file dragged over the splash: the drop target sits above the dialog's own content. */
+.welcome-drop { position: absolute; inset: 0.75rem; z-index: 1; border-radius: 8px; font-size: 1.25rem; }
+
+/* Stacked card. */
+@media (width <= 60rem) and (height > 40rem), (width <= 60rem) and (orientation: portrait), (width <= 40rem) and (height > 28rem) {
+  .welcome { width: min(33rem, calc(100vw - 3rem)); }
+  .welcome[open] { grid-template-columns: minmax(0, 1fr); }
+  .welcome-photo {
+    -webkit-mask-image: linear-gradient(to bottom, #000 68%, rgb(0 0 0 / 0.62) 84%, rgb(0 0 0 / 0.2) 93%, transparent);
+    mask-image: linear-gradient(to bottom, #000 68%, rgb(0 0 0 / 0.62) 84%, rgb(0 0 0 / 0.2) 93%, transparent);
+  }
+  .welcome-photo::after { background: radial-gradient(66% 70% at 50% 42%, transparent 44%, oklch(0.14 0.008 255 / 0.5) 100%); }
+  .welcome-photo img { min-height: 0; height: auto; aspect-ratio: 2 / 1; }
+  .welcome-text { padding: 1.5rem 2rem 2rem; }
+}
+
+/* Phone sheet: words and buttons in reach of the thumb. A sheet that covers the screen fades in
+   without moving. */
+@media (width <= 40rem) and (orientation: portrait), (width <= 40rem) and (height > 28rem) {
+  .welcome { inset: 0; margin: 0; width: 100%; max-width: none; height: 100%; max-height: none; border: 0; border-radius: 0; }
+  .welcome[open] { grid-template-rows: minmax(9.5rem, min(38dvh, 20rem)) minmax(min-content, 1fr); animation: welcome-fade 220ms var(--ease); }
+  .welcome-photo img { height: 100%; aspect-ratio: auto; object-position: 45% 42%; }
+  .welcome-text { padding: clamp(1rem, 2.5dvh, 1.75rem) 1.375rem max(1.5rem, env(safe-area-inset-bottom)); }
+  .welcome h1 { margin-bottom: clamp(0.75rem, 1.8dvh, 1.125rem); font-size: clamp(2.5rem, 1.6rem + 2.4vw, 3.25rem); }
+  .welcome-actions { margin-top: clamp(1.125rem, 2.8dvh, 1.75rem); }
+  .welcome-actions .btn { flex: 1 1 100%; min-height: 3rem; }
+}
+/* Short phone (or a phone behind its keyboard, or a small one on its side): the photo gives way
+   first, down to 6rem, and the buttons share a row while they fit. */
+@media (width <= 40rem) and (height <= 34.5rem) and (orientation: portrait), (width <= 40rem) and (height > 28rem) and (height <= 34.5rem) {
+  .welcome[open] { grid-template-rows: minmax(6rem, min(48dvh, 15rem)) minmax(min-content, 1fr); }
+  .welcome-photo img { object-position: 45% 24%; }
+  .welcome h1 { margin-bottom: 0.625rem; }
+  .welcome #welcome-body { font-size: 0.9375rem; line-height: 1.5; }
+  .welcome-actions { margin-top: 1rem; }
+  .welcome-actions .btn { flex: 1 1 8.5rem; min-height: 2.75rem; padding: 0 0.75rem; }
+}
+/* Tall phones give the photo the room the words do not need. */
+@media (width <= 40rem) and (height >= 50rem) {
+  .welcome[open] { grid-template-rows: minmax(9.5rem, min(45dvh, 24rem)) minmax(min-content, 1fr); }
+}
+
+/* Compact card: a short window, photo beside the words. */
+@media (width > 40rem) and (width <= 60rem) and (height > 28rem) and (height <= 40rem),
+       (width > 60rem) and (height > 28rem) and (height <= 32rem) {
+  .welcome { width: min(46rem, calc(100vw - 3rem)); }
+  .welcome[open] { grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr); }
+  .welcome-photo img { min-height: min(19rem, calc(100dvh - 6rem)); object-position: 40% 50%; }
+  .welcome-text { padding: 1.5rem; }
+  .welcome h1 { margin-bottom: 0.75rem; font-size: clamp(2.375rem, 1.4rem + 2.5vw, 2.875rem); }
+  .welcome-actions { margin-top: 1.25rem; }
+}
+
+/* Side sheet: a phone on its side, full screen, all above the fold. */
+@media (height <= 28rem) and (orientation: landscape) {
+  .welcome { inset: 0; margin: 0; width: 100%; max-width: none; height: 100%; max-height: none; border: 0; border-radius: 0; }
+  .welcome[open] { grid-template-columns: minmax(0, 1.05fr) minmax(min(23.25rem, 60%), 1fr); animation: welcome-fade 220ms var(--ease); }
+  .welcome-photo img { min-height: 0; object-position: 43% 48%; }
+  .welcome-photo::after { background: radial-gradient(66% 68% at 46% 50%, transparent 46%, oklch(0.14 0.008 255 / 0.48) 100%); }
+  .welcome-text { padding: 1.25rem max(1.25rem, env(safe-area-inset-right)) max(1.25rem, env(safe-area-inset-bottom)) 1.25rem; }
+  .welcome h1 { margin-bottom: 0.75rem; font-size: clamp(2.25rem, 1.25rem + 3.5vw, 3rem); }
+  .welcome #welcome-body { font-size: 0.9375rem; line-height: 1.5; }
+  .welcome-actions { margin-top: 1.25rem; }
+}
