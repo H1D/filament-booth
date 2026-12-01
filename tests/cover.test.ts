@@ -3,7 +3,7 @@ import { centreline, thin } from "../src/print/centreline";
 import type { Centreline } from "../src/print";
 import { COVER_BOTTOM, COVER_END, COVER_LEFT, COVER_RIGHT, COVER_TOP, coverFaces } from "../src/print/cover";
 import type { Run } from "../src/print/gcode";
-import { sweep } from "../src/print/sweep";
+import { hiddenFaces, sweep, sweepWithFaces } from "../src/print/sweep";
 import { uploadScene, visiblePart, visibleTriangles, type CyclesModule } from "../src/photo/cycles-upload";
 import { exportScene, type Scene } from "../src/scene";
 import { coverOfToolpath, wallsToCentreline } from "../src/print/toolpath";
@@ -167,6 +167,29 @@ describe("the sweep", () => {
     expect(mesh.tris).toBeLessThan(plain.tris);
     // The middle layer loses its top, bottom and inner side; the outer side always shows.
     expect(mesh.tris).toBeGreaterThan(plain.tris / 2);
+  });
+
+  test("the faces a sweep records give the hidden bits of a second sweep, for any cover bits", () => {
+    // Square loops (corners), open runs (round ends) and a zig-zag, on three layers.
+    const loops = [0.2, 0.4, 0.6].flatMap((z) => [
+      run(z, [0, 0, 6, 0, 6, 6, 0, 6, 0, 0]),
+      run(z, [1, 1, 5, 1], "Inner wall"),
+      run(z, [1, 2, 2, 3, 3, 2, 4, 3, 5, 2], "Sparse infill"),
+    ]);
+    for (const c of [cl, centreline(loops, H, 0)]) {
+      const { mesh, faces } = sweepWithFaces(c);
+      const plain = sweep(c);
+      expect(Buffer.from(mesh.index.buffer).equals(Buffer.from(plain.index.buffer))).toBe(true);
+      expect(Buffer.from(mesh.position.buffer).equals(Buffer.from(plain.position.buffer))).toBe(true);
+      expect(faces.quad.length).toBe(mesh.tris);
+      const real = coverFaces(c, c === cl ? all : loops, H);
+      let seed = 3;
+      const random = Uint8Array.from({ length: c.n }, () => (seed = (seed * 1103515245 + 12345) % 2147483648) % 32);
+      for (const bits of [real, random, new Uint8Array(c.n).fill(31), new Uint8Array(c.n)]) {
+        const want = sweep({ ...c, cover: bits }).hidden!;
+        expect(Buffer.from(hiddenFaces(faces, bits)).equals(Buffer.from(want))).toBe(true);
+      }
+    }
   });
 
   test("the preview's meshes hide nothing: the lite one has no cover, the full one keeps every face", () => {

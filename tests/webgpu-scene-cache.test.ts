@@ -263,4 +263,39 @@ describe("SceneCache", () => {
     liveTimers()[0].fn();
     expect(buffers.every((b) => b.destroyed)).toBe(true);
   });
+
+  test("a tab hidden while the engine is about to use the cache leaves it on the clock", async () => {
+    let busy = true;
+    const { cache, builds, liveTimers, buffers, rt, hide } = setup({ busy: () => busy });
+    const r = render(cache, sceneOf(mesh()), rt("a"));
+    await tick();
+    builds[0].done.resolve(bvhData());
+    await r;
+    await tick();
+    hide();
+    expect(buffers.some((b) => b.destroyed)).toBe(false);
+    // Hidden when the clock is set, too.
+    cache.scheduleEviction();
+    expect(buffers.some((b) => b.destroyed)).toBe(false);
+    busy = false;
+    liveTimers().at(-1)!.fn();
+    expect(buffers.every((b) => b.destroyed)).toBe(true);
+  });
+
+  test("a head start whose device fails leaves the early BVH to a press that is about to use it", async () => {
+    let busy = false;
+    const { cache, builds } = setup({ busy: () => busy });
+    const m = mesh();
+    const failing = cache.prepare(sceneOf(m), new AbortController().signal, async () => { throw new Error("no device"); }, Promise.resolve(4));
+    busy = true;
+    await failing;
+    await tick();
+    expect(builds.length).toBe(1);
+    expect(builds[0].signal.aborted).toBe(false);
+    // The same failure with no press waiting stops it.
+    busy = false;
+    await cache.prepare(sceneOf(m, 1), new AbortController().signal, async () => { throw new Error("no device"); }, Promise.resolve(4));
+    await tick();
+    expect(builds.every((b) => b.signal.aborted)).toBe(true);
+  });
 });

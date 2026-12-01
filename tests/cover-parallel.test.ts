@@ -4,7 +4,7 @@ import { DEFAULT_SLICE } from "../src/document";
 import type { Centreline } from "../src/print";
 import { centreline } from "../src/print/centreline";
 import { coverFaces, heightOrder } from "../src/print/cover";
-import { bands, runCoverBand, runsOf, type CoverBand, type SharedRuns } from "../src/print/cover-parallel";
+import { bands, runCoverBand, runsOf, takeBand, type CoverJob, type SharedRuns } from "../src/print/cover-parallel";
 import type { Run } from "../src/print/gcode";
 
 const H = 0.2, W = 0.42;
@@ -102,13 +102,35 @@ describe("coverFacesParallel's bands", () => {
     vi.stubGlobal("Worker", class {});
     const made: number[] = [];
     const got = await coverOfToolpathParallel(built.toolpath, h, undefined, () => {
-      const w = new EventTarget() as EventTarget & { postMessage(b: CoverBand): void; terminate(): void };
-      w.postMessage = (b) => { made.push(b.to - b.from); setTimeout(() => { runCoverBand(b); w.dispatchEvent(new MessageEvent("message", { data: {} })); }, 0); };
+      const w = new EventTarget() as EventTarget & { postMessage(job: CoverJob): void; terminate(): void };
+      // A band per turn, so the stand-ins take turns as workers would.
+      w.postMessage = (job) => {
+        let ran = 0;
+        const step = () => {
+          const band = takeBand(job);
+          if (band === null) {
+            made.push(ran);
+            w.dispatchEvent(new MessageEvent("message", { data: {} }));
+            return;
+          }
+          runCoverBand(band);
+          ran++;
+          setTimeout(step, 0);
+        };
+        setTimeout(step, 0);
+      };
       w.terminate = () => {};
       return w;
     });
     vi.unstubAllGlobals();
+    // Every worker took bands, and every band was taken once.
     expect(made.length).toBeGreaterThan(1);
+    expect(made.every((n) => n > 0)).toBe(true);
     expect(Buffer.from(got).equals(Buffer.from(want))).toBe(true);
+    // The hidden flags from the faces the open's sweep recorded are a second sweep's.
+    const { sweep } = await import("../src/print/sweep");
+    const cl = (Reflect.get(s, "built") as { centreline: Parameters<typeof sweep>[0] }).centreline;
+    const hidden = await s.hidden(job);
+    expect(Buffer.from(hidden!).equals(Buffer.from(sweep({ ...cl, cover: want }).hidden!))).toBe(true);
   }, 300_000);
 });

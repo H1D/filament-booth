@@ -128,7 +128,47 @@ function hiddenQuad(k: number, RN: number, c: number): boolean {
   return (c & (k < RN / 2 - 1 ? COVER_RIGHT : COVER_LEFT)) !== 0;
 }
 
+/**
+ * Where each triangle of a full sweep came from, enough to mark it hidden once the cover bits are
+ * known (hiddenFaces) without sweeping again: `at[i]` is point i's first triangle, `quad[t]` the
+ * ring quad k of triangle t, with FIRST_RING when it joins the segment from the previous point
+ * and END_RING when it sweeps a run's round end.
+ */
+export interface SweptFaces {
+  readonly at: Uint32Array;
+  readonly quad: Uint8Array;
+  readonly ringQuads: number;
+}
+
+const FIRST_RING = 0x20, END_RING = 0x40, QUAD_MASK = 0x1f;
+
 export function sweep(cl: Centreline, lite = false): BeadMesh {
+  return sweepRecording(cl, lite, false).mesh;
+}
+
+/** sweep(cl), and where each of its triangles came from. */
+export function sweepWithFaces(cl: Centreline): { mesh: BeadMesh; faces: SweptFaces } {
+  const { mesh, faces } = sweepRecording(cl, false, true);
+  return { mesh, faces: faces! };
+}
+
+/** sweep({ ...cl, cover }).hidden, from the faces sweepWithFaces(cl) recorded: the same bits, without the sweep. */
+export function hiddenFaces(faces: SweptFaces, cover: Uint8Array): Uint8Array {
+  const { at, quad, ringQuads: RN } = faces;
+  const hid = new Uint8Array(quad.length);
+  for (let i = 0; i + 1 < at.length; i++) {
+    const before = i > 0 ? cover[i - 1] : 0, here = cover[i];
+    for (let t = at[i]; t < at[i + 1]; t++) {
+      const q = quad[t];
+      const covered = (q & FIRST_RING) !== 0 ? before : 0;
+      const endHidden = (q & END_RING) !== 0 && (here & COVER_END) !== 0;
+      if (endHidden || (covered !== 0 && hiddenQuad(q & QUAD_MASK, RN, covered))) hid[t] = 1;
+    }
+  }
+  return hid;
+}
+
+function sweepRecording(cl: Centreline, lite: boolean, record: boolean): { mesh: BeadMesh; faces: SweptFaces | null } {
   const { n: N, p: P, zq: Zq, wq: Wq, fl: FL, vq: Vq, h: H } = cl;
   const { n: RN, SIDE, VV, SGN, PN, PN1, VT, NT, cap: CAP } = tables(lite, H), Hm = H * 1e-3, LQ = H * 100;
   const { din, dout, len, nring, rings, quadsMax } = planRings(cl, lite);
@@ -138,8 +178,12 @@ export function sweep(cl: Centreline, lite = false): BeadMesh {
   const word = new Float32Array(rings * RN);
   const index = new Uint32Array(quadsMax * RN * 6);
   const hid = new Uint8Array(cover ? quadsMax * RN * 2 : 0);
+  if (record && RN > QUAD_MASK + 1) throw new Error("a ring has too many quads to record");
+  const at = record ? new Uint32Array(N + 1) : null;
+  const quadOf = record ? new Uint8Array(quadsMax * RN * 2) : null;
   let r = 0, ti = 0, layerCount = 0;
   for (let i = 0; i < N; i++) {
+    if (at) at[i] = ti / 3;
     const s = st(i), e = en(i);
     const ix = din[2 * i], iy = din[2 * i + 1], ox = dout[2 * i], oy = dout[2 * i + 1];
     let tx = ix + ox, ty = iy + oy;
@@ -186,6 +230,7 @@ export function sweep(cl: Centreline, lite = false): BeadMesh {
             const vx = pos[3 * c_] - pos[3 * a_], vy = pos[3 * c_ + 1] - pos[3 * a_ + 1], vz = pos[3 * c_ + 2] - pos[3 * a_ + 2];
             if ((uy * vz - uz * vy) ** 2 + (uz * vx - ux * vz) ** 2 + (ux * vy - uy * vx) ** 2 < 1e-30) continue;
             if (hide) hid[ti / 3] = 1;
+            if (quadOf) quadOf[ti / 3] = k | (first ? FIRST_RING : 0) | (!first && (s || e) ? END_RING : 0);
             index[ti++] = a_; index[ti++] = b_; index[ti++] = c_;
           }
         }
@@ -219,10 +264,12 @@ export function sweep(cl: Centreline, lite = false): BeadMesh {
   const walls: number[] = []; // typical bead speed of the walls: the speed gloss is relative to it
   for (let i = 0; i < N; i++) if ((FL[i] >> 1) === 0) walls.push(Vq[i]);
   walls.sort((a, b) => a - b);
-  return {
+  if (at) at[N] = ti / 3;
+  const mesh: BeadMesh = {
     position: pos, normal: nrm, tangent: tan, word, index: index.slice(0, ti), tris: ti / 3,
     ...(cover ? { hidden: hid.slice(0, ti / 3) } : {}),
     layerCount, layerHeightM: Hm, vRefMmS: 2 * (walls[walls.length >> 1] || 50),
     bboxM: { min: [lx - cx, ly - cy, lz], max: [hx - cx, hy - cy, hz] },
   };
+  return { mesh, faces: at && quadOf ? { at, quad: quadOf.slice(0, ti / 3), ringQuads: RN } : null };
 }

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { buildBvhSplitSync, buildBvhSync, intersectBvhCpu, type BvhData } from "../src/photo/webgpu-bvh";
+import { buildBvhSync, buildSubtree, buildSubtreeFrom, fillTriBoundsRange, intersectBvhCpu, stitchedCount, stitchSubtree, type BvhData } from "../src/photo/webgpu-bvh";
+import { buildBvhSplitSync } from "../src/photo/webgpu-bvh-parallel";
 import { referenceBvhParallel, referenceBvhSync } from "./support/bvh-reference";
 import { primitiveGeometry } from "../src/scene";
 import { beadMesh } from "../tools/parity/fixtures";
@@ -172,8 +173,65 @@ describe("webgpu-bvh builds the reference builder's bytes", () => {
     }
   });
 
+  test.each(meshes)("subtrees started as soon as their jobs are final, built in pieces: %s", async (_name, positions, indices) => {
+    for (const workers of [2, 7]) {
+      const want = referenceBvhParallel(positions, indices, workers);
+      for (const holeBelow of [64, 1000]) expectSameBvh(await buildBvhSplitSync(positions, indices, workers, 4, 3, holeBelow), want);
+    }
+  });
+
+  test("many meshes and worker counts: no job the top levels go on to split is started early", async () => {
+    for (let seed = 20; seed < 32; seed++) {
+      const { positions, indices } = awkwardSoup(3_000 + seed * 517, seed);
+      for (const workers of [2, 3, 5, 8]) {
+        expectSameBvh(await buildBvhSplitSync(positions, indices, workers, 4, 2, 200), referenceBvhParallel(positions, indices, workers));
+      }
+    }
+  }, 60_000);
+
   test("a mesh big enough for the shared top-level passes", async () => {
     const { positions, indices } = awkwardSoup(300_000, 11);
-    expectSameBvh(await buildBvhSplitSync(positions, indices, 7, 4, 7), referenceBvhParallel(positions, indices, 7));
+    const want = referenceBvhParallel(positions, indices, 7);
+    expectSameBvh(await buildBvhSplitSync(positions, indices, 7, 4, 7), want);
+    expectSameBvh(await buildBvhSplitSync(positions, indices, 7, 4, 7, 2_000), want);
   }, 60_000);
+});
+
+describe("a subtree built in pieces", () => {
+  const { positions, indices } = awkwardSoup(60_000, 5);
+  const ntris = indices.length / 3;
+  const fresh = () => {
+    const sorted = new Float32Array(ntris * 6);
+    const order = new Uint32Array(ntris);
+    fillTriBoundsRange(positions, indices, sorted, order, 0, ntris);
+    return { sorted, order };
+  };
+
+  test.each([[50_000], [9_000], [700], [40], [12]])("holes below %i slots stitch back to buildSubtree's bytes", (holeBelow) => {
+    for (const maxLeaf of [4, 8]) {
+      const want = fresh();
+      const whole = buildSubtree(want.sorted, want.order, 0, ntris, maxLeaf);
+      const got = fresh();
+      const piece = buildSubtreeFrom(got.sorted, got.order, 0, ntris, maxLeaf, 1, holeBelow);
+      expect(piece.holes.length).toBeGreaterThan(0);
+      // Filled last first, to show the order they are built in does not matter.
+      const filled = piece.holes.map(() => null as unknown as ReturnType<typeof buildSubtreeFrom>);
+      for (let i = piece.holes.length - 1; i >= 0; i--) {
+        const h = piece.holes[i];
+        filled[i] = buildSubtreeFrom(got.sorted, got.order, h.start, h.end, maxLeaf, h.depth, 0);
+      }
+      const count = stitchedCount(piece, filled);
+      expect(count).toBe(whole.nodeCount);
+      const out = new Uint32Array((count + 3) * 16);
+      stitchSubtree(piece, filled, out, 3);
+      // Placed 3 nodes in, every inner child index moves by 3.
+      const shifted = whole.nodes.slice();
+      for (let n = 0; n < whole.nodeCount; n++) {
+        for (const w of [3, 11]) if (shifted[n * 16 + w + 4] === 0 && shifted[n * 16 + w] !== 0xffffffff) shifted[n * 16 + w] += 3;
+      }
+      expect(Buffer.from(out.buffer, 3 * 64, count * 64).equals(Buffer.from(shifted.buffer, 0, count * 64))).toBe(true);
+      expect(got.order).toEqual(want.order);
+      expect(got.sorted).toEqual(want.sorted);
+    }
+  });
 });

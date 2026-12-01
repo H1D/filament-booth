@@ -7,17 +7,22 @@ interface FakeRuntime { readonly device: FakeDevice }
 
 const tick = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
-function setup(options: { failBuild?: () => boolean } = {}) {
+function setup(options: { failBuild?: () => boolean; adapterWait?: (n: number) => Promise<void> } = {}) {
   let clock = 1_000;
   let adapters = 0, devices = 0;
   const made: FakeDevice[] = [];
   const lost: number[] = [];
   const keeper = new GpuKeeper<FakeAdapter, FakeDevice, FakeRuntime>({
-    requestAdapter: async () => ({ id: ++adapters, limits: { maxStorageBufferBindingSize: 1 << 30, maxBufferSize: 1 << 30 } }),
+    requestAdapter: async () => {
+      const id = ++adapters;
+      await options.adapterWait?.(id);
+      return { id, limits: { maxStorageBufferBindingSize: 1 << 30, maxBufferSize: 1 << 30 } };
+    },
     requestDevice: async () => {
       let lose: () => void = () => {};
       const lostPromise = new Promise<void>((resolve) => { lose = resolve; });
-      const d: FakeDevice = { id: ++devices, destroyed: false, lost: lostPromise, destroy() { d.destroyed = true; }, lose };
+      // As a real device does, a destroyed one reports lost.
+      const d: FakeDevice = { id: ++devices, destroyed: false, lost: lostPromise, destroy() { d.destroyed = true; lose(); }, lose };
       made.push(d);
       return d;
     },
@@ -42,6 +47,24 @@ describe("GpuKeeper", () => {
     expect(made.length).toBe(1);
     // The adapter asked for before the runtime is not the one the runtime used.
     expect(adapterCount()).toBe(2);
+  });
+
+  test("a runtime lets go of its own adapter, not the next runtime's", async () => {
+    const gates = new Map<number, () => void>();
+    const gate = (n: number) => new Promise<void>((resolve) => { gates.set(n, resolve); });
+    const { keeper, adapterCount } = setup({ adapterWait: (n) => (n <= 2 ? gate(n) : Promise.resolve()) });
+    const first = keeper.runtime();
+    keeper.dropUnused(false);
+    const second = keeper.runtime();
+    await tick();
+    // The dropped first runtime gets its adapter while the second's is still on its way.
+    gates.get(1)!();
+    await first;
+    const asked = keeper.adapter();
+    expect(adapterCount()).toBe(2);
+    gates.get(2)!();
+    await second;
+    expect((await asked).id).toBe(2);
   });
 
   test("a failed build destroys its device, is remembered for head starts, and a press tries again", async () => {
@@ -72,6 +95,26 @@ describe("GpuKeeper", () => {
     await tick();
     expect(lost.length).toBe(1);
     expect(keeper.started).toBe(false);
+  });
+
+  test("a runtime dropped while it is being made does not take the device of the next one", async () => {
+    // The second runtime's adapter comes late, so the dropped first one gets its device first.
+    let letSecondGo = () => {};
+    const secondAdapter = new Promise<void>((resolve) => { letSecondGo = resolve; });
+    const { keeper, made, lost } = setup({ adapterWait: (n) => (n === 2 ? secondAdapter : Promise.resolve()) });
+    const first = keeper.runtime();
+    keeper.dropUnused(false);
+    const second = keeper.runtime();
+    await first;
+    await tick();
+    letSecondGo();
+    const rt = await second;
+    await tick();
+    // The first device was destroyed with its runtime; that loss is not the second's.
+    expect(made[0].destroyed).toBe(true);
+    expect(lost).toEqual([]);
+    expect(await keeper.runtime()).toBe(rt);
+    expect(keeper.started).toBe(true);
   });
 
   test("an unused device is dropped with the buffers, unless held or busy; a used one stays", async () => {

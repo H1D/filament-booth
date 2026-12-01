@@ -679,12 +679,22 @@ export async function denoise(frame: RadianceFrame, options: DenoiseOptions = {}
   }
 }
 
-class DenoiserGpuError extends Error {
+export class DenoiserGpuError extends Error {
   readonly outOfMemory: boolean;
   constructor(message: string, outOfMemory: boolean) {
     super(message);
     this.outOfMemory = outOfMemory;
   }
+}
+
+/**
+ * The error a denoise run's two error scopes add up to, or null. Memory running out counts even
+ * when validation failed too, as it does: a buffer that could not be allocated is invalid, so the
+ * next write to it is a validation error.
+ */
+export function denoiserGpuError(validation: { readonly message: string } | null, memory: { readonly message: string } | null): DenoiserGpuError | null {
+  const error = validation ?? memory;
+  return error === null ? null : new DenoiserGpuError(`denoiser GPU error: ${error.message}`, memory !== null);
 }
 
 async function denoiseOnce(frame: RadianceFrame, options: DenoiseOptions): Promise<Denoised> {
@@ -765,8 +775,8 @@ async function denoiseOnce(frame: RadianceFrame, options: DenoiseOptions): Promi
     for (const b of buffers.values()) b.destroy();
   }
   const [validation, memory] = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
-  const gpuError = validation ?? memory;
-  if (gpuError) throw new DenoiserGpuError(`denoiser GPU error: ${gpuError.message}`, memory !== null && validation === null);
+  const gpuError = denoiserGpuError(validation, memory);
+  if (gpuError) throw gpuError;
   if (failure !== null) throw failure;
   return { frame: { ...frame, rgba }, tiles: tiles.length, ms: performance.now() - t0 };
 }

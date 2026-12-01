@@ -25,7 +25,7 @@ export interface SharedRuns {
   readonly w: Float64Array;
 }
 
-/** One worker's job: the slots [from, to) of the height order. */
+/** One band: the slots [from, to) of the height order. */
 export interface CoverBand {
   readonly cl: Centreline;
   readonly H: number;
@@ -34,6 +34,38 @@ export interface CoverBand {
   readonly from: number;
   readonly to: number;
   readonly cover: Uint8Array;
+}
+
+/**
+ * What every worker is sent once: all the bands, as from, to pairs, and a shared counter of the
+ * next band to take. Each takes bands until none are left, so the thread that started the job
+ * (busy sweeping the mesh meanwhile) is not needed to hand them out.
+ */
+export interface CoverJob {
+  readonly cl: Centreline;
+  readonly H: number;
+  readonly runs: SharedRuns;
+  readonly order: Uint32Array;
+  readonly cover: Uint8Array;
+  readonly parts: Int32Array;
+  readonly next: Int32Array;
+}
+
+/** The next band nobody has taken, or null. */
+export function takeBand(job: CoverJob): CoverBand | null {
+  const b = Atomics.add(job.next, 0, 1);
+  if (b >= job.parts.length / 2) return null;
+  return { cl: job.cl, H: job.H, runs: job.runs, order: job.order, cover: job.cover, from: job.parts[2 * b], to: job.parts[2 * b + 1] };
+}
+
+/** A worker's share of a job: bands until none are left. Returns how many it ran. */
+export function runCoverJob(job: CoverJob): number {
+  let ran = 0;
+  for (let band = takeBand(job); band !== null; band = takeBand(job)) {
+    runCoverBand(band);
+    ran++;
+  }
+  return ran;
 }
 
 const BANDS_PER_WORKER = 3;
@@ -118,37 +150,31 @@ export async function coverFacesParallel(cl: Centreline, runs: readonly Run[], H
     const sharedOrder = sab((b) => new Uint32Array(b), order.byteLength);
     sharedOrder.set(order);
     const shared = { cl: shareCentreline(cl), runs: shareRuns(runs), order: sharedOrder, cover: sab((b) => new Uint8Array(b), cl.n) };
-    // More bands than workers, handed out as workers come free: the bands' costs differ a lot.
+    // More bands than workers, taken as workers come free: the bands' costs differ a lot.
     const parts = bands(cl, order, count * BANDS_PER_WORKER);
-    let next = 0;
+    const job: CoverJob = {
+      ...shared,
+      H,
+      parts: sab((b) => new Int32Array(b), parts.length * 8),
+      next: sab((b) => new Int32Array(b), 4),
+    };
+    parts.forEach(([from, to], k) => { job.parts[2 * k] = from; job.parts[2 * k + 1] = to; });
     await Promise.all(Array.from({ length: Math.min(count, parts.length) }, () => new Promise<void>((resolve, reject) => {
       const worker = make();
       workers.push(worker);
       const stop = () => { reject(signal?.reason); };
       signal?.addEventListener("abort", stop, { once: true });
-      const send = () => {
-        if (next >= parts.length) {
-          signal?.removeEventListener("abort", stop);
-          resolve();
-          return;
-        }
-        const [from, to] = parts[next++];
-        worker.postMessage({ cl: shared.cl, H, runs: shared.runs, order: shared.order, from, to, cover: shared.cover } satisfies CoverBand);
-      };
       worker.addEventListener("message", (e: Event) => {
+        signal?.removeEventListener("abort", stop);
         const data = (e as MessageEvent<{ error?: string }>).data;
-        if (data.error) {
-          signal?.removeEventListener("abort", stop);
-          reject(new Error(`cover worker: ${data.error}`));
-        } else {
-          send();
-        }
+        if (data.error) reject(new Error(`cover worker: ${data.error}`));
+        else resolve();
       });
       worker.addEventListener("error", (e: Event) => {
         signal?.removeEventListener("abort", stop);
         reject(new Error(`cover worker: ${(e as { message?: string }).message ?? "failed to start"}`));
       });
-      send();
+      worker.postMessage(job);
     })));
     return new Uint8Array(shared.cover);
   } catch (error) {

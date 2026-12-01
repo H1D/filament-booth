@@ -80,15 +80,20 @@ export class GpuKeeper<A extends AdapterLike, D extends DeviceLike, R extends { 
   runtime(): Promise<R> {
     if (this.#runtime !== null) return this.#runtime;
     let made: D | null = null;
-    const attempt: Promise<R> = (async () => {
+    // Set before any await inside reads it.
+    let attempt: Promise<R> | null = null;
+    attempt = (async () => {
       this.#used = false;
-      // A fresh adapter for every runtime: one asked for earlier may be stale by now.
+      // A fresh adapter for every runtime: one asked for earlier may be stale by now. Once used it is
+      // let go, unless someone has asked for a newer one meanwhile.
       this.#adapter = null;
-      const adapter = await this.adapter();
-      this.#adapter = null;
+      const asked = this.adapter();
+      const adapter = await asked;
+      if (this.#adapter === asked) this.#adapter = null;
       const device = await this.#deps.requestDevice(adapter);
       made = device;
-      this.#device = device;
+      // A runtime dropped while it was being made is not the current one: its device must not be taken for it.
+      if (this.#runtime === attempt) this.#device = device;
       void device.lost.then(() => {
         // Only this runtime's own device: a dropped one's event must not clear a newer runtime.
         if (this.#device !== device) return;

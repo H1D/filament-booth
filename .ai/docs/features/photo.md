@@ -22,7 +22,9 @@ files[17]{path,purpose}:
   src/film-worker.ts,one band of tone-map rows
   src/photo/webgpu.ts,WebGPU engine: device and pipelines (warmed while a part loads); fits; the sampling loop with queued samples and adaptive dispatches
   src/photo/webgpu-scene-cache.ts,SceneCache: the part BVH and shading and studio and world on the GPU; the early BVH; the head start; one job at a time; eviction (tests/webgpu-scene-cache.test.ts drives its races with fakes)
-  src/photo/webgpu-bvh.ts,SAH BVH2 builder; top-level passes and subtrees on a worker pool; byte-identical to tests/support/bvh-reference.ts
+  src/photo/webgpu-runtime.ts,GpuKeeper: the device and pipelines, one at a time from a fresh adapter; back-off after a failure; a lost device clears only its own runtime; an unused device dropped with the buffers (tests/webgpu-runtime.test.ts)
+  src/photo/webgpu-bvh.ts,SAH BVH2 builder on one thread and its passes; subtrees in pieces (buildSubtreeFrom and stitchSubtree); byte-identical to tests/support/bvh-reference.ts
+  src/photo/webgpu-bvh-parallel.ts,the BVH of a large mesh on a worker pool: top-level passes shared out, each subtree started once its job is final and built in pieces on whichever workers are free
   src/timing.ts,photo:<stage> User Timing measures that tools/bench/photo.ts reads
   src/ui/photo-session.ts,what the photo card shows as one state machine
   src/ui/PhotoCard.tsx,progress and Cancel and Finish now and Save

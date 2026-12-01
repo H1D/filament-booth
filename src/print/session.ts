@@ -10,7 +10,7 @@ import { fromBin, thin } from "./centreline";
 import { parse, type Run, type Toolpath } from "./gcode";
 import { readHeader } from "./header";
 import { sliceStl } from "./slicer";
-import { sweep } from "./sweep";
+import { hiddenFaces, sweep, sweepWithFaces, type SweptFaces } from "./sweep";
 import { gcodeFrom3mf, isZip } from "./threemf";
 import { coverOfToolpathParallel, shownRuns, tablesOf, wallsToCentreline } from "./toolpath";
 
@@ -32,10 +32,12 @@ interface Built {
   toolpath: Toolpath | null;
   /** shownRuns(toolpath), kept from the centreline for the cover test; let go with the toolpath. */
   shown?: Run[] | null;
-  /** Per centreline point (cover.ts), until hidden() has swept them into the flags. */
+  /** Per centreline point (cover.ts), until hidden() has turned them into the flags. */
   cover?: Uint8Array;
   /** The cover test, begun on its workers while the mesh is swept, for hidden() to finish. */
   coverWork?: Promise<Uint8Array>;
+  /** Where the mesh's triangles came from, so hidden() marks them without sweeping again; let go after. */
+  faces?: SweptFaces;
   hidden?: Uint8Array | null;
 }
 
@@ -91,8 +93,10 @@ export class PrintSession {
       built.shown = null;
       await job.checkpoint();
     }
-    built.hidden = built.cover ? sweep({ ...built.centreline, cover: built.cover }).hidden ?? null : null;
+    const cover = built.cover;
+    built.hidden = cover ? (built.faces ? hiddenFaces(built.faces, cover) : sweep({ ...built.centreline, cover }).hidden ?? null) : null;
     built.cover = undefined;
+    built.faces = undefined;
     return built.hidden;
   }
 
@@ -119,6 +123,12 @@ export class PrintSession {
     if (built.toolpath && built.cover === undefined && built.coverWork === undefined) {
       built.coverWork = coverOfToolpathParallel(built.toolpath, built.sliced.layerHeightMm, job.signal, undefined, built.shown ?? undefined);
       built.coverWork.catch(() => {});
+    }
+    // Hidden faces to come: the sweep notes where each triangle came from, so marking them needs no second sweep.
+    if (built.toolpath && built.hidden === undefined) {
+      const { mesh, faces } = sweepWithFaces(built.centreline);
+      built.faces = faces;
+      return { sliced: built.sliced, mesh };
     }
     return { sliced: built.sliced, mesh: sweep(built.centreline) };
   }

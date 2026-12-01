@@ -1,17 +1,18 @@
 /**
- * cover-worker.ts: one band of heights of coverFacesParallel (cover-parallel.ts). Writes its
- * points' cover bits into the shared array and says when it is done.
+ * cover-worker.ts: one of coverFacesParallel's workers (cover-parallel.ts). Takes bands of heights
+ * from the job until none are left, writes their points' cover bits into the shared array, and
+ * says when it is done.
  */
-import { runCoverBand, type CoverBand } from "./cover-parallel";
+import { runCoverJob, type CoverJob } from "./cover-parallel";
 
 const scope = self as unknown as {
-  onmessage: ((event: MessageEvent<CoverBand>) => void) | null;
+  onmessage: ((event: MessageEvent<CoverJob>) => void) | null;
   postMessage: (message: { error?: string }) => void;
 };
 
 scope.onmessage = (event) => {
   try {
-    runCoverBand(event.data);
+    runCoverJob(event.data);
     scope.postMessage({});
   } catch (error) {
     scope.postMessage({ error: error instanceof Error ? error.message : String(error) });

@@ -219,7 +219,8 @@ export class SceneCache {
   scheduleEviction(): void {
     this.cancelEviction();
     const vis = this.#deps.visibility;
-    if (vis?.hidden()) {
+    // A hidden tab lets go at once, unless a press is about to use the cache.
+    if (vis?.hidden() && !this.#deps.busy?.()) {
       this.release();
       return;
     }
@@ -229,7 +230,7 @@ export class SceneCache {
       if (this.#deps.busy?.()) this.scheduleEviction();
       else this.release();
     }, this.#deps.idleMs);
-    this.#stopWatching = vis?.onChange(() => { if (vis.hidden()) this.release(); }) ?? null;
+    this.#stopWatching = vis?.onChange(() => { if (vis.hidden() && !this.#deps.busy?.()) this.release(); }) ?? null;
   }
 
   /** After work, when nothing runs or waits: start the eviction clock if anything is held. */
@@ -455,8 +456,8 @@ export class SceneCache {
       try {
         rt = await runtime();
       } catch (error) {
-        // No device: the BVH begun for it would only take the CPU and hold memory.
-        if (this.rendering === 0) this.stopEarly(undefined);
+        // No device: the BVH begun for it would only take the CPU and hold memory, unless a press is about to use it.
+        if (this.rendering === 0 && !this.#deps.busy?.()) this.stopEarly(undefined);
         throw error;
       }
       await early;

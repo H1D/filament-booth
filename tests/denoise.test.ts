@@ -4,7 +4,7 @@
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { ALIGN, autoexposure, OVERLAP, parseTza, planTiles, type Tile } from "../src/photo/denoise";
+import { ALIGN, autoexposure, denoiserGpuError, OVERLAP, parseTza, planTiles, type Tile } from "../src/photo/denoise";
 
 describe("the weights", () => {
   const weights = parseTza(new Uint8Array(readFileSync(new URL("../public/oidn/rt_hdr_alb_nrm.tza", import.meta.url))));
@@ -79,5 +79,17 @@ describe("autoexposure", () => {
     const left = Math.log2(0.5 * (15 / 16));
     const right = Math.log2(0.5 * (15 / 16));
     expect(autoexposure(rgba, 32, 16)).toBeCloseTo(0.18 / 2 ** ((left + right) / 2), 6);
+  });
+});
+
+describe("GPU errors", () => {
+  test("memory that ran out asks for the per-tile retry, even when validation failed too", () => {
+    const oom = { message: "Out of memory" };
+    const invalid = { message: "Buffer is invalid" };
+    // As WebGPU reports it: the allocation fails, then the write to the invalid buffer.
+    expect(denoiserGpuError(invalid, oom)?.outOfMemory).toBe(true);
+    expect(denoiserGpuError(null, oom)?.outOfMemory).toBe(true);
+    expect(denoiserGpuError(invalid, null)?.outOfMemory).toBe(false);
+    expect(denoiserGpuError(null, null)).toBeNull();
   });
 });

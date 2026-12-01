@@ -9,7 +9,7 @@
  *
  * Leaves reference contiguous slices of `reorderedIndices` so GPU traversal needs no extra
  * indirection table. Large meshes partition at the top via SAH and build disjoint subtrees in
- * parallel across Web Workers over a SharedArrayBuffer.
+ * parallel across Web Workers over a SharedArrayBuffer (webgpu-bvh-parallel.ts).
  *
  * While building, `sorted` keeps each triangle's bounds at the slot `order` gives it, and a
  * partition swaps both, so every pass reads memory front to back. A split is three passes
@@ -18,16 +18,15 @@
  * and so the tree are the same as the one-pass-per-question builder this replaced, byte for
  * byte (tests/webgpu-bvh.test.ts checks it against tests/support/bvh-reference.ts).
  */
-import { measureStage } from "../timing";
 
 export const BVH_NODE_WORDS = 16;
 export const BVH_EMPTY_CHILD = 0xffffffff;
 export const DEFAULT_MAX_LEAF = 4;
 export const MAX_BVH_DEPTH = 60;
 const SAH_BINS = 8;
-const PARALLEL_THRESHOLD_TRIS = 65_536;
+export const PARALLEL_THRESHOLD_TRIS = 65_536;
 /** Top-level ranges smaller than this are split in one piece by one worker. */
-const SHARED_SPLIT_MIN_TRIS = 131_072;
+export const SHARED_SPLIT_MIN_TRIS = 131_072;
 
 export interface BvhData {
   /** 16 x 32-bit words per internal node (node 0 is root). */
@@ -48,9 +47,9 @@ export interface BvhBuildOptions {
   readonly pause?: () => Promise<void>;
 }
 
-const INF = 1e30;
+export const INF = 1e30;
 
-function writeChild(
+export function writeChild(
   nodesU32: Uint32Array,
   nodesF32: Float32Array,
   nodeIndex: number,
@@ -320,14 +319,14 @@ export function partitionRange(order: Uint32Array, sorted: Float32Array, start: 
   return { mid: lo, bounds: [lMinX, lMinY, lMinZ, lMaxX, lMaxY, lMaxZ, rMinX, rMinY, rMinZ, rMaxX, rMaxY, rMaxZ] };
 }
 
-interface Split {
+export interface Split {
   readonly mid: number;
   /** Left child bounds then right child bounds. */
   readonly bounds: readonly number[];
 }
 
 /** One SAH split of slots [start, end) on this thread. */
-function splitRange(order: Uint32Array, sorted: Float32Array, start: number, end: number, bins: Bins): Split {
+export function splitRange(order: Uint32Array, sorted: Float32Array, start: number, end: number, bins: Bins): Split {
   const c = centroidRange(sorted, start, end);
   emptyBins(bins);
   binRange(sorted, start, end, binPlan(c), bins);
@@ -336,7 +335,7 @@ function splitRange(order: Uint32Array, sorted: Float32Array, start: number, end
 }
 
 /** The median fallback when the plane left one side empty or there was no plane. */
-function finishSplit(sorted: Float32Array, start: number, end: number, parted: { mid: number; bounds: number[] } | null): Split {
+export function finishSplit(sorted: Float32Array, start: number, end: number, parted: { mid: number; bounds: number[] } | null): Split {
   if (parted !== null && parted.mid > start && parted.mid < end) return parted;
   const mid = (start + end) >>> 1;
   return { mid, bounds: [...boundsRange(sorted, start, mid), ...boundsRange(sorted, mid, end)] };
@@ -350,6 +349,50 @@ export function buildSubtree(
   triEnd: number,
   maxLeaf = DEFAULT_MAX_LEAF,
 ): { readonly nodes: Uint32Array; readonly nodeCount: number; readonly rootMin: [number, number, number]; readonly rootMax: [number, number, number] } {
+  const ntris = triEnd - triStart;
+  const [rMinX, rMinY, rMinZ, rMaxX, rMaxY, rMaxZ] = boundsRange(sorted, triStart, triEnd);
+  if (ntris <= maxLeaf) {
+    const nodesU32 = new Uint32Array(BVH_NODE_WORDS);
+    const nodesF32 = new Float32Array(nodesU32.buffer);
+    writeChild(nodesU32, nodesF32, 0, 0, rMinX, rMinY, rMinZ, rMaxX, rMaxY, rMaxZ, triStart, Math.max(1, ntris));
+    writeChild(nodesU32, nodesF32, 0, 1, INF, INF, INF, -INF, -INF, -INF, BVH_EMPTY_CHILD, 0);
+    return { nodes: nodesU32, nodeCount: 1, rootMin: [rMinX, rMinY, rMinZ], rootMax: [rMaxX, rMaxY, rMaxZ] };
+  }
+  const { nodes, nodeCount } = buildSubtreeFrom(sorted, order, triStart, triEnd, maxLeaf, 1, 0);
+  return { nodes, nodeCount, rootMin: [rMinX, rMinY, rMinZ], rootMax: [rMaxX, rMaxY, rMaxZ] };
+}
+
+/** A range buildSubtreeFrom left for later: its node in the piece, its slots, and the depth it was pushed with. */
+export interface Hole {
+  readonly id: number;
+  readonly start: number;
+  readonly end: number;
+  readonly depth: number;
+}
+
+/** Part of a subtree: its nodes, numbered from its root as 0, and the holes it left (none when it is whole). */
+export interface SubtreePiece {
+  readonly nodes: Uint32Array;
+  readonly nodeCount: number;
+  readonly holes: readonly Hole[];
+}
+
+/**
+ * buildSubtree's steps for a node that was pushed at `depth` over more than maxLeaf slots, as node 0.
+ * With `holeBelow` > 0, an inner node over fewer slots than that is given its number but not split:
+ * it is left as a hole, which buildSubtreeFrom finishes on its own (in another worker), and
+ * stitchSubtree puts the pieces back in buildSubtree's numbering. Every split is the same, since a
+ * split only reads and reorders its own slots.
+ */
+export function buildSubtreeFrom(
+  sorted: Float32Array,
+  order: Uint32Array,
+  triStart: number,
+  triEnd: number,
+  maxLeaf: number,
+  depth: number,
+  holeBelow: number,
+): SubtreePiece {
   const ntris = triEnd - triStart;
   // With median fallback on coincident centroids, tree depth <= log2(ntris) and internal nodes <= max(1, ntris).
   let capacity = Math.max(4, Math.min(ntris + 4, Math.ceil((ntris / Math.max(1, maxLeaf * 0.5)) * 1.25) + 8));
@@ -365,65 +408,108 @@ export function buildSubtree(
     nodesF32 = new Float32Array(nodesU32.buffer);
   };
 
-  const [rMinX, rMinY, rMinZ, rMaxX, rMaxY, rMaxZ] = boundsRange(sorted, triStart, triEnd);
-
-  if (ntris <= maxLeaf) {
-    writeChild(nodesU32, nodesF32, 0, 0, rMinX, rMinY, rMinZ, rMaxX, rMaxY, rMaxZ, triStart, Math.max(1, ntris));
-    writeChild(nodesU32, nodesF32, 0, 1, INF, INF, INF, -INF, -INF, -INF, BVH_EMPTY_CHILD, 0);
-    return {
-      nodes: nodesU32.subarray(0, BVH_NODE_WORDS),
-      nodeCount: 1,
-      rootMin: [rMinX, rMinY, rMinZ],
-      rootMax: [rMaxX, rMaxY, rMaxZ],
-    };
-  }
-
   const bins = emptyBins();
   let nextNode = 1;
+  const holes: Hole[] = [];
   // Stack entries: [parentNode, start, end, depth]
   const stack: number[] = [];
 
-  const pushSide = (parent: number, side: 0 | 1, s: number, e: number, depth: number, b: readonly number[], k: number) => {
+  const pushSide = (parent: number, side: 0 | 1, s: number, e: number, d: number, b: readonly number[], k: number) => {
     const c = e - s;
-    if (c <= maxLeaf || depth >= MAX_BVH_DEPTH) {
+    if (c <= maxLeaf || d >= MAX_BVH_DEPTH) {
       writeChild(nodesU32, nodesF32, parent, side, b[k], b[k + 1], b[k + 2], b[k + 3], b[k + 4], b[k + 5], s, c);
       return;
     }
     const child = nextNode++;
     ensureCapacity(nextNode);
     writeChild(nodesU32, nodesF32, parent, side, b[k], b[k + 1], b[k + 2], b[k + 3], b[k + 4], b[k + 5], child, 0);
-    stack.push(child, s, e, depth + 1);
+    if (c < holeBelow) holes.push({ id: child, start: s, end: e, depth: d + 1 });
+    else stack.push(child, s, e, d + 1);
   };
 
   const rootSplit = splitRange(order, sorted, triStart, triEnd, bins);
-  pushSide(0, 0, triStart, rootSplit.mid, 1, rootSplit.bounds, 0);
-  pushSide(0, 1, rootSplit.mid, triEnd, 1, rootSplit.bounds, 6);
+  pushSide(0, 0, triStart, rootSplit.mid, depth, rootSplit.bounds, 0);
+  pushSide(0, 1, rootSplit.mid, triEnd, depth, rootSplit.bounds, 6);
 
   while (stack.length > 0) {
-    const depth = stack.pop()!;
+    const d = stack.pop()!;
     const e = stack.pop()!;
     const s = stack.pop()!;
     const nodeIdx = stack.pop()!;
     const split = splitRange(order, sorted, s, e, bins);
-    pushSide(nodeIdx, 0, s, split.mid, depth, split.bounds, 0);
-    pushSide(nodeIdx, 1, split.mid, e, depth, split.bounds, 6);
+    pushSide(nodeIdx, 0, s, split.mid, d, split.bounds, 0);
+    pushSide(nodeIdx, 1, split.mid, e, d, split.bounds, 6);
   }
 
-  return {
-    nodes: nodesU32.slice(0, nextNode * BVH_NODE_WORDS),
-    nodeCount: nextNode,
-    rootMin: [rMinX, rMinY, rMinZ],
-    rootMax: [rMaxX, rMaxY, rMaxZ],
-  };
+  return { nodes: nodesU32.slice(0, nextNode * BVH_NODE_WORDS), nodeCount: nextNode, holes };
 }
 
-/** Offsets every internal child node index in a compacted subtree node array by `nodeOffset`. */
-function offsetSubtreeNodes(nodes: Uint32Array, nodeCount: number, nodeOffset: number): void {
-  for (let i = 0; i < nodeCount; i++) {
-    const base = i * BVH_NODE_WORDS;
-    if (nodes[base + 7] === 0 && nodes[base + 3] !== 0xffffffff) nodes[base + 3] += nodeOffset;
-    if (nodes[base + 15] === 0 && nodes[base + 11] !== 0xffffffff) nodes[base + 11] += nodeOffset;
+/** How many nodes a piece and its finished holes come to (each hole's node 0 is the piece's node for it). */
+export function stitchedCount(piece: SubtreePiece, filled: readonly SubtreePiece[]): number {
+  let n = piece.nodeCount;
+  for (const f of filled) n += f.nodeCount - 1;
+  return n;
+}
+
+/**
+ * Writes a piece and its holes (filled[i] for piece.holes[i], each whole) into `out` from node
+ * `at`, numbered as buildSubtree numbers them, and adds `at` to every inner child index. buildSubtree
+ * numbers a node's inner children when it takes the node off its stack, which is last in, first out,
+ * so everything a hole's node numbers is one run, in the order the hole numbered it on its own.
+ */
+export function stitchSubtree(piece: SubtreePiece, filled: readonly SubtreePiece[], out: Uint32Array, at: number): void {
+  const W = BVH_NODE_WORDS;
+  const holeOf = new Map<number, number>();
+  piece.holes.forEach((h, i) => { holeOf.set(h.id, i); });
+  const numberOf = new Int32Array(piece.nodeCount).fill(-1);
+  const holeBase = new Int32Array(piece.holes.length);
+  const src = piece.nodes;
+  let counter = 1;
+  numberOf[0] = 0;
+  const stack: number[] = [];
+  const visit = (node: number) => {
+    for (let side = 0; side < 2; side++) {
+      const base = node * W + side * 8;
+      if (src[base + 7] !== 0 || src[base + 3] === BVH_EMPTY_CHILD) continue;
+      const child = src[base + 3];
+      numberOf[child] = counter++;
+      stack.push(child);
+    }
+  };
+  visit(0);
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    const hole = holeOf.get(node);
+    if (hole === undefined) {
+      visit(node);
+    } else {
+      holeBase[hole] = counter;
+      counter += filled[hole].nodeCount - 1;
+    }
   }
+  const remap = (dst: number, map: (child: number) => number) => {
+    for (const w of [3, 11]) {
+      if (out[dst + w + 4] === 0 && out[dst + w] !== BVH_EMPTY_CHILD) out[dst + w] = map(out[dst + w]) + at;
+    }
+  };
+  for (let node = 0; node < piece.nodeCount; node++) {
+    if (holeOf.has(node)) continue;
+    const dst = (at + numberOf[node]) * W;
+    out.set(src.subarray(node * W, node * W + W), dst);
+    remap(dst, (child) => numberOf[child]);
+  }
+  piece.holes.forEach((h, i) => {
+    const f = filled[i];
+    // Local node k > 0 goes to base + k - 1: one run, copied at once, its inner child indices moved by that much.
+    const shift = at + holeBase[i] - 1;
+    const rootDst = (at + numberOf[h.id]) * W;
+    out.set(f.nodes.subarray(0, W), rootDst);
+    if (f.nodeCount > 1) out.set(f.nodes.subarray(W, f.nodeCount * W), (shift + 1) * W);
+    for (let dst = rootDst, node = 0; node < f.nodeCount; node++, dst = (shift + node) * W) {
+      if (out[dst + 7] === 0 && out[dst + 3] !== BVH_EMPTY_CHILD) out[dst + 3] += shift;
+      if (out[dst + 15] === 0 && out[dst + 11] !== BVH_EMPTY_CHILD) out[dst + 11] += shift;
+    }
+  });
 }
 
 export function reorderSlice(indices: Uint32Array, out: Uint32Array, order: Uint32Array, start: number, end: number): void {
@@ -456,343 +542,6 @@ export function buildBvhSync(positions: Float32Array, indices: Uint32Array, opti
   const reorderedIndices = new Uint32Array(ntris * 3);
   reorderSlice(indices, reorderedIndices, triOrder, 0, ntris);
   return { nodes, reorderedIndices, triOrder, nodeCount, rootMin, rootMax };
-}
-
-// ---- the split build: top levels, then subtrees --------------------------------------------
-
-interface TopJob {
-  readonly parentNode: number;
-  readonly side: 0 | 1;
-  readonly start: number;
-  readonly end: number;
-  readonly depth: number;
-  readonly bounds: readonly number[];
-  /** 0 for the left child's bounds in `bounds`, 6 for the right's. */
-  readonly at: number;
-}
-
-/** Where the top levels and the subtrees run: this thread for tests, workers for photos. */
-interface SplitRunner {
-  bounds(start: number, end: number): Promise<number[]>;
-  split(start: number, end: number): Promise<Split>;
-  subtrees(jobs: readonly { readonly start: number; readonly end: number }[]): Promise<{ readonly nodes: Uint32Array; readonly nodeCount: number }[]>;
-}
-
-/**
- * The top levels split the largest range first until there are about 4 jobs per worker, and the
- * jobs become subtrees. `targetJobs` fixes where the top ends, and so which ranges count their
- * depth from 1 again; it must stay 4 * workers for the tree to stay the same.
- */
-async function buildSplit(ntris: number, maxLeaf: number, targetJobs: number, run: SplitRunner, signal?: AbortSignal, pause?: () => Promise<void>): Promise<{
-  nodes: Uint32Array; nodeCount: number; rootMin: [number, number, number]; rootMax: [number, number, number];
-  /** Slot ranges the top levels made leaves of: no subtree covers them. */
-  leaves: [number, number][];
-}> {
-  const topNodesF32 = new Float32Array(new ArrayBuffer(256 * BVH_NODE_WORDS * 4));
-  const topNodesU32 = new Uint32Array(topNodesF32.buffer);
-  let topCount = 0;
-  const allocTopNode = () => {
-    if (topCount * BVH_NODE_WORDS >= topNodesU32.length) throw new Error("top-level BVH overflow");
-    return topCount++;
-  };
-  const [rMinX, rMinY, rMinZ, rMaxX, rMaxY, rMaxZ] = await run.bounds(0, ntris);
-  const active: TopJob[] = [];
-  {
-    const root = allocTopNode();
-    const split = await run.split(0, ntris);
-    active.push(
-      { parentNode: root, side: 0, start: 0, end: split.mid, depth: 1, bounds: split.bounds, at: 0 },
-      { parentNode: root, side: 1, start: split.mid, end: ntris, depth: 1, bounds: split.bounds, at: 6 },
-    );
-  }
-
-  const readyLeaves: TopJob[] = [];
-  while (active.length + readyLeaves.length < targetJobs) {
-    if (signal?.aborted) throw signal.reason;
-    let bestIdx = -1;
-    let bestCount = maxLeaf;
-    for (let i = 0; i < active.length; i++) {
-      const j = active[i];
-      const c = j.end - j.start;
-      if (c > bestCount && j.depth < MAX_BVH_DEPTH - 2) {
-        bestCount = c;
-        bestIdx = i;
-      }
-    }
-    if (bestIdx < 0) break;
-    const job = active.splice(bestIdx, 1)[0];
-    const child = allocTopNode();
-    const b = job.bounds, k = job.at;
-    writeChild(topNodesU32, topNodesF32, job.parentNode, job.side, b[k], b[k + 1], b[k + 2], b[k + 3], b[k + 4], b[k + 5], child, 0);
-    const split = await run.split(job.start, job.end);
-    for (const sub of [
-      { parentNode: child, side: 0 as const, start: job.start, end: split.mid, depth: job.depth + 1, bounds: split.bounds, at: 0 },
-      { parentNode: child, side: 1 as const, start: split.mid, end: job.end, depth: job.depth + 1, bounds: split.bounds, at: 6 },
-    ]) {
-      if (sub.end - sub.start <= maxLeaf) readyLeaves.push(sub);
-      else active.push(sub);
-    }
-  }
-
-  for (const leaf of readyLeaves) {
-    const b = leaf.bounds, k = leaf.at;
-    writeChild(topNodesU32, topNodesF32, leaf.parentNode, leaf.side, b[k], b[k + 1], b[k + 2], b[k + 3], b[k + 4], b[k + 5], leaf.start, leaf.end - leaf.start);
-  }
-
-  const subtrees = await run.subtrees(active);
-  if (signal?.aborted) throw signal.reason;
-
-  let totalNodes = topCount;
-  for (const st of subtrees) totalNodes += st.nodeCount;
-  const allNodes = new Uint32Array(totalNodes * BVH_NODE_WORDS);
-  allNodes.set(topNodesU32.subarray(0, topCount * BVH_NODE_WORDS), 0);
-  const fView = new Float32Array(allNodes.buffer);
-  let cursor = topCount;
-  for (let i = 0; i < active.length; i++) {
-    const job = active[i];
-    const st = subtrees[i];
-    const stNodes = new Uint32Array(st.nodes);
-    offsetSubtreeNodes(stNodes, st.nodeCount, cursor);
-    allNodes.set(stNodes, cursor * BVH_NODE_WORDS);
-    // Point parent slot to subtree root node at `cursor`.
-    const parentBase = job.parentNode * BVH_NODE_WORDS + job.side * 8;
-    const b = job.bounds, k = job.at;
-    fView[parentBase + 0] = b[k];
-    fView[parentBase + 1] = b[k + 1];
-    fView[parentBase + 2] = b[k + 2];
-    allNodes[parentBase + 3] = cursor;
-    fView[parentBase + 4] = b[k + 3];
-    fView[parentBase + 5] = b[k + 4];
-    fView[parentBase + 6] = b[k + 5];
-    allNodes[parentBase + 7] = 0;
-    cursor += st.nodeCount;
-    if (pause && i + 1 < active.length) await pause();
-  }
-  return { nodes: allNodes, nodeCount: totalNodes, rootMin: [rMinX, rMinY, rMinZ], rootMax: [rMaxX, rMaxY, rMaxZ], leaves: readyLeaves.map((l) => [l.start, l.end]) };
-}
-
-/**
- * buildBvhParallel's tree for `workerCount` workers, built on this thread. Tests compare it with
- * the reference builder; photos use the parallel build, which runs the same steps.
- */
-export async function buildBvhSplitSync(positions: Float32Array, indices: Uint32Array, workerCount: number, maxLeaf = DEFAULT_MAX_LEAF, chunks = 1): Promise<BvhData> {
-  const ntris = indices.length / 3;
-  const sorted = new Float32Array(ntris * 6);
-  const order = new Uint32Array(ntris);
-  fillTriBoundsRange(positions, indices, sorted, order, 0, ntris);
-  const ranges = (start: number, end: number) => chunkRanges(start, end, chunks);
-  const run: SplitRunner = {
-    bounds: async (start, end) => {
-      const parts = ranges(start, end).map(([s, e]) => boundsRange(sorted, s, e));
-      for (let i = 1; i < parts.length; i++) mergeBounds(parts[0], parts[i]);
-      return parts[0];
-    },
-    split: async (start, end) => {
-      const c = ranges(start, end).map(([s, e]) => centroidRange(sorted, s, e));
-      for (let i = 1; i < c.length; i++) mergeBounds(c[0], c[i]);
-      const plan = binPlan(c[0]);
-      const bins = ranges(start, end).map(([s, e]) => { const b = emptyBins(); binRange(sorted, s, e, plan, b); return b; });
-      for (let i = 1; i < bins.length; i++) mergeBins(bins[0], bins[i]);
-      const { axis, split } = chooseSplit(c[0], bins[0]);
-      return finishSplit(sorted, start, end, axis >= 0 ? partitionRange(order, sorted, start, end, axis, split) : null);
-    },
-    subtrees: async (jobs) => jobs.map((j) => buildSubtree(sorted, order, j.start, j.end, maxLeaf)),
-  };
-  const { nodes, nodeCount, rootMin, rootMax } = await buildSplit(ntris, maxLeaf, workerCount * 4, run);
-  const reorderedIndices = new Uint32Array(ntris * 3);
-  reorderSlice(indices, reorderedIndices, order, 0, ntris);
-  return { nodes, nodeCount, rootMin, rootMax, reorderedIndices, triOrder: order };
-}
-
-/** [start, end) cut into `n` runs in slot order (fewer when the range is short). */
-function chunkRanges(start: number, end: number, n: number): [number, number][] {
-  const len = end - start;
-  const count = Math.max(1, Math.min(n, len));
-  return Array.from({ length: count }, (_, i) => [start + Math.floor((i * len) / count), start + Math.floor(((i + 1) * len) / count)]);
-}
-
-// ---- workers ----------------------------------------------------------------------------------
-
-/** Messages to webgpu-bvh-worker.ts. Every array is a view of shared memory. */
-export type BvhTask =
-  | { readonly type: "fill"; readonly positions: Float32Array; readonly indices: Uint32Array; readonly sorted: Float32Array; readonly order: Uint32Array; readonly start: number; readonly end: number }
-  | { readonly type: "bounds" | "centroid"; readonly sorted: Float32Array; readonly start: number; readonly end: number }
-  | { readonly type: "bins"; readonly sorted: Float32Array; readonly start: number; readonly end: number; readonly plan: BinPlan }
-  | { readonly type: "partition"; readonly sorted: Float32Array; readonly order: Uint32Array; readonly start: number; readonly end: number; readonly axis: number; readonly split: number }
-  | { readonly type: "split"; readonly sorted: Float32Array; readonly order: Uint32Array; readonly start: number; readonly end: number }
-  | { readonly type: "subtree"; readonly indices: Uint32Array; readonly out: Uint32Array; readonly sorted: Float32Array; readonly order: Uint32Array; readonly start: number; readonly end: number; readonly maxLeaf: number }
-  | { readonly type: "reorder"; readonly indices: Uint32Array; readonly out: Uint32Array; readonly order: Uint32Array; readonly start: number; readonly end: number };
-
-/** What a worker does with one task. Exported for the worker; the build calls it through workers. */
-export function runBvhTask(task: BvhTask): unknown {
-  switch (task.type) {
-    case "fill":
-      fillTriBoundsRange(task.positions, task.indices, task.sorted, task.order, task.start, task.end);
-      return null;
-    case "bounds":
-      return boundsRange(task.sorted, task.start, task.end);
-    case "centroid":
-      return centroidRange(task.sorted, task.start, task.end);
-    case "bins": {
-      const bins = emptyBins();
-      binRange(task.sorted, task.start, task.end, task.plan, bins);
-      return bins;
-    }
-    case "partition":
-      return partitionRange(task.order, task.sorted, task.start, task.end, task.axis, task.split);
-    case "split":
-      return splitRange(task.order, task.sorted, task.start, task.end, emptyBins());
-    case "subtree": {
-      const { nodes, nodeCount } = buildSubtree(task.sorted, task.order, task.start, task.end, task.maxLeaf);
-      reorderSlice(task.indices, task.out, task.order, task.start, task.end);
-      return { nodes, nodeCount };
-    }
-    case "reorder":
-      reorderSlice(task.indices, task.out, task.order, task.start, task.end);
-      return null;
-  }
-}
-
-/**
- * Parallel SAH BVH2 build across Web Workers using SharedArrayBuffer when available and
- * `ntris >= PARALLEL_THRESHOLD_TRIS`, falling back cleanly to buildBvhSync otherwise.
- * The tree equals buildBvhSplitSync's for the same worker count.
- */
-export async function buildBvhParallel(
-  positions: Float32Array,
-  indices: Uint32Array,
-  options: BvhBuildOptions = {},
-): Promise<BvhData> {
-  const maxLeaf = options.maxLeaf ?? DEFAULT_MAX_LEAF;
-  const signal = options.signal;
-  if (signal?.aborted) throw signal.reason;
-  const ntris = indices.length / 3;
-  const hc = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 4 : 1;
-  // The tree depends on where the top levels stop, about 4 jobs per worker of a pool capped at 8;
-  // that cap stays so a photo stays the same. The passes and subtrees may use every free thread.
-  const workerCount = Math.min(8, Math.max(1, hc - 1));
-  const poolSize = Math.max(1, hc - 1);
-  if (ntris < PARALLEL_THRESHOLD_TRIS || typeof SharedArrayBuffer === "undefined" || typeof Worker === "undefined" || workerCount <= 1) {
-    return buildBvhSync(positions, indices, options);
-  }
-
-  const shared = <T extends Float32Array | Uint32Array>(make: (sab: SharedArrayBuffer) => T, bytes: number): T => make(new SharedArrayBuffer(bytes));
-  const sharedPositions = shared((b) => new Float32Array(b), positions.byteLength);
-  const sharedIndices = shared((b) => new Uint32Array(b), indices.byteLength);
-  const sorted = shared((b) => new Float32Array(b), ntris * 6 * 4);
-  const order = shared((b) => new Uint32Array(b), ntris * 4);
-  const out = shared((b) => new Uint32Array(b), indices.byteLength);
-  const COPY_SLICE = 1 << 22;
-  const copyIn = async (dst: Float32Array | Uint32Array, src: Float32Array | Uint32Array) => {
-    for (let a = 0; a < src.length; a += COPY_SLICE) {
-      dst.set(src.subarray(a, Math.min(src.length, a + COPY_SLICE)), a);
-      if (options.pause && a + COPY_SLICE < src.length) await options.pause();
-    }
-  };
-  await copyIn(sharedPositions, positions);
-  await copyIn(sharedIndices, indices);
-
-  const workers: Worker[] = [];
-  const terminateAll = () => {
-    for (const w of workers) w.terminate();
-    workers.length = 0;
-  };
-  signal?.addEventListener("abort", terminateAll);
-
-  /** Runs tasks across the workers, a free worker taking the next one; results keep task order. */
-  const runOnWorkers = async <T>(tasks: readonly BvhTask[]): Promise<T[]> => {
-    if (signal?.aborted) throw signal.reason;
-    const results = new Array<T>(tasks.length);
-    let next = 0;
-    const rejectors = new Set<(reason: unknown) => void>();
-    const onAbort = () => { for (const rej of rejectors) rej(signal?.reason); };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    try {
-      await Promise.all(workers.slice(0, Math.max(1, tasks.length)).map((worker) => new Promise<void>((resolve, reject) => {
-        rejectors.add(reject);
-        const settle = (fn: () => void) => {
-          rejectors.delete(reject);
-          fn();
-        };
-        const pump = () => {
-          if (signal?.aborted) { settle(() => reject(signal.reason)); return; }
-          if (next >= tasks.length) { settle(resolve); return; }
-          const taskIndex = next++;
-          worker.onmessage = (e: MessageEvent<{ readonly result: T } | { readonly error: string }>) => {
-            const msg = e.data;
-            if ("error" in msg) {
-              settle(() => reject(new Error(msg.error)));
-              return;
-            }
-            results[taskIndex] = msg.result;
-            pump();
-          };
-          worker.onerror = (e) => settle(() => reject(new Error(`BVH worker: ${e.message}`)));
-          worker.postMessage(tasks[taskIndex]);
-        };
-        pump();
-      })));
-      return results;
-    } finally {
-      signal?.removeEventListener("abort", onAbort);
-    }
-  };
-  const chunks = (start: number, end: number) => chunkRanges(start, end, workers.length);
-
-  try {
-    for (let i = 0; i < poolSize; i++) {
-      workers.push(new Worker(new URL("./webgpu-bvh-worker.ts", import.meta.url), { type: "module", name: `bvh-${i}` }));
-    }
-    const tFill = performance.now();
-    await runOnWorkers(chunks(0, ntris).map(([start, end]) => ({ type: "fill", positions: sharedPositions, indices: sharedIndices, sorted, order, start, end })));
-    measureStage("bvh-bounds", tFill);
-
-    const tTop = performance.now();
-    const runner: SplitRunner = {
-      bounds: async (start, end) => {
-        const parts = await runOnWorkers<number[]>(chunks(start, end).map(([s, e]) => ({ type: "bounds", sorted, start: s, end: e })));
-        for (let i = 1; i < parts.length; i++) mergeBounds(parts[0], parts[i]);
-        return parts[0];
-      },
-      split: async (start, end) => {
-        if (end - start < SHARED_SPLIT_MIN_TRIS) return (await runOnWorkers<Split>([{ type: "split", sorted, order, start, end }]))[0];
-        const c = await runOnWorkers<number[]>(chunks(start, end).map(([s, e]) => ({ type: "centroid", sorted, start: s, end: e })));
-        for (let i = 1; i < c.length; i++) mergeBounds(c[0], c[i]);
-        const plan = binPlan(c[0]);
-        const bins = await runOnWorkers<Bins>(chunks(start, end).map(([s, e]) => ({ type: "bins", sorted, start: s, end: e, plan })));
-        for (let i = 1; i < bins.length; i++) mergeBins(bins[0], bins[i]);
-        const { axis, split } = chooseSplit(c[0], bins[0]);
-        const parted = axis >= 0 ? (await runOnWorkers<{ mid: number; bounds: number[] }>([{ type: "partition", sorted, order, start, end, axis, split }]))[0] : null;
-        if (parted !== null && parted.mid > start && parted.mid < end) return parted;
-        const mid = (start + end) >>> 1;
-        return { mid, bounds: [...await runner.bounds(start, mid), ...await runner.bounds(mid, end)] };
-      },
-      subtrees: async (jobs) => {
-        measureStage("bvh-top", tTop);
-        const tSub = performance.now();
-        // Largest first, so no worker is left with a big one at the end. Results keep job order.
-        const bySize = jobs.map((j, i) => ({ j, i })).sort((a, b) => (b.j.end - b.j.start) - (a.j.end - a.j.start));
-        const built = await runOnWorkers<{ nodes: Uint32Array; nodeCount: number }>(bySize.map(({ j }) => ({ type: "subtree", indices: sharedIndices, out, sorted, order, start: j.start, end: j.end, maxLeaf })));
-        const results = new Array<{ nodes: Uint32Array; nodeCount: number }>(jobs.length);
-        bySize.forEach(({ i }, k) => { results[i] = built[k]; });
-        measureStage("bvh-subtrees", tSub);
-        return results;
-      },
-    };
-    const { nodes, nodeCount, rootMin, rootMax, leaves } = await buildSplit(ntris, maxLeaf, workerCount * 4, runner, signal, options.pause);
-
-    // Triangles the top levels left as leaves are in no subtree; reorder their indices too.
-    const tCompact = performance.now();
-    if (leaves.length > 0) {
-      await runOnWorkers(leaves.map(([start, end]) => ({ type: "reorder", indices: sharedIndices, out, order, start, end })));
-    }
-    measureStage("bvh-compact", tCompact);
-    // The shared arrays are handed over as they are: the workers are gone, so no one else writes them.
-    return { nodes, nodeCount, rootMin, rootMax, reorderedIndices: out, triOrder: order };
-  } finally {
-    signal?.removeEventListener("abort", terminateAll);
-    terminateAll();
-  }
 }
 
 /** CPU reference ray-BVH closest-hit test (used in unit tests to verify BVH correctness). */

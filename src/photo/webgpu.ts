@@ -12,7 +12,8 @@ import { hiddenFacesSettled } from "../print";
 import type { BackdropSection, BeadMaterial, PartSection, PropItem, Scene } from "../scene";
 import { decodeRgbe, partNormals, partRoughness, pathTangents, plateMask, visiblePart, visiblePartInSlices, visibleTriangles, type WorldImage } from "./cycles-upload";
 import type { PhotoEngine } from "./photo";
-import { BVH_NODE_WORDS, buildBvhParallel, buildBvhSync } from "./webgpu-bvh";
+import { BVH_NODE_WORDS, buildBvhSync } from "./webgpu-bvh";
+import { buildBvhParallel } from "./webgpu-bvh-parallel";
 import { PATH_TRACE_WGSL, RESOLVE_WGSL } from "./webgpu-shader";
 import { measureStage } from "../timing";
 import { GpuKeeper } from "./webgpu-runtime";
@@ -118,8 +119,8 @@ function packPartVertsInto(mesh: PartSection["mesh"], material: BeadMaterial, ou
 
 const PACK_SLICE_VERTS = 262_144;
 
-/** Lets the page handle input between slices of work done ahead of a photo. */
-const pageTurn = (): Promise<void> => {
+/** A task of its own for the page: input and frames go first. */
+const yieldToPage = (): Promise<void> => {
   const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
   if (scheduler?.yield) return scheduler.yield();
   // A message is a task of its own without setTimeout's 4 ms clamp.
@@ -128,6 +129,19 @@ const pageTurn = (): Promise<void> => {
     channel.port1.onmessage = () => { channel.port1.close(); resolve(); };
     channel.port2.postMessage(null);
   });
+};
+
+/**
+ * Between slices of work done ahead of a photo, the page gets a turn once TURN_EVERY_MS have
+ * passed since its last one; sooner, the work goes on. Each turn on a busy page can wait a frame,
+ * so a turn per slice made the slicing itself the slow part.
+ */
+const TURN_EVERY_MS = 24;
+let lastTurn = 0;
+const pageTurn = async (): Promise<void> => {
+  if (performance.now() - lastTurn < TURN_EVERY_MS) return;
+  await yieldToPage();
+  lastTurn = performance.now();
 };
 
 /** The BVH's leaf size for a device's storage binding limit. A smaller binding needs bigger leaves, fewer nodes. */
@@ -498,7 +512,13 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       if (keeper.started && !cache.holdsAnything && cache.rendering === 0 && !cache.preparing) cache.scheduleEviction();
     },
     render: async (scene, onPass, signal) => {
-      if (signal.aborted && signal.reason !== "finish") throw signal.reason;
+      // A press cancelled before its render began leaves what its fits started (the early BVH, a device
+      // no photo used): put it on the clock, as a finished render's is.
+      const leaveIdle = () => { if (cache.rendering === 0 && !cache.preparing) cache.scheduleEviction(); };
+      if (signal.aborted && signal.reason !== "finish") {
+        leaveIdle();
+        throw signal.reason;
+      }
       const tStart = performance.now();
       // Until the render counts as running, an eviction must leave the device it is about to use.
       const hold = keeper.take();
@@ -511,6 +531,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         // Another part's head start stops; this part's goes on, and nothing is evicted under the render.
       } catch (error) {
         hold.release();
+        leaveIdle();
         throw error;
       }
       const { device } = rt;
