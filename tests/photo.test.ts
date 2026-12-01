@@ -1028,15 +1028,15 @@ describe("prepare", () => {
     expect(second.prepare).not.toHaveBeenCalled();
   });
 
-  test("does nothing for an engine that does not fit", async () => {
+  test("leaves the fit check to the engine: a head start never runs the full fits", async () => {
     const { engines } = setup(["webgpu"]);
-    engines[0].fit = { reason: "no adapter" };
+    const fits = vi.spyOn(engines[0], "fits");
     const prepare = vi.fn(async () => {});
     const desk = new PhotoDesk([Object.assign(engines[0], { prepare })], new Bench().tools);
     desk.prepare(scene, new AbortController().signal);
     await tick();
-    await tick();
-    expect(prepare).not.toHaveBeenCalled();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(fits).not.toHaveBeenCalled();
   });
 
   test("does nothing once its signal has aborted", async () => {

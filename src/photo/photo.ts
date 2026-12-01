@@ -85,7 +85,7 @@ export interface PhotoEngine {
   /**
    * Optional head start: builds and uploads what a render of this scene would build first, so a
    * photo taken soon after starts sampling sooner. Never rejects, and changes nothing a render
-   * would produce. An engine ignores it while it renders.
+   * would produce. An engine ignores it while it renders, and when the scene would not fit it.
    */
   prepare?(scene: Scene, signal: AbortSignal): Promise<void>;
   /**
@@ -155,12 +155,6 @@ export class PhotoDesk {
     return run;
   }
 
-  /**
-   * A head start on the next photo of `scene`: the preferred engine builds what its render would
-   * build first (for WebGPU the part BVH, shading vertices, studio and world). The photo is the
-   * same with or without it. Does nothing while a photo runs, stops when `signal` aborts, and
-   * never throws. The develop tools start at the press instead (PhotoTools.prepare).
-   */
   /** Warms the preferred engine (its device and pipelines) while a part loads. Never throws. */
   warm(): void {
     if (this.#busy) return;
@@ -171,14 +165,18 @@ export class PhotoDesk {
     }
   }
 
+  /**
+   * A head start on the next photo of `scene`: the preferred engine builds what its render would
+   * build first (for WebGPU the part BVH, shading vertices, studio and world). The photo is the
+   * same with or without it. Does nothing while a photo runs, stops when `signal` aborts, and
+   * never throws. The develop tools start at the press instead (PhotoTools.prepare).
+   */
   prepare(scene: Scene, signal: AbortSignal): void {
     if (this.#busy || signal.aborted) return;
     const engine = this.#engines[0];
     if (engine?.prepare === undefined) return;
-    void (async () => {
-      if ((await engine.fits(scene).catch(() => null)) !== true || this.#busy || signal.aborted) return;
-      await engine.prepare?.(scene, signal);
-    })().catch(() => {});
+    // The engine checks what it needs itself; a press runs the full fits.
+    void engine.prepare(scene, signal).catch(() => {});
   }
 }
 

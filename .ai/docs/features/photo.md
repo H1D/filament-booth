@@ -8,7 +8,7 @@ depends_on[3]: scene,preview,cycles-wasm
 entry_point: src/photo/photo.ts
 test_cmd: bunx vitest run tests/photo.test.ts tests/photo-raster.test.ts tests/cycles-upload.test.ts tests/cycles-wasm.test.ts tests/film.test.ts tests/denoise.test.ts
 
-files[16]{path,purpose}:
+files[17]{path,purpose}:
   src/photo/photo.ts,PhotoDesk and PhotoRun and PhotoProgress and PhotoEngine and photoFileName
   src/photo/cycles.ts,cyclesEngine() that owns the worker and fits check
   src/photo/cycles-worker.ts,hosts the Cycles module for one render
@@ -20,7 +20,8 @@ files[16]{path,purpose}:
   src/film.ts,RadianceFrame and AgX load and tone map (toneMapRows by bands) and quickLook
   src/develop.ts,develop to PNG with the tone map on a worker pool over shared memory; startDevelopWorkers at the press
   src/film-worker.ts,one band of tone-map rows
-  src/photo/webgpu.ts,WebGPU engine: queued samples and whole-frame dispatches; prepare builds a part's resources ahead
+  src/photo/webgpu.ts,WebGPU engine: device and pipelines (warmed while a part loads); fits; the sampling loop with queued samples and adaptive dispatches
+  src/photo/webgpu-scene-cache.ts,SceneCache: the part BVH and shading and studio and world on the GPU; the early BVH; the head start; one job at a time; eviction (tests/webgpu-scene-cache.test.ts drives its races with fakes)
   src/photo/webgpu-bvh.ts,SAH BVH2 builder; top-level passes and subtrees on a worker pool; byte-identical to tests/support/bvh-reference.ts
   src/timing.ts,photo:<stage> User Timing measures that tools/bench/photo.ts reads
   src/ui/photo-session.ts,what the photo card shows as one state machine

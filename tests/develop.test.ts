@@ -66,6 +66,27 @@ describe("toneMapFrameParallel", { timeout: 30_000 }, () => {
     expect(consoleError).toHaveBeenCalled();
   });
 
+  test("workers that go silent give the frame to the page after the silence, and are closed first", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const made: (BandWorker & { terminated: boolean })[] = [];
+      const silent = () => {
+        const w = Object.assign(new EventTarget(), { terminated: false, postMessage() {}, terminate() { w.terminated = true; } });
+        made.push(w);
+        return w;
+      };
+      const pending = toneMapFrameParallel(frame, lut, optics, silent);
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(made.some((w) => w.terminated)).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const got = await pending;
+      expect(made.every((w) => w.terminated)).toBe(true);
+      expect(Buffer.from(got).equals(Buffer.from(want))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("two at once both finish with the right bytes", async () => {
     const other = { ...optics, glare: 0, grain: 0 };
     const [a, b] = await Promise.all([

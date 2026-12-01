@@ -19,6 +19,7 @@ Machine: brick, RTX 3060 12 GB, 16 threads, Chromium with Vulkan in headless gam
 | round 2 (`r2c`, `r2d` clean shots) | 9.06 to 9.29 | 14.95 to 16.61 | 7.61 to 7.81 | 0.2 to 0.4 s | 0.13 to 0.17 s |
 | round 3 (`r3c`, 2 cold, 2 cold-now, 6 warm, all clean) | 7.86 (7.72 to 8.00) | 15.08 (15.00 to 15.16) | 7.83 (7.75 to 7.89) | 0.2 s, 0.64 s cold-now | 0.07 s |
 | round 4 (`r4b`, 2 cold, 2 cold-now, 6 warm, all clean) | 7.74 (7.73 to 7.75) | 12.28 (12.18 to 12.39) | 7.72 (7.64 to 7.83) | 0.2 s, 0.4 s cold-now | 0.07 s |
+| round 5 (`r5b` and `r5c`, 3 cold, 3 cold-now, 9 warm, all clean) | 7.74 (7.69 to 7.80) | 12.21 (12.08 to 12.35) | 7.74 (7.68 to 7.87) | 0.2 s, 0.2 to 0.8 s cold-now | 0.06 s |
 
 The first baseline run with the round-0 bench (`baseline`, 3 cold and 9 warm, no fresh shader cache) gave cold 26.08 (19.69 to 27.52) and warm 12.25 (12.14 to 20.64).
 
@@ -73,6 +74,14 @@ In round 3 a cold press 6 s after ready is as fast as a warm one: the head start
 - First dispatches are 512 px squares, the baseline's tile; larger ones only after the pace is measured.
 - Cache entries carry their device; a lost device's event no longer clears a newer runtime; the early BVH survives a superseded head start for the same part and is let go on release.
 - The develop pool times out after 30 s of silence and falls back to the page; the bench exits non-zero on a pixel difference.
+
+## Round 5
+
+- The engine's scene resources, early BVH, head start, job queue and eviction moved out of the engine closure into `src/photo/webgpu-scene-cache.ts` (`SceneCache`), with every costly step injected; `tests/webgpu-scene-cache.test.ts` drives its races with fakes (a render during a head start, a superseded head start, another part, a cancel behind a head start, a device change, the eviction clock and a hidden tab).
+- The denoiser uploads whole frames only when they fit (under the binding limit and 256 MB for all three); bigger films upload each tile's region, sanitised by the same GPU pass. Forced onto that path the photo is identical too (`r5-tiles`).
+- The develop pool's timeout is 30 s of silence, restarted by every band; a stalled pool is closed before the page takes over.
+- The device is held through `fits` and a render's start; a head start cut short puts a device only it used on the clock; a failed pipeline's device is destroyed; every runtime gets a fresh adapter; the head start does its own fit check (no WebGPU, a failure in the last minute, adapter limits) instead of the full `fits`; the dispatch pace is the slower of the last two intervals.
+- Tried and rejected: 16 and 32 SAH bins build a better tree (sampling about 0.15 s faster with 32) but change pixels (PSNR 76 dB, up to 10 levels on a channel), so they break the rule.
 
 ## Known behaviour differences
 

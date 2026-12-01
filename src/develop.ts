@@ -23,8 +23,8 @@ import { measureStage } from "./timing";
 /** Below this many pixels the pool costs more than it saves (quick looks are 512 px). */
 const MIN_PARALLEL_PIXELS = 512 * 1024;
 const BANDS_PER_WORKER = 4;
-/** Far longer than any tone map takes on workers (well under a second for a 1600 px film). */
-const POOL_TIMEOUT_MS = 30_000;
+/** Far longer than any one band takes (a 1600 px film's bands take tens of milliseconds). */
+const POOL_SILENCE_MS = 30_000;
 
 /** What a pool needs of a worker. A Worker has it; tests pass stand-ins. */
 export type BandWorker = Pick<Worker, "postMessage" | "terminate" | "addEventListener" | "removeEventListener">;
@@ -122,11 +122,21 @@ let nextId = 0;
 
 async function runBands(pool: Pool, bands: readonly Omit<ToneMapBand, "id">[]): Promise<void> {
   let next = 0;
+  // A worker that dies without an error event would hold the develop forever: POOL_SILENCE_MS with no
+  // band finished anywhere gives the frame to the page instead. Every finished band restarts the clock.
+  let stalled: (error: Error) => void = () => {};
+  const stall = new Promise<never>((_, reject) => { stalled = reject; });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const heard = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { stalled(new Error("tone map workers went silent")); }, POOL_SILENCE_MS);
+  };
   const all = Promise.all(pool.workers.map((worker) => new Promise<void>((resolve, reject) => {
     let id = -1;
     const onMessage = (event: Event) => {
       const reply = (event as MessageEvent<ToneMapReply>).data;
       if (reply.id !== id) return;
+      heard();
       if ("error" in reply) {
         worker.removeEventListener("message", onMessage);
         reject(new Error(`tone map worker: ${reply.error}`));
@@ -146,9 +156,7 @@ async function runBands(pool: Pool, bands: readonly Omit<ToneMapBand, "id">[]): 
     worker.addEventListener("message", onMessage);
     pump();
   })));
-  // A worker that dies without an error event would hold the develop forever; the page maps it instead.
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const stall = new Promise<never>((_, reject) => { timer = setTimeout(() => { reject(new Error("tone map workers did not answer")); }, POOL_TIMEOUT_MS); });
+  heard();
   try {
     await Promise.race([all, pool.failure(), stall]);
   } finally {
@@ -188,6 +196,9 @@ async function toneMapOnPool(frame: RadianceFrame, lut: AgxData, optics: FilmOpt
     return out;
   } catch (error) {
     console.error("parallel tone map failed, mapping on the page", error);
+    // Stop the workers first: a stalled one must not compete with the page for the CPU.
+    pool?.close();
+    pool = null;
     return toneMapFrame(frame, lut, optics);
   } finally {
     pool?.close();

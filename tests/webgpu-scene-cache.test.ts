@@ -1,0 +1,230 @@
+import { describe, expect, test, vi } from "vitest";
+import { defaultDocument } from "../src/document";
+import { compileScene, type PartSection, type Scene } from "../src/scene";
+import type { BvhData } from "../src/photo/webgpu-bvh";
+import { SceneCache, untilCancelled, type CacheDeps, type CacheRuntime } from "../src/photo/webgpu-scene-cache";
+
+type Mesh = PartSection["mesh"];
+
+interface FakeBuffer { readonly device: string; destroyed: boolean; destroy(): void }
+
+function deferred<T>() {
+  let resolve!: (v: T) => void, reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+const tick = async (n = 5) => { for (let i = 0; i < n; i++) await new Promise<void>((r) => setTimeout(r, 0)); };
+
+const base = compileScene(defaultDocument(), null, 1);
+
+function mesh(): Mesh {
+  return { position: new Float32Array(9), index: Uint32Array.of(0, 1, 2), normal: new Int16Array(9), tangent: new Int16Array(9), word: new Float32Array(3), tris: 1 } as unknown as Mesh;
+}
+
+/** A scene with a part on `m`; `variant` changes the backdrop so the scene differs but the part does not. */
+function sceneOf(m: Mesh, variant = 0): Scene {
+  const part = { mesh: m, material: { layers: {}, speedGain: 0 } } as unknown as PartSection;
+  return { ...base, part, backdrop: variant === 0 ? base.backdrop : { ...base.backdrop } };
+}
+
+const bvhData = (): BvhData => ({ nodes: new Uint32Array(16), reorderedIndices: Uint32Array.of(0, 1, 2), triOrder: Uint32Array.of(0), nodeCount: 1, rootMin: [0, 0, 0], rootMax: [1, 1, 1] });
+
+/** The cache over fakes: BVH builds wait for the test, timers are recorded, uploads make fake buffers. */
+function setup() {
+  const builds: { signal: AbortSignal; done: ReturnType<typeof deferred<BvhData>> }[] = [];
+  const timers: { fn: () => void; ms: number; live: boolean }[] = [];
+  const buffers: FakeBuffer[] = [];
+  let hidden = false;
+  const visibilityListeners = new Set<() => void>();
+  const deps: CacheDeps = {
+    hiddenFacesSettled: async () => {},
+    visibleTriangles: () => 1,
+    visiblePart: (m) => m,
+    visiblePartInSlices: async (m) => m,
+    buildBvh: (_p, _i, { signal }) => {
+      const done = deferred<BvhData>();
+      // As buildBvhParallel: an aborted signal fails the build, at once if it already was.
+      if (signal.aborted) done.reject(signal.reason);
+      signal.addEventListener("abort", () => { done.reject(signal.reason); });
+      builds.push({ signal, done });
+      return done.promise;
+    },
+    packPartVerts: async () => new Uint32Array(4),
+    buildStudio: () => ({ u32: new Uint32Array(4), trisOff: 0, posOff: 0, normOff: 0, matsOff: 0 }),
+    loadWorld: async () => ({ width: 1, height: 1, envPower: 1, packed: new Float32Array(4) }),
+    upload: async (device) => {
+      const b: FakeBuffer = { device: (device as unknown as { name: string }).name, destroyed: false, destroy() { this.destroyed = true; } };
+      buffers.push(b);
+      return b as unknown as GPUBuffer;
+    },
+    pause: async () => {},
+    maxLeafFor: () => 4,
+    measure: () => {},
+    setTimer: (fn, ms) => { const t = { fn, ms, live: true }; timers.push(t); return t; },
+    clearTimer: (h) => { (h as { live: boolean }).live = false; },
+    visibility: { hidden: () => hidden, onChange: (fn) => { visibilityListeners.add(fn); return () => { visibilityListeners.delete(fn); }; } },
+    idleMs: 120_000,
+  };
+  const released: { preparing: boolean }[] = [];
+  const cache = new SceneCache(deps, () => { released.push({ preparing: cache.preparing }); });
+  const rt = (name: string): CacheRuntime => ({ device: { name } as unknown as GPUDevice, maxBindingBytes: 1 << 30 });
+  const liveTimers = () => timers.filter((t) => t.live);
+  const hide = () => { hidden = true; for (const fn of visibilityListeners) fn(); };
+  return { cache, builds, timers, liveTimers, buffers, released, rt, hide };
+}
+
+/** A render's resource step, as the engine runs it. */
+async function render(cache: SceneCache, scene: Scene, rt: CacheRuntime, signal = new AbortController().signal) {
+  cache.beginRender(scene);
+  try {
+    return await untilCancelled(cache.serialized(() => cache.ensure(scene, rt, signal)), signal);
+  } finally {
+    cache.endRender();
+  }
+}
+
+describe("SceneCache", () => {
+  test("a render that comes during a head start waits for it and reuses its BVH", async () => {
+    const { cache, builds, rt } = setup();
+    const scene = sceneOf(mesh());
+    const device = rt("a");
+    const prep = cache.prepare(scene, new AbortController().signal, async () => device, Promise.resolve(4));
+    await tick();
+    expect(builds.length).toBe(1);
+    const rendered = render(cache, scene, device);
+    await tick();
+    builds[0].done.resolve(bvhData());
+    await prep;
+    const r = await rendered;
+    expect(builds.length).toBe(1);
+    expect(r.bvhCached).toBe(true);
+    expect(cache.partBlas?.mesh).toBe(scene.part?.mesh);
+  });
+
+  test("a press after the head start built everything builds nothing", async () => {
+    const { cache, builds, rt } = setup();
+    const scene = sceneOf(mesh());
+    const device = rt("a");
+    const prep = cache.prepare(scene, new AbortController().signal, async () => device, Promise.resolve(4));
+    await tick();
+    builds[0].done.resolve(bvhData());
+    await prep;
+    const r = await render(cache, scene, device);
+    expect(r.bvhCached).toBe(true);
+    expect(builds.length).toBe(1);
+  });
+
+  test("an edit that does not touch the part keeps the BVH the head start began", async () => {
+    const { cache, builds, rt } = setup();
+    const m = mesh();
+    const device = rt("a");
+    const signal = new AbortController().signal;
+    const first = cache.prepare(sceneOf(m), signal, async () => device, Promise.resolve(4));
+    await tick();
+    const second = cache.prepare(sceneOf(m, 1), signal, async () => device, Promise.resolve(4));
+    await tick();
+    expect(builds.length).toBe(1);
+    expect(builds[0].signal.aborted).toBe(false);
+    builds[0].done.resolve(bvhData());
+    await Promise.all([first, second]);
+    expect(builds.length).toBe(1);
+    expect(cache.holds(sceneOf(m, 1)) || cache.partBlas?.mesh === m).toBe(true);
+  });
+
+  test("a render of another part stops the head start's BVH", async () => {
+    const { cache, builds, rt } = setup();
+    const device = rt("a");
+    void cache.prepare(sceneOf(mesh()), new AbortController().signal, async () => device, Promise.resolve(4));
+    await tick();
+    const other = render(cache, sceneOf(mesh()), device);
+    await tick();
+    expect(builds[0].signal.aborted).toBe(true);
+    // Only the render's own build is still live.
+    const live = builds.filter((b) => !b.signal.aborted);
+    expect(live.length).toBe(1);
+    live[0].done.resolve(bvhData());
+    await other;
+  });
+
+  test("the caller's signal (the part changed) stops the early BVH", async () => {
+    const { cache, builds, rt } = setup();
+    const controller = new AbortController();
+    void cache.prepare(sceneOf(mesh()), controller.signal, async () => rt("a"), Promise.resolve(4));
+    await tick();
+    controller.abort("the part changed");
+    expect(builds[0].signal.aborted).toBe(true);
+  });
+
+  test("a render cancelled while it waits behind a head start rejects at once; the head start's work still ends in the eviction clock", async () => {
+    const { cache, builds, liveTimers, rt } = setup();
+    const scene = sceneOf(mesh());
+    const device = rt("a");
+    const prep = cache.prepare(scene, new AbortController().signal, async () => device, Promise.resolve(4));
+    await tick();
+    const controller = new AbortController();
+    const rendered = render(cache, scene, device, controller.signal);
+    await tick();
+    controller.abort("cancel");
+    await expect(rendered).rejects.toBe("cancel");
+    builds[0].done.resolve(bvhData());
+    await prep;
+    await tick();
+    expect(cache.partBlas).not.toBeNull();
+    expect(liveTimers().map((t) => t.ms)).toEqual([120_000]);
+  });
+
+  test("entries made on another device are let go and made again", async () => {
+    const { cache, builds, buffers, rt } = setup();
+    const scene = sceneOf(mesh());
+    const first = render(cache, scene, rt("a"));
+    await tick();
+    builds[0].done.resolve(bvhData());
+    await first;
+    const old = buffers.filter((b) => b.device === "a");
+    const second = render(cache, scene, rt("b"));
+    await tick();
+    builds[1].done.resolve(bvhData());
+    await second;
+    expect(old.every((b) => b.destroyed)).toBe(true);
+    expect(cache.partBlas?.device).toEqual(rt("b").device);
+  });
+
+  test("the clock lets everything go; a hidden tab does at once; the hook sees whether a head start runs", async () => {
+    const { cache, builds, liveTimers, buffers, released, rt, hide } = setup();
+    const scene = sceneOf(mesh());
+    const r = render(cache, scene, rt("a"));
+    await tick();
+    builds[0].done.resolve(bvhData());
+    await r;
+    await tick();
+    expect(liveTimers().length).toBe(1);
+    liveTimers()[0].fn();
+    expect(buffers.every((b) => b.destroyed)).toBe(true);
+    expect(cache.holdsAnything).toBe(false);
+    expect(released).toEqual([{ preparing: false }]);
+    // A head start in a tab that is then hidden: released at once, with the hook told a head start runs.
+    void cache.prepare(scene, new AbortController().signal, async () => rt("a"), Promise.resolve(4));
+    await tick();
+    cache.scheduleEviction();
+    hide();
+    expect(released.at(-1)).toEqual({ preparing: true });
+    expect(builds.at(-1)?.signal.aborted).toBe(true);
+  });
+
+  test("a head start does nothing while a render runs, or when everything is built", async () => {
+    const { cache, builds, rt } = setup();
+    const scene = sceneOf(mesh());
+    cache.beginRender(scene);
+    await cache.prepare(scene, new AbortController().signal, async () => rt("a"), Promise.resolve(4));
+    expect(builds.length).toBe(0);
+    cache.endRender();
+    const spy = vi.fn(async () => rt("a"));
+    const r = render(cache, scene, rt("a"));
+    await tick();
+    builds[0].done.resolve(bvhData());
+    await r;
+    await cache.prepare(scene, new AbortController().signal, spy, Promise.resolve(4));
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
