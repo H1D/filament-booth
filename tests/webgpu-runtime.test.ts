@@ -7,7 +7,7 @@ interface FakeRuntime { readonly device: FakeDevice }
 
 const tick = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
-function setup(options: { failBuild?: () => boolean; adapterWait?: (n: number) => Promise<void> } = {}) {
+function setup(options: { failBuild?: () => boolean; adapterWait?: (n: number) => Promise<void>; buildGate?: () => Promise<void> } = {}) {
   let clock = 1_000;
   let adapters = 0, devices = 0;
   const made: FakeDevice[] = [];
@@ -27,6 +27,7 @@ function setup(options: { failBuild?: () => boolean; adapterWait?: (n: number) =
       return d;
     },
     build: async (device) => {
+      await options.buildGate?.();
       if (options.failBuild?.()) throw new Error("WGSL error");
       return { device };
     },
@@ -65,6 +66,19 @@ describe("GpuKeeper", () => {
     gates.get(2)!();
     await second;
     expect((await asked).id).toBe(2);
+  });
+
+  test("a device lost while its pipelines compile starts the back-off", async () => {
+    let failNow: (() => void) | null = null;
+    const { keeper, made } = setup({ failBuild: () => false, buildGate: () => new Promise<void>((_, reject) => { failNow = () => { reject(new Error("device lost")); }; }) });
+    const attempt = keeper.runtime();
+    await tick();
+    // The device goes while the pipelines compile; the compile then fails.
+    made[0].lose();
+    await tick();
+    failNow!();
+    await expect(attempt).rejects.toThrow("device lost");
+    expect(keeper.failedRecently).toBe(true);
   });
 
   test("a dropped runtime that then fails does not hold head starts back", async () => {

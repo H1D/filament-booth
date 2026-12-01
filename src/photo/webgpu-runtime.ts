@@ -44,6 +44,8 @@ export class GpuKeeper<A extends AdapterLike, D extends DeviceLike, R extends { 
   #used = false;
   #holding = 0;
   #failedAt = -Infinity;
+  /** Attempts dropUnused let go of: their failures say nothing of the device in use now. */
+  readonly #dropped = new WeakSet<Promise<R>>();
 
   constructor(deps: KeeperDeps<A, D, R>) {
     this.#deps = deps;
@@ -103,11 +105,9 @@ export class GpuKeeper<A extends AdapterLike, D extends DeviceLike, R extends { 
       });
       return this.#deps.build(device, adapter);
     })().catch((error: unknown) => {
-      // Only the current attempt's failure starts the back-off: a dropped one's says nothing of the device in use now.
-      if (this.#runtime === attempt) {
-        this.#runtime = null;
-        this.#failedAt = this.#deps.now();
-      }
+      if (this.#runtime === attempt) this.#runtime = null;
+      // Any failure starts the back-off (a device lost while its pipelines compiled included) but a dropped attempt's.
+      if (attempt === null || !this.#dropped.has(attempt)) this.#failedAt = this.#deps.now();
       // A device whose pipelines failed is of no use; let it go now.
       if (made !== null && this.#device === made) this.#device = null;
       (made as D | null)?.destroy();
@@ -143,6 +143,7 @@ export class GpuKeeper<A extends AdapterLike, D extends DeviceLike, R extends { 
   dropUnused(busy: boolean): void {
     if (this.#used || this.#runtime === null || busy || this.#holding > 0) return;
     const dropped = this.#runtime;
+    this.#dropped.add(dropped);
     this.#runtime = null;
     this.#device = null;
     void dropped.then((rt) => { rt.device.destroy(); }, () => {});

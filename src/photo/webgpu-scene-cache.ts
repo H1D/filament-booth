@@ -158,6 +158,8 @@ export class SceneCache {
   #clockEndsAt: number | null = null;
   /** Until when a visible tab would still hold what a hidden one let go of early (-Infinity: nothing). */
   #heldUntil = -Infinity;
+  /** A rebuild for a tab shown again is held only until the clock it replaces would have run out; null: a full clock. */
+  #clockCap: number | null = null;
   #stopWatching: (() => void) | null = null;
   #queue: Promise<unknown> = Promise.resolve();
   #preparing: { readonly scene: Scene; readonly controller: AbortController } | null = null;
@@ -229,17 +231,18 @@ export class SceneCache {
     const vis = this.#deps.visibility;
     // A hidden tab lets go at once, unless a press is about to use the cache.
     if (vis?.hidden() && !this.#deps.busy?.()) {
-      this.#releaseHidden(this.#now() + this.#deps.idleMs);
+      this.#releaseHidden(this.#clockCap ?? this.#now() + this.#deps.idleMs);
       return;
     }
-    this.#clockEndsAt = this.#now() + this.#deps.idleMs;
+    const ms = this.#clockCap === null ? this.#deps.idleMs : Math.max(0, Math.min(this.#deps.idleMs, this.#clockCap - this.#now()));
+    this.#clockEndsAt = this.#now() + ms;
     this.#timer = this.#deps.setTimer(() => {
       this.#timer = null;
       this.#clockEndsAt = null;
       // A press is about to use the cache: try again a clock later rather than pull it from under the photo.
       if (this.#deps.busy?.()) this.scheduleEviction();
       else this.release();
-    }, this.#deps.idleMs);
+    }, ms);
     this.#stopWatching = vis?.onChange(() => {
       if (vis.hidden() && !this.#deps.busy?.()) this.#releaseHidden(this.#clockEndsAt ?? this.#now() + this.#deps.idleMs);
     }) ?? null;
@@ -249,10 +252,12 @@ export class SceneCache {
     return (this.#deps.now ?? Date.now)();
   }
 
-  /** Lets go because the tab is hidden, remembering that a visible tab would have held everything until `until`. */
+  /** Lets go because the tab is hidden, remembering that a visible tab would have held what there was until `until`. */
   #releaseHidden(until: number): void {
+    // Only work that existed counts: a clock that ran for a device alone held nothing to build again.
+    const held = this.holdsAnything || this.#preparing !== null || this.#earlyRun !== null;
     this.release();
-    this.#heldUntil = until;
+    this.#heldUntil = held ? until : -Infinity;
   }
 
   /** After work, when nothing runs or waits: start the eviction clock if anything is held. */
@@ -448,6 +453,8 @@ export class SceneCache {
     this.stopEarly(scene.part?.mesh);
     this.rendering++;
     this.cancelEviction();
+    // A photo restarts the full clock.
+    this.#clockCap = null;
   }
 
   endRender(): void {
@@ -465,7 +472,9 @@ export class SceneCache {
     const part = scene.part;
     if (this.rendering > 0 || part === null || signal.aborted || this.holds(scene)) return;
     // A tab coming back builds again only what a visible tab would still hold: what it let go of early, before its clock ran out.
+    // That rebuild is held only until then, so switching tabs often does not keep it, and rebuild it, for ever.
     if (returning && !(this.#now() < this.#heldUntil)) return;
+    this.#clockCap = returning ? this.#heldUntil : null;
     if (this.#preparing !== null) {
       if (samePreparedWork(this.#preparing.scene, scene)) return;
       this.#preparing.controller.abort("superseded");

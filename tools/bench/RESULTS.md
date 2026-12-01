@@ -23,6 +23,7 @@ Machine: brick, RTX 3060 12 GB, 16 threads, Chromium with Vulkan in headless gam
 | round 6 (`r6b`, 2 cold, 2 cold-now, 6 warm, all clean) | 7.77 (7.75 to 7.80) | 12.25 (12.14 to 12.36) | 7.74 (7.67 to 7.85) | 0.2 s, 0.4 s cold-now | 0.07 s |
 | round 7 (`r7d`, 1 cold, 3 cold-now, 2 warm, all clean) | 7.79 | 11.50 (11.35 to 11.57) | 7.76 (7.71 to 7.81) | 0.2 s, 0.43 s cold-now | 0.07 s |
 | round 8 (`r8a` and `r8b`: 3 cold, 5 clean cold-now of 6, 8 warm) | 7.72 (7.72 to 7.88) | 11.37 (11.06 to 11.47) | 7.72 (7.66 to 7.86) | 0.2 s, 0.42 s cold-now | 0.07 s |
+| final, after the round-8 council (`final`, 6444917: 2 cold, 3 cold-now, 6 warm, all clean) | 7.71 (7.71, 7.71) | 11.45 (10.98 to 11.70) | 7.78 (7.67 to 7.82) | 0.2 s, 0.42 s cold-now | 0.07 s |
 
 The first baseline run with the round-0 bench (`baseline`, 3 cold and 9 warm, no fresh shader cache) gave cold 26.08 (19.69 to 27.52) and warm 12.25 (12.14 to 20.64).
 
@@ -123,14 +124,26 @@ Cold-now from 12.25 to 11.50 s; cold and warm unchanged. Each step was benched o
 - A tab shown again rebuilds only what a visible tab would still hold. Round 7 timed that from the last head-start request in the UI wiring, but a photo restarts the clock too; the cache now records, when a hidden tab makes it let go, when its own clock would have run out, and a returning head start builds only before then (tests/webgpu-scene-cache.test.ts).
 - The BVH build fails instead of waiting for ever when every worker has died (as the baseline would too).
 
+## After the round-8 council
+
+The council's last scores were 9.4, 9.3 and 9.2; none reached 9.5 within the eight rounds. Its round-8 cold-now shots (five across the judges) have a median of 11.68 s (11.02 to 12.01), so round 8's gain over round 7 is about 0.1 s, inside the noise. These fixes came after it and were not judged:
+
+- A BVH worker that fails to load its script before its first task (round 8 creates them before the copy) fails the build with that error instead of hanging it; tests/webgpu-bvh.test.ts drives it with stand-in workers.
+- A hidden tab records what a visible one would still hold only when something was held, so a clock that held only a device gives a returning tab nothing to rebuild.
+- A rebuild for a tab shown again is held only until the clock it replaces would have run out, so switching tabs every minute or two no longer rebuilds the BVH on every return.
+- Any runtime failure but a dropped attempt's starts the back-off again, a device lost while its pipelines compile included (round 8 had dropped that case).
+
+Each has a test that fails without it.
+
 ## Apple M4 Pro (macOS)
 
-Run on a MacBook with an M4 Pro (10 performance and 4 efficiency cores, 48 GB), macOS 27.0.1, Google Chrome 158 headful (adapter `apple metal-3`), on AC power. The machine was busy (load average 9 to 25, iOS simulators running), so the bench ran with `--quiet-load 40`; treat differences under about 0.1 s as noise. Code: round 2 (fed619d), the round that was current when the Mac run started; rounds 3 to 5 have not been run on the Mac. Every one of 64 photos matched that Mac's own reference (Metal's output differs from the RTX 3060's in the last bits, so each machine has its own reference).
+Run on a MacBook with an M4 Pro (10 performance and 4 efficiency cores, 48 GB), macOS 27.0.1, Google Chrome 158 headful (adapter `apple metal-3`), on AC power. The machine was busy (load average 9 to 25, iOS simulators running), so the bench ran with `--quiet-load 40`; treat differences under about 0.1 s as noise. The first run was on round 2 (fed619d); round 7 was run later on the same Mac, which was much busier then (iOS simulators, on-device inference). Round 7 cut cold-now by 1.4 s there; its cold and warm came out 0.2 to 0.3 s slower than round 2's, which this run cannot separate from the load. Chrome's Metal shader cache is not cleared between cold runs, and the bench cannot see other processes' GPU use on macOS. Every one of 64 photos matched that Mac's own reference (Metal's output differs from the RTX 3060's in the last bits, so each machine has its own reference).
 
 | Build | Cold | Cold-now | Warm | Longest task in a photo |
 | --- | --- | --- | --- | --- |
 | baseline 1bddd43 | 12.52 (n=2) | 13.76 (n=1) | 7.96 (n=6) | 1.99 s |
 | round 2 (fed619d) | 5.54 (n=2) | 9.14 to 9.31 (n=4) | 5.49 (5.46 to 5.60, n=6) | 0.14 s, 0.44 s cold-now |
+| round 7 (bbd0926), a busier Mac (load 23 to 44 at the presses) | 5.81 (5.69 to 5.87, n=3) | 7.82 (7.73 to 7.86, n=3) | 5.67 (5.64 to 5.78, n=9) | 0.22 s, 0.21 s cold-now |
 
 Warm stages: sampling 4.81 (about 150 ms per sample), readback 0.06, denoise 0.33, tone map 0.19, encode 0.04. Cold-now adds 1.9 to 2.2 s of resources, mostly the BVH (1.6 to 1.9 s).
 

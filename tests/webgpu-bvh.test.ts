@@ -1,6 +1,6 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { buildBvhSync, buildSubtree, buildSubtreeFrom, fillTriBoundsRange, intersectBvhCpu, stitchedCount, stitchSubtree, type BvhData } from "../src/photo/webgpu-bvh";
-import { buildBvhSplitSync } from "../src/photo/webgpu-bvh-parallel";
+import { buildBvhParallel, buildBvhSplitSync } from "../src/photo/webgpu-bvh-parallel";
 import { referenceBvhParallel, referenceBvhSync } from "./support/bvh-reference";
 import { primitiveGeometry } from "../src/scene";
 import { beadMesh } from "../tools/parity/fixtures";
@@ -234,4 +234,24 @@ describe("a subtree built in pieces", () => {
       expect(got.sorted).toEqual(want.sorted);
     }
   });
+});
+
+describe("the parallel build's workers", () => {
+  test("workers that cannot load their script fail the build instead of leaving it waiting", async () => {
+    const { positions, indices } = awkwardSoup(70_000, 9);
+    // Each stand-in reports a load error before it is given any task, and never answers, as a worker whose script is gone does.
+    vi.stubGlobal("Worker", class {
+      onerror: ((e: { message: string }) => void) | null = null;
+      onmessage: unknown = null;
+      constructor() { queueMicrotask(() => { this.onerror?.({ message: "script failed to load" }); }); }
+      postMessage(): void {}
+      terminate(): void {}
+    });
+    vi.stubGlobal("navigator", { hardwareConcurrency: 4 });
+    try {
+      await expect(buildBvhParallel(positions, indices)).rejects.toThrow("script failed to load");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 20_000);
 });

@@ -339,11 +339,37 @@ describe("SceneCache", () => {
     builds[1].done.resolve(bvhData());
     await again;
     expect(cache.holdsAnything).toBe(true);
+    // Held only until the clock it replaces would have run out (230 s), not a new 2 min.
+    await tick();
+    expect(liveTimers().at(-1)?.ms).toBe(80_000);
     // The clock that then runs out lets go; coming back after it builds nothing.
     liveTimers().at(-1)?.fn();
     cache.release();
     await returning();
     await tick();
     expect(builds.length).toBe(2);
+  });
+
+  test("a clock that held only a device gives a returning tab nothing to rebuild", async () => {
+    let clock = 0;
+    const { cache, builds, liveTimers, rt, hide, show } = setup({ now: () => clock });
+    const scene = sceneOf(mesh());
+    const device = rt("a");
+    await (async () => { const r = render(cache, scene, device); await tick(); builds[0].done.resolve(bvhData()); await r; })();
+    await tick();
+    // The photo's clock lets everything go at 120 s.
+    clock = 120_000;
+    liveTimers().at(-1)!.fn();
+    expect(cache.holdsAnything).toBe(false);
+    // The engine puts the device alone on a clock; the tab is hidden and shown before it runs out.
+    clock = 300_000;
+    cache.scheduleEviction();
+    hide();
+    clock = 310_000;
+    show();
+    await cache.prepare(scene, new AbortController().signal, async () => device, Promise.resolve(4), true);
+    await tick();
+    expect(builds.length).toBe(1);
+    expect(cache.holdsAnything).toBe(false);
   });
 });

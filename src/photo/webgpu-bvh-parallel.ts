@@ -362,6 +362,20 @@ export async function buildBvhParallel(
   };
   signal?.addEventListener("abort", terminateAll);
   let topRunning = true;
+  /** Why the last worker went, for tasks submitted after. */
+  let failure: Error | null = null;
+  /** A worker that failed is not given more work; with none left, nothing would run what waits. */
+  const dropWorker = (worker: Worker, error: Error) => {
+    const at = workers.indexOf(worker);
+    if (at >= 0) workers.splice(at, 1);
+    const free = idle.indexOf(worker);
+    if (free >= 0) idle.splice(free, 1);
+    worker.terminate();
+    if (workers.length === 0) {
+      failure = error;
+      failAll(error);
+    }
+  };
   const dispatch = () => {
     while (idle.length > 0 && waiting.length > 0) {
       let best = 0;
@@ -387,13 +401,9 @@ export async function buildBvhParallel(
       worker.onerror = (e) => {
         if (settled) return;
         settle();
-        // A worker that failed is not given more work; with none left, nothing would run what waits.
         const error = new Error(`BVH worker: ${e.message}`);
         job.reject(error);
-        const at = workers.indexOf(worker);
-        if (at >= 0) workers.splice(at, 1);
-        worker.terminate();
-        if (workers.length === 0) failAll(error);
+        dropWorker(worker, error);
       };
       worker.postMessage(job.task);
     }
@@ -401,7 +411,7 @@ export async function buildBvhParallel(
   /** Runs `task` on the next free worker it is due to. */
   const submit = <T>(task: BvhTask, urgency: number, size = 0): Promise<T> => {
     if (signal?.aborted) return Promise.reject(signal.reason);
-    if (workers.length === 0) return Promise.reject(new Error("BVH build stopped"));
+    if (workers.length === 0) return Promise.reject(failure ?? new Error("BVH build stopped"));
     return new Promise<T>((resolve, reject) => {
       waiting.push({ task, urgency, size, resolve: resolve as (result: unknown) => void, reject });
       dispatch();
@@ -413,9 +423,11 @@ export async function buildBvhParallel(
   const chunks = (start: number, end: number) => chunkRanges(start, end, topRunning ? Math.max(KEPT_FOR_TOP, idle.length) : workers.length);
 
   try {
-    // The workers load their script while the mesh is copied into shared memory.
+    // The workers load their script while the mesh is copied into shared memory. One that fails to load
+    // (before it has a task, so no task's handler hears it) leaves the pool; with none left the build fails.
     for (let i = 0; i < poolSize; i++) {
       const worker = new Worker(new URL("./webgpu-bvh-worker.ts", import.meta.url), { type: "module", name: `bvh-${i}` });
+      worker.onerror = (e) => { dropWorker(worker, new Error(`BVH worker: ${e.message}`)); };
       workers.push(worker);
       idle.push(worker);
     }
