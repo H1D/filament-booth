@@ -15,6 +15,7 @@ import type { PhotoEngine } from "./photo";
 import { BVH_NODE_WORDS, buildBvhParallel, buildBvhSync } from "./webgpu-bvh";
 import { PATH_TRACE_WGSL, RESOLVE_WGSL } from "./webgpu-shader";
 import { measureStage } from "../timing";
+import { GpuKeeper } from "./webgpu-runtime";
 import { SceneCache, untilCancelled, type WorldData } from "./webgpu-scene-cache";
 import { buildBlackmanHarrisCdf, buildHdrCdf, GGX_TABLE_FLOATS, packGgxTables, type HdrImportanceData } from "./webgpu-tables";
 
@@ -339,6 +340,9 @@ function loadHdrImage(hdrId: string): Promise<WorldImage> {
   return pending;
 }
 
+/** Development builds only: `?no-webgpu` turns the engine off, to try the fallback engines. */
+const switchedOff = (): boolean => import.meta.env.DEV && typeof location !== "undefined" && new URLSearchParams(location.search).has("no-webgpu");
+
 /** Whether a scene with `tris` part triangles is past what one storage binding or buffer can hold. */
 function tooBig(scene: Scene, tris: number, maxBindingBytes: number, maxBufferBytes: number): boolean {
   const verts = scene.part ? scene.part.mesh.position.length / 3 : 0;
@@ -371,83 +375,26 @@ async function loadWorld(hdrId: string): Promise<WorldData> {
 }
 
 export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
-  let runtime: Promise<GpuRuntime> | null = null;
-  /** fits checks and render starts under way: an eviction then lets the buffers go but keeps the device they are about to use. */
-  let holding = 0;
-  const cache: SceneCache = new SceneCache({
-    hiddenFacesSettled, visibleTriangles, visiblePart, visiblePartInSlices,
-    buildBvh: (positions, indices, opts) => buildBvhParallel(positions, indices, opts),
-    packPartVerts, buildStudio: buildStudioData, loadWorld,
-    upload: uploadStorageInSlices, pause: pageTurn, maxLeafFor, measure: measureStage,
-    setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => { clearTimeout(h as ReturnType<typeof setTimeout>); },
-    ...(typeof document === "undefined" ? {} : {
-      visibility: {
-        hidden: () => document.visibilityState === "hidden",
-        onChange: (fn: () => void) => { document.addEventListener("visibilitychange", fn); return () => { document.removeEventListener("visibilitychange", fn); }; },
-      },
-    }),
-    idleMs: IDLE_MS,
-  }, () => {
-    // Everything was let go. A device only a head start or a warm-up used goes too; one a photo used stays, as before.
-    if (!deviceUsed && runtime !== null && cache.rendering === 0 && !cache.preparing && holding === 0) {
-      const dropped = runtime;
-      runtime = null;
-      currentDevice = null;
-      void dropped.then((rt) => { rt.device.destroy(); }, () => {});
-    }
-  });
-
-  let adapterPromise: Promise<GPUAdapter> | null = null;
-  const getAdapter = (): Promise<GPUAdapter> => {
-    adapterPromise ??= (async () => {
+  let tRuntime = 0;
+  const keeper: GpuKeeper<GPUAdapter, GPUDevice, GpuRuntime> = new GpuKeeper({
+    requestAdapter: async () => {
       const gpu = typeof navigator === "undefined" ? undefined : navigator.gpu;
       if (!gpu) throw new Error("no WebGPU in this browser");
-      const adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
-      if (!adapter) throw new Error("no WebGPU adapter");
-      return adapter;
-    })().catch((error: unknown) => {
-      adapterPromise = null;
-      throw error;
-    });
-    return adapterPromise;
-  };
-  /** When the last device or pipeline attempt failed. Head starts do not try again within RETRY_RUNTIME_MS; a press always does. */
-  let runtimeFailedAt = -Infinity;
-  /** The device of the current runtime, once it exists. */
-  let currentDevice: GPUDevice | null = null;
-  /** Whether a photo has rendered on the current device. One the head start made and no photo used goes with the buffers. */
-  let deviceUsed = false;
-
-  const getRuntime = (): Promise<GpuRuntime> => {
-    let made: GPUDevice | null = null;
-    runtime ??= (async () => {
-      deviceUsed = false;
-      const tRt = performance.now();
-      // A fresh adapter for every runtime, as before: one fits asked for earlier may be stale by now.
-      adapterPromise = null;
-      const adapter = await getAdapter();
-      measureStage("rt-adapter", tRt);
-      // An adapter gives one device; the next runtime asks for a fresh one.
-      adapterPromise = null;
-      const maxBinding = adapter.limits.maxStorageBufferBindingSize;
-      const maxBuf = adapter.limits.maxBufferSize;
+      return gpu.requestAdapter({ powerPreference: "high-performance" });
+    },
+    requestDevice: async (adapter) => {
+      tRuntime = performance.now();
       const device = await adapter.requestDevice({
         requiredLimits: {
-          maxStorageBufferBindingSize: maxBinding,
-          maxBufferSize: maxBuf,
+          maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+          maxBufferSize: adapter.limits.maxBufferSize,
           maxStorageBuffersPerShaderStage: Math.min(16, adapter.limits.maxStorageBuffersPerShaderStage),
         },
       });
-      measureStage("rt-device", tRt);
-      made = device;
-      currentDevice = device;
-      // Only this runtime's own device: a dropped one's lost event must not clear a newer runtime.
-      void device.lost.then(() => {
-        if (currentDevice !== device) return;
-        currentDevice = null;
-        cache.release();
-        runtime = null;
-      });
+      measureStage("rt-device", tRuntime);
+      return device;
+    },
+    build: async (device) => {
       const compileShader = async (label: string, code: string) => {
         const module = device.createShaderModule({ label, code });
         const info = await module.getCompilationInfo();
@@ -461,27 +408,42 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         compileShader("path-trace", PATH_TRACE_WGSL),
         compileShader("resolve", RESOLVE_WGSL),
       ]);
-      measureStage("rt-modules", tRt);
+      measureStage("rt-modules", tRuntime);
       const [tracePipeline, resolvePipeline] = await Promise.all([
         device.createComputePipelineAsync({ layout: "auto", compute: { module: traceModule, entryPoint: "main" } }),
         device.createComputePipelineAsync({ layout: "auto", compute: { module: resolveModule, entryPoint: "main" } }),
       ]);
-      measureStage("rt-pipelines", tRt);
+      measureStage("rt-pipelines", tRuntime);
       return {
         device, tracePipeline, resolvePipeline, ggxData: packGgxTables(),
         maxBindingBytes: device.limits.maxStorageBufferBindingSize,
         maxBufferBytes: device.limits.maxBufferSize,
       };
-    })().catch((error: unknown) => {
-      runtime = null;
-      runtimeFailedAt = Date.now();
-      // A device whose pipelines failed to compile is of no use; let it go now.
-      if (made !== null && currentDevice === made) currentDevice = null;
-      made?.destroy();
-      throw error;
-    });
-    return runtime;
-  };
+    },
+    onLost: () => { cache.release(); },
+    now: Date.now,
+    retryMs: RETRY_RUNTIME_MS,
+  });
+  const cache: SceneCache = new SceneCache({
+    hiddenFacesSettled, visibleTriangles, visiblePart, visiblePartInSlices,
+    buildBvh: (positions, indices, opts) => buildBvhParallel(positions, indices, opts),
+    packPartVerts, buildStudio: buildStudioData, loadWorld,
+    upload: uploadStorageInSlices, pause: pageTurn, maxLeafFor, measure: measureStage,
+    setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => { clearTimeout(h as ReturnType<typeof setTimeout>); },
+    ...(typeof document === "undefined" ? {} : {
+      visibility: {
+        hidden: () => document.visibilityState === "hidden",
+        onChange: (fn: () => void) => { document.addEventListener("visibilitychange", fn); return () => { document.removeEventListener("visibilitychange", fn); }; },
+      },
+    }),
+    idleMs: IDLE_MS,
+    busy: () => keeper.holding,
+  }, () => {
+    // Everything was let go. A device only a head start or a warm-up used goes too; one a photo used stays, as before.
+    keeper.dropUnused(cache.rendering > 0 || cache.preparing);
+  });
+  const getRuntime = (): Promise<GpuRuntime> => keeper.runtime();
+  const getAdapter = (): Promise<GPUAdapter> => keeper.adapter();
 
   /** The BVH's leaf size, from the adapter's limit, which the device asks for in full. */
   const maxLeafEarly = (): Promise<number> => getAdapter().then((a) => maxLeafFor(a.limits.maxStorageBufferBindingSize));
@@ -489,13 +451,11 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
   return {
     id: "webgpu",
     fits: async (scene) => {
-      if (import.meta.env.DEV && typeof location !== "undefined" && new URLSearchParams(location.search).has("no-webgpu")) {
-        return { reason: "switched off by ?no-webgpu" };
-      }
+      if (switchedOff()) return { reason: "switched off by ?no-webgpu" };
       if (typeof navigator === "undefined" || !("gpu" in navigator)) {
         return { reason: "no WebGPU in this browser" };
       }
-      holding++;
+      const hold = keeper.take();
       try {
         // The BVH needs only the CPU and the hidden faces: it starts now, while the device and pipelines come up,
         // unless the adapter's limits already say the scene cannot fit (the device gets those limits in full).
@@ -518,28 +478,30 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         if (cache.rendering === 0) cache.stopEarly(undefined);
         return { reason: error instanceof Error ? error.message : String(error) };
       } finally {
-        holding--;
+        hold.release();
       }
     },
     warm: () => {
-      if (runtime !== null || typeof navigator === "undefined" || !("gpu" in navigator) || Date.now() - runtimeFailedAt < RETRY_RUNTIME_MS) return;
+      if (switchedOff()) return;
+      if (keeper.started || typeof navigator === "undefined" || !("gpu" in navigator) || keeper.failedRecently) return;
       // A device no photo uses goes with the buffers, on the same 2 min clock.
       getRuntime().then(() => { if (cache.rendering === 0 && !cache.preparing) cache.scheduleEviction(); }, () => {});
     },
     prepare: async (scene, signal) => {
+      if (switchedOff()) return;
       // The head start's own fit check: no WebGPU, a recent failure, or a scene the adapter's limits cannot hold.
-      if (typeof navigator === "undefined" || !("gpu" in navigator) || Date.now() - runtimeFailedAt < RETRY_RUNTIME_MS || scene.part === null) return;
+      if (typeof navigator === "undefined" || !("gpu" in navigator) || keeper.failedRecently || scene.part === null) return;
       const adapter = await getAdapter().catch(() => null);
       if (adapter === null || tooBig(scene, scene.part.mesh.index.length / 3, adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize)) return;
       await cache.prepare(scene, signal, getRuntime, maxLeafEarly());
       // A head start cut short before it held anything leaves a device only it used: put that on the clock too.
-      if (runtime !== null && !deviceUsed && !cache.holdsAnything && cache.rendering === 0 && !cache.preparing) cache.scheduleEviction();
+      if (keeper.started && !cache.holdsAnything && cache.rendering === 0 && !cache.preparing) cache.scheduleEviction();
     },
     render: async (scene, onPass, signal) => {
       if (signal.aborted && signal.reason !== "finish") throw signal.reason;
       const tStart = performance.now();
       // Until the render counts as running, an eviction must leave the device it is about to use.
-      holding++;
+      const hold = keeper.take();
       let rt: GpuRuntime;
       try {
         rt = await getRuntime();
@@ -547,10 +509,9 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         measureStage("gpu-ready", tStart);
         if (signal.aborted && signal.reason !== "finish") throw signal.reason;
         // Another part's head start stops; this part's goes on, and nothing is evicted under the render.
-        cache.beginRender(scene);
-        deviceUsed = true;
-      } finally {
-        holding--;
+      } catch (error) {
+        hold.release();
+        throw error;
       }
       const { device } = rt;
       const triCount = scene.part ? visibleTriangles(scene.part.mesh) : 0;
@@ -560,10 +521,6 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       const tUpload0 = performance.now();
 
       let scopesOpen = false;
-      device.pushErrorScope("out-of-memory");
-      device.pushErrorScope("validation");
-      scopesOpen = true;
-
       const transients: GPUBuffer[] = [];
       let accumBuf: GPUBuffer | null = null;
       let outRgbaBuf: GPUBuffer | null = null;
@@ -573,7 +530,14 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       let readAlbBuf: GPUBuffer | null = null;
       let readNrmBuf: GPUBuffer | null = null;
 
+      // Begun just before the try whose finally ends it, with nothing between that can throw.
+      cache.beginRender(scene);
+      keeper.markUsed();
+      hold.release();
       try {
+        device.pushErrorScope("out-of-memory");
+        device.pushErrorScope("validation");
+        scopesOpen = true;
         const resources = await untilCancelled(cache.serialized(() => cache.ensure(scene, rt, signal)), signal);
         bvhMs = resources.bvhMs;
         bvhCached = resources.bvhCached;
@@ -851,11 +815,13 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
               if (lastDoneAt !== null) {
                 // The slower of the last two intervals: one late callback must not make the next dispatches bigger.
                 const interval = now - lastDoneAt;
-                const slower = Math.max(interval, lastInterval);
+                // Two intervals before any change; then the slower of the last two.
+                if (lastInterval > 0) {
+                  const msPerPixel = Math.max(interval, lastInterval) / npix;
+                  const fits = (size: number) => Math.min(size, width) * Math.min(size, height) * msPerPixel <= DISPATCH_BUDGET_MS;
+                  tile = TILE_SIZES.filter(fits).at(-1) ?? TILE_SIZES[0];
+                }
                 lastInterval = interval;
-                const msPerPixel = slower / npix;
-                const fits = (size: number) => Math.min(size, width) * Math.min(size, height) * msPerPixel <= DISPATCH_BUDGET_MS;
-                tile = TILE_SIZES.filter(fits).at(-1) ?? TILE_SIZES[0];
               }
               lastDoneAt = now;
             }

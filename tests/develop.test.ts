@@ -87,6 +87,31 @@ describe("toneMapFrameParallel", { timeout: 30_000 }, () => {
     }
   });
 
+  test("a slow pool that keeps answering is not timed out: the silence restarts with every band", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // Each band takes 20 s: the whole frame takes far more than 30 s, but no silence lasts that long.
+      class Slow extends InThread {
+        override postMessage(band: ToneMapBand): void {
+          setTimeout(() => {
+            toneMapRows(band.frame, band.lut, band.optics, band.prep, band.y0, band.y1, band.out);
+            this.dispatchEvent(new MessageEvent("message", { data: { id: band.id } }));
+          }, 20_000);
+        }
+      }
+      const made: Slow[] = [];
+      let done = false;
+      const pending = toneMapFrameParallel(frame, lut, optics, () => { const w = new Slow(); made.push(w); return w; }).then((got) => { done = true; return got; });
+      for (let i = 0; i < 40 && !done; i++) await vi.advanceTimersByTimeAsync(20_000);
+      const got = await pending;
+      expect(Buffer.from(got).equals(Buffer.from(want))).toBe(true);
+      // The workers did the frame: the page's fallback would have logged.
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("two at once both finish with the right bytes", async () => {
     const other = { ...optics, glare: 0, grain: 0 };
     const [a, b] = await Promise.all([

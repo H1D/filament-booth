@@ -108,6 +108,8 @@ export interface CacheDeps {
   /** Whether the page is hidden, and a way to hear when that changes. Absent outside a page. */
   readonly visibility?: { readonly hidden: () => boolean; readonly onChange: (fn: () => void) => () => void };
   readonly idleMs: number;
+  /** True while the engine is about to use what is cached (a press between fits and the render): eviction waits. */
+  readonly busy?: () => boolean;
 }
 
 /** `work`, or a rejection with the abort reason as soon as `signal` is cancelled. "finish" does not cancel. */
@@ -167,8 +169,9 @@ export class SceneCache {
     return this.#preparing !== null;
   }
 
+  /** Anything on the GPU, or an early BVH (a mesh copy and a tree in memory), that eviction should let go. */
   get holdsAnything(): boolean {
-    return this.partBlas !== null || this.partShading !== null || this.studio !== null || this.hdr !== null;
+    return this.partBlas !== null || this.partShading !== null || this.studio !== null || this.hdr !== null || this.#earlyBvh !== null;
   }
 
   /** Bytes the cached entries take on the GPU. */
@@ -220,7 +223,12 @@ export class SceneCache {
       this.release();
       return;
     }
-    this.#timer = this.#deps.setTimer(() => { this.#timer = null; this.release(); }, this.#deps.idleMs);
+    this.#timer = this.#deps.setTimer(() => {
+      this.#timer = null;
+      // A press is about to use the cache: try again a clock later rather than pull it from under the photo.
+      if (this.#deps.busy?.()) this.scheduleEviction();
+      else this.release();
+    }, this.#deps.idleMs);
     this.#stopWatching = vis?.onChange(() => { if (vis.hidden()) this.release(); }) ?? null;
   }
 
@@ -443,7 +451,14 @@ export class SceneCache {
     this.#preparing = mine;
     try {
       const early = this.startEarly(part.mesh, maxLeaf);
-      const rt = await runtime();
+      let rt: CacheRuntime;
+      try {
+        rt = await runtime();
+      } catch (error) {
+        // No device: the BVH begun for it would only take the CPU and hold memory.
+        if (this.rendering === 0) this.stopEarly(undefined);
+        throw error;
+      }
       await early;
       await this.serialized(async () => {
         // A render that started since owns the cache; it builds what it needs itself.

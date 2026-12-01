@@ -661,7 +661,33 @@ export interface Denoised {
  * guides, or WebGPU, the weights or the GPU fail; callers develop the noisy frame then.
  * `maxTilePixels` caps the tile size below what the GPU allows, for tests of the tiling.
  */
-export async function denoise(frame: RadianceFrame, options: { readonly maxTilePixels?: number } = {}): Promise<Denoised> {
+export interface DenoiseOptions {
+  readonly maxTilePixels?: number;
+  /** Largest whole-frame upload, all three frames; 0 makes every tile upload its own region. For tests and tools. */
+  readonly wholeFrameBytes?: number;
+}
+
+export async function denoise(frame: RadianceFrame, options: DenoiseOptions = {}): Promise<Denoised> {
+  try {
+    return await denoiseOnce(frame, options);
+  } catch (error) {
+    // Whole frames that did not fit after all (an out-of-memory error): once more, a tile's region at a time, as before.
+    if ((options.wholeFrameBytes ?? WHOLE_FRAME_BYTES) > 0 && error instanceof DenoiserGpuError && error.outOfMemory) {
+      return denoiseOnce(frame, { ...options, wholeFrameBytes: 0 });
+    }
+    throw error;
+  }
+}
+
+class DenoiserGpuError extends Error {
+  readonly outOfMemory: boolean;
+  constructor(message: string, outOfMemory: boolean) {
+    super(message);
+    this.outOfMemory = outOfMemory;
+  }
+}
+
+async function denoiseOnce(frame: RadianceFrame, options: DenoiseOptions): Promise<Denoised> {
   const t0 = performance.now();
   const { albedo, normal } = frame;
   if (!albedo || !normal) throw new Error("the frame has no albedo and normal guides");
@@ -689,7 +715,7 @@ export async function denoise(frame: RadianceFrame, options: { readonly maxTileP
     // The whole frames go up once when they fit; each tile's input pass reads and sanitises its region on the GPU.
     const tUpload = performance.now();
     const frameBytes = frame.width * frame.height * 16;
-    const whole = frameBytes <= Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize) && 3 * frameBytes <= WHOLE_FRAME_BYTES;
+    const whole = frameBytes <= Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize) && 3 * frameBytes <= (options.wholeFrameBytes ?? WHOLE_FRAME_BYTES);
     let inputs: Inputs;
     if (whole) {
       const color = upload(device, frame.rgba), albedoBuf = upload(device, albedo), normalBuf = upload(device, normal);
@@ -740,7 +766,7 @@ export async function denoise(frame: RadianceFrame, options: { readonly maxTileP
   }
   const [validation, memory] = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
   const gpuError = validation ?? memory;
-  if (gpuError) throw new Error(`denoiser GPU error: ${gpuError.message}`);
+  if (gpuError) throw new DenoiserGpuError(`denoiser GPU error: ${gpuError.message}`, memory !== null && validation === null);
   if (failure !== null) throw failure;
   return { frame: { ...frame, rgba }, tiles: tiles.length, ms: performance.now() - t0 };
 }

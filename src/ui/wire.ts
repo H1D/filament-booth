@@ -97,9 +97,19 @@ export const PREPARE_AFTER_MS = 1000;
  * head start (PhotoDesk.prepare): at once when a part is ready, and again
  * PREPARE_AFTER_MS after the last edit, which costs nothing while the engine still holds what the
  * scene needs and rebuilds it once that was let go. Stops that work when the part changes or a
- * reslice starts. Returns the function that disconnects it.
+ * reslice starts, and asks again when a hidden tab comes back. Returns the function that disconnects it.
  */
-export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "print">, desk: Pick<PhotoDesk, "prepare" | "warm">, schedule: Schedule = setTimer): () => void {
+/** Calls `fn` whenever the page becomes visible again; returns the function that stops listening. */
+export type OnVisible = (fn: () => void) => () => void;
+
+const pageVisible: OnVisible = (fn) => {
+  if (typeof document === "undefined") return () => {};
+  const listener = () => { if (document.visibilityState === "visible") fn(); };
+  document.addEventListener("visibilitychange", listener);
+  return () => { document.removeEventListener("visibilitychange", listener); };
+};
+
+export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "print">, desk: Pick<PhotoDesk, "prepare" | "warm">, schedule: Schedule = setTimer, onVisible: OnVisible = pageVisible): () => void {
   let current: { readonly mesh: unknown; readonly controller: AbortController } | null = null;
   let cancelTimer: (() => void) | null = null;
   let warmed = false;
@@ -132,7 +142,9 @@ export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "
   };
   check();
   const stop = booth.subscribe(check);
-  return () => { stop(); cancelTimer?.(); current?.controller.abort("disconnected"); };
+  // A hidden tab lets the engine's work go; coming back gives the next photo its head start again.
+  const stopVisible = onVisible(() => { if (current !== null && !current.controller.signal.aborted) desk.prepare(booth.scene, current.controller.signal); });
+  return () => { stop(); stopVisible(); cancelTimer?.(); current?.controller.abort("disconnected"); };
 }
 
 /** Orbiting and focus picks become document edits. A pick ends the focus tool, so the next click orbits again. */

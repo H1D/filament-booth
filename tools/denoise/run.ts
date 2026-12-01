@@ -10,6 +10,7 @@
  * version Blender 5.2.3 ships, default quality) as PFM files. Prints:
  *   - ours against OIDN: PSNR of the two after AgX, worst pixel, relative error in linear light;
  *   - tiled against whole, in linear light (the tiling should change nothing);
+ *   - per-tile input uploads against whole-frame uploads, bit for bit (the path for films too big to upload whole);
  *   - against a --ref sample render: PSNR of the noisy and of the denoised frame.
  * Writes AgX PNGs of every frame to tools/denoise/out/. --ref 0 skips the reference.
  * OIDN_DENOISE overrides the oidnDenoise binary.
@@ -183,6 +184,8 @@ async function inside(): Promise<boolean> {
     say(`fixture ${fixtureName}, ${width} x ${height}, ${samples} samples`);
     const whole = await run(page, session.origin, `samples=${samples}`);
     const tiled = await run(page, session.origin, `samples=${samples}&maxTile=${maxTile}`);
+    // The same tiles with each tile's inputs uploaded on their own (the path for films too big to upload whole).
+    const regions = await run(page, session.origin, `samples=${samples}&whole=0`);
     if (!whole.albedo || !whole.normal || !whole.denoised || !tiled.denoised) throw new Error("the page did not return guides and a denoised frame");
 
     writePfm(join(OUT, "color.pfm"), width, height, whole.rgba);
@@ -209,6 +212,9 @@ async function inside(): Promise<boolean> {
     const sameInput = linear(tiled.rgba, whole.rgba, 1e-6).worst === 0;
     const tiles = linear(tiled.denoised, whole.denoised);
     say(`tiled (${tiled.tiles} tiles) against whole (${whole.tiles}): same input ${sameInput}, relative RMS ${tiles.rel.toExponential(2)}, worst ${tiles.worst.toExponential(2)}`);
+    const sameRegions = regions.denoised !== null && Buffer.from(regions.denoised.buffer).equals(Buffer.from(whole.denoised.buffer));
+    say(`per-tile input uploads against whole-frame uploads: ${sameRegions ? "bit-identical" : "DIFFERENT"}`);
+    if (!sameRegions) process.exitCode = 1;
 
     if (refSamples > 0) {
       const ref = await run(page, session.origin, `samples=${refSamples}&denoise=0`);
@@ -227,7 +233,7 @@ async function inside(): Promise<boolean> {
 const outer = await enterGamescope(import.meta.filename, argv);
 if (outer === null) {
   try {
-    if (await inside()) say("ok");
+    if (await inside() && process.exitCode !== 1) say("ok");
   } catch (error) {
     say(`failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
   }

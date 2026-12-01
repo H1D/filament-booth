@@ -292,6 +292,8 @@ try {
   for (const [b, plan] of plans.entries()) {
     // A new browser each time: Playwright gives it a new, empty profile, so Chromium's shader and HTTP caches are
     // cold, and the NVIDIA driver's own shader cache is pointed at a new empty directory.
+    // SCRATCH is only made by enterGamescope, which does nothing off Linux.
+    mkdirSync(SCRATCH, { recursive: true });
     const shaderCache = mkdtempSync(join(SCRATCH, "bench-shaders-"));
     const browser = await chromium.launch({
       executablePath: BROWSER, headless: false,

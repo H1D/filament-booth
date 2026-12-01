@@ -134,7 +134,8 @@ test("a new part gets its head start at once, later edits after the scene settle
   };
   const calls: { scene: typeof scene; signal: AbortSignal }[] = [];
   const warms: number[] = [];
-  const stop = connectPhotoPrepare(booth, { prepare: (s, signal) => { calls.push({ scene: s, signal }); }, warm: () => { warms.push(1); } }, schedule);
+  let visible: (() => void) | null = null;
+  const stop = connectPhotoPrepare(booth, { prepare: (s, signal) => { calls.push({ scene: s, signal }); }, warm: () => { warms.push(1); } }, schedule, (fn) => { visible = fn; return () => { visible = null; }; });
   expect(calls.length).toBe(0);
   booth.scene = { ...withPart, part: part(first) };
   booth.print = { status: "ready", loaded: {} as LoadedPrint };
@@ -149,6 +150,11 @@ test("a new part gets its head start at once, later edits after the scene settle
   live()[0].fn();
   expect(calls.length).toBe(2);
   expect(calls[1].signal).toBe(calls[0].signal);
+  // A tab that comes back asks again, under the same signal.
+  (visible as (() => void) | null)?.();
+  expect(calls.length).toBe(3);
+  expect(calls[2].signal).toBe(calls[0].signal);
+  calls.pop();
   // A reslice stops it and warms the engine once while it loads; the part that comes back ready gets a new one at once.
   booth.print = { status: "loading", stage: "slicing", source: {} as PrintSource };
   changed();
@@ -162,4 +168,5 @@ test("a new part gets its head start at once, later edits after the scene settle
   stop();
   expect(calls[2].signal.aborted).toBe(true);
   expect(listeners.size).toBe(0);
+  expect(visible).toBeNull();
 });

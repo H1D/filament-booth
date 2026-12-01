@@ -31,7 +31,7 @@ function sceneOf(m: Mesh, variant = 0): Scene {
 const bvhData = (): BvhData => ({ nodes: new Uint32Array(16), reorderedIndices: Uint32Array.of(0, 1, 2), triOrder: Uint32Array.of(0), nodeCount: 1, rootMin: [0, 0, 0], rootMax: [1, 1, 1] });
 
 /** The cache over fakes: BVH builds wait for the test, timers are recorded, uploads make fake buffers. */
-function setup() {
+function setup(options: { busy?: () => boolean } = {}) {
   const builds: { signal: AbortSignal; done: ReturnType<typeof deferred<BvhData>> }[] = [];
   const timers: { fn: () => void; ms: number; live: boolean }[] = [];
   const buffers: FakeBuffer[] = [];
@@ -61,10 +61,11 @@ function setup() {
     pause: async () => {},
     maxLeafFor: () => 4,
     measure: () => {},
-    setTimer: (fn, ms) => { const t = { fn, ms, live: true }; timers.push(t); return t; },
+    setTimer: (fn, ms) => { const t = { fn: () => { t.live = false; fn(); }, ms, live: true }; timers.push(t); return t; },
     clearTimer: (h) => { (h as { live: boolean }).live = false; },
     visibility: { hidden: () => hidden, onChange: (fn) => { visibilityListeners.add(fn); return () => { visibilityListeners.delete(fn); }; } },
     idleMs: 120_000,
+    ...(options.busy ? { busy: options.busy } : {}),
   };
   const released: { preparing: boolean }[] = [];
   const cache = new SceneCache(deps, () => { released.push({ preparing: cache.preparing }); });
@@ -226,5 +227,40 @@ describe("SceneCache", () => {
     await r;
     await cache.prepare(scene, new AbortController().signal, spy, Promise.resolve(4));
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  test("a head start whose device fails stops its early BVH", async () => {
+    const { cache, builds } = setup();
+    const done = cache.prepare(sceneOf(mesh()), new AbortController().signal, async () => { await tick(); throw new Error("no device"); }, Promise.resolve(4));
+    await done;
+    expect(builds.length).toBe(1);
+    expect(builds[0].signal.aborted).toBe(true);
+    expect(cache.holdsAnything).toBe(false);
+  });
+
+  test("an early BVH counts as held, so eviction lets it go", async () => {
+    const { cache, builds } = setup();
+    void cache.startEarly(mesh(), Promise.resolve(4));
+    await tick();
+    expect(cache.holdsAnything).toBe(true);
+    cache.release();
+    expect(builds[0].signal.aborted).toBe(true);
+    expect(cache.holdsAnything).toBe(false);
+  });
+
+  test("the clock waits while the engine is about to use the cache", async () => {
+    let busy = true;
+    const { cache, builds, liveTimers, buffers, rt } = setup({ busy: () => busy });
+    const r = render(cache, sceneOf(mesh()), rt("a"));
+    await tick();
+    builds[0].done.resolve(bvhData());
+    await r;
+    await tick();
+    liveTimers()[0].fn();
+    expect(buffers.some((b) => b.destroyed)).toBe(false);
+    expect(liveTimers().length).toBe(1);
+    busy = false;
+    liveTimers()[0].fn();
+    expect(buffers.every((b) => b.destroyed)).toBe(true);
   });
 });

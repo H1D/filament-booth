@@ -34,6 +34,8 @@ interface Built {
   shown?: Run[] | null;
   /** Per centreline point (cover.ts), until hidden() has swept them into the flags. */
   cover?: Uint8Array;
+  /** The cover test, begun on its workers while the mesh is swept, for hidden() to finish. */
+  coverWork?: Promise<Uint8Array>;
   hidden?: Uint8Array | null;
 }
 
@@ -80,7 +82,11 @@ export class PrintSession {
     if (built.hidden !== undefined) return built.hidden;
     await job.checkpoint();
     if (built.toolpath) {
-      built.cover = await coverOfToolpathParallel(built.toolpath, built.sliced.layerHeightMm, job.signal, undefined, built.shown ?? undefined);
+      // Begun while the mesh was swept; a superseded open's work is done again here.
+      const begun = built.coverWork;
+      built.coverWork = undefined;
+      built.cover = (begun ? await begun.catch(() => null) : null)
+        ?? await coverOfToolpathParallel(built.toolpath, built.sliced.layerHeightMm, job.signal, undefined, built.shown ?? undefined);
       built.toolpath = null; // before the sweep, which allocates a whole mesh again
       built.shown = null;
       await job.checkpoint();
@@ -109,6 +115,11 @@ export class PrintSession {
     }
     job.stage("sweeping");
     await job.checkpoint();
+    // The hidden faces need only the toolpath: their cover test runs on its own workers while this thread sweeps.
+    if (built.toolpath && built.cover === undefined && built.coverWork === undefined) {
+      built.coverWork = coverOfToolpathParallel(built.toolpath, built.sliced.layerHeightMm, job.signal, undefined, built.shown ?? undefined);
+      built.coverWork.catch(() => {});
+    }
     return { sliced: built.sliced, mesh: sweep(built.centreline) };
   }
 
