@@ -22,6 +22,7 @@ bun run agent:drive    # agent Python on dev/agent.html with the real worker, he
 bun run agent:e2e      # real MCP client, real bridge, real app, a real Cycles photo (--gpu for the hardware-GPU session)
 bun tools/parity/run.ts          # browser Cycles against native Blender, PSNR per fixture
 tools/check-clean-checkout.sh    # fresh worktree of HEAD, install, test, typecheck
+bun tools/bench/photo.ts         # PHOTO press to PNG on a production build, cold, cold-now and warm, pixels against a reference (tools/bench/RESULTS.md)
 ```
 
 After any code change, verify with: `bun run typecheck && bun run lint && bun run test`
@@ -46,7 +47,8 @@ One saved `BoothDocument` (plain JSON) is compiled by the pure function `compile
 | PhotoDesk | `src/photo/photo.ts` | One photo at a time through WebGPU, then Cycles Wasm, then raster as fallback |
 | WebGPU engine | `src/photo/webgpu*.ts` | Default WebGPU compute path tracer with parallel SAH BVH workers and 2 min cache |
 | Cycles engine | `src/photo/cycles*.ts`, `cycles/api/` | Cycles 5.2 CPU kernel in wasm fallback, kept 2 min for studio, camera or film changes |
-| film | `src/film.ts` | Blender's AgX from baked tables, PNG encode |
+| film | `src/film.ts` | Blender's AgX from baked tables, optics, `toneMapRows` |
+| develop | `src/develop.ts`, `src/film-worker.ts` | Frame to PNG: the tone map by bands of rows on a worker pool over shared memory |
 | UI | `src/ui/`, `src/App.tsx`, `src/main.tsx` | React 19 rail panels over `useSyncExternalStore` |
 | AgentControl | `src/agent/agent.ts` | The opt-in switch, one script at a time, the store the Agent panel reads |
 | BridgeLink | `src/agent/link.ts` | The tab's WebSocket client to the local bridge |
@@ -60,13 +62,14 @@ One saved `BoothDocument` (plain JSON) is compiled by the pure function `compile
 3. `compileScene(doc, print, docRev, previous)` returns a `Scene`. Unchanged sections keep their identity.
 4. `Viewport.show(scene)` updates only the sections that changed.
 5. PHOTO calls `PhotoDesk.take(scene, partName)`. WebGPU path traces in compute tiles (or Cycles samples in a worker) and streams passes.
-6. `film.develop` tone maps with AgX and encodes the PNG.
+6. `develop` (`src/develop.ts`) tone maps with AgX on a worker pool and encodes the PNG.
 
 **Patterns:**
 - **Single lowering**: only `compileScene` turns settings into geometry, frames and watts.
 - **Section identity**: change detection is `===` on `scene.part`, `lights`, `backdrop`, `world`, `camera`, `film`.
 - **One table per fact**: `BOUNDS` (limits), `BEAD_WORD` (vertex packing), `LayerTable` (shading), `FILM_DEFAULTS` (render settings), `src/print/calibration.ts` (bead shape).
-- **Fresh worker per job**: one per slice, one per Cycles scene setup (a camera or film change renders again in it). Cancel is terminate.
+- **Fresh worker per job**: one per slice, one per Cycles scene setup (a camera or film change renders again in it), one pool per BVH build and one per develop (started at the press). Cancel is terminate.
+- **Head start, same photo**: `PhotoDesk.prepare` builds a new part's BVH while the user is still setting up, and the press starts the develop tools. Neither may change a pixel; `bun tools/bench/photo.ts` checks every photo against a reference.
 - **Ports and fakes**: `BoothDeps`, `PhotoEngine`, `PhotoTools` are injected. Each module has a dev page under `dev/`.
 - **Ground truth by script**: numbers that must match Blender are dumped from Blender by `tools/blender/`.
 - **Agent over the same write path**: a script's assignment is one `booth.update`, its render is `PhotoSession.take`, and its file access goes through the bridge. Nothing in `src/agent/` writes the document another way.

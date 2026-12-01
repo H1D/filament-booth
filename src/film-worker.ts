@@ -1,5 +1,5 @@
 /**
- * film-worker.ts: tone maps a band of rows for film-parallel.ts. Every array
+ * film-worker.ts: tone maps a band of rows for develop.ts. Every array
  * in the request lives in shared memory, so nothing is copied either way.
  */
 import { toneMapRows, type AgxData, type RadianceFrame, type ToneMapPrep } from "./film";

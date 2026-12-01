@@ -11,8 +11,8 @@
  * Tensors are planar f32 on the GPU. Each convolution is 3x3 with zero padding, a bias and a
  * ReLU; an upsample and a concat are folded into the convolution that reads them.
  */
-import { halfToFloat, type RadianceFrame } from "../film";
-import { measureStage } from "./timing";
+import { frameFloats, halfToFloat, type RadianceFrame } from "../film";
+import { measureStage } from "../timing";
 
 /** Where the app serves the weights. */
 export const WEIGHTS_URL = `${import.meta.env.BASE_URL}oidn/rt_hdr_alb_nrm.tza`;
@@ -455,6 +455,8 @@ interface Net {
 
 /** GPU memory the network may use for one tile, besides the weights. */
 const BUDGET_BYTES = 768 * 1024 ** 2;
+/** Tiles queued on the GPU at once: one running while the page crops the next. */
+const TILES_IN_FLIGHT = 2;
 
 /** Reorders [cout][cin][3][3] to [cout / 8][cin][3x3][8], zero padding cout to a multiple of 8. */
 function convWeights(w: WeightTensor): Float32Array {
@@ -569,9 +571,11 @@ async function denoiseTile(n: Net, frame: Guided, t: Tile, scale: number, buffer
     return b;
   };
   try {
+    const tCrop = performance.now();
     const color = keep(upload(device, crop(frame.rgba, frame.width, t, 0, FLT_MAX)));
     const albedo = keep(upload(device, crop(frame.albedo, frame.width, t, 0, 1)));
     const normal = keep(upload(device, crop(frame.normal, frame.width, t, -1, 1)));
+    measureStage("denoise-crop", tCrop);
     const outBytes = t.ow * t.oh * 3 * 4;
     const out = keep(device.createBuffer({ size: outBytes, usage: USAGE.STORAGE | USAGE.COPY_SRC }));
     const read = keep(device.createBuffer({ size: outBytes, usage: USAGE.MAP_READ | USAGE.COPY_DST }));
@@ -608,7 +612,9 @@ async function denoiseTile(n: Net, frame: Guided, t: Tile, scale: number, buffer
     pass.end();
     encoder.copyBufferToBuffer(out, 0, read, 0, outBytes);
     device.queue.submit([encoder.finish()]);
+    const tGpu = performance.now();
     await read.mapAsync(MAP_MODE_READ);
+    measureStage("denoise-gpu", tGpu);
     return new Float32Array(read.getMappedRange().slice(0));
   } finally {
     for (const b of transient) b.destroy();
@@ -640,17 +646,19 @@ export async function denoise(frame: RadianceFrame, options: { readonly maxTileP
   device.pushErrorScope("out-of-memory");
   device.pushErrorScope("validation");
   const buffers = new Map<string, GPUBuffer>();
-  const rgba = new Float32Array(frame.rgba);
+  const rgba = frameFloats(frame.rgba.length);
+  rgba.set(frame.rgba);
   let failure: unknown = null;
   try {
     for (const [name, c] of n.capacity) {
       const level = levelOf(name);
       buffers.set(name, device.createBuffer({ size: Math.max(16, c * (tw >> level) * (th >> level) * 4), usage: USAGE.STORAGE }));
     }
+    const tExposure = performance.now();
     const scale = autoexposure(frame.rgba, frame.width, frame.height);
+    measureStage("denoise-exposure", tExposure);
     const guided: Guided = { ...frame, albedo, normal };
-    for (const t of tiles) {
-      const rgb = await denoiseTile(n, guided, t, scale, buffers);
+    const place = (t: Tile, rgb: Float32Array) => {
       for (let y = 0; y < t.oh; y++) {
         for (let x = 0; x < t.ow; x++) {
           const s = (y * t.ow + x) * 3;
@@ -660,6 +668,27 @@ export async function denoise(frame: RadianceFrame, options: { readonly maxTileP
           rgba[d + 2] = rgb[s + 2];
         }
       }
+    };
+    // The next tile is cropped and queued while the GPU runs this one. The queue runs them in
+    // order, so the shared tensors are never written under a tile still reading them.
+    const inFlight: { readonly t: Tile; readonly rgb: Promise<Float32Array> }[] = [];
+    try {
+      for (const t of tiles) {
+        const rgb = denoiseTile(n, guided, t, scale, buffers);
+        rgb.catch(() => {});
+        inFlight.push({ t, rgb });
+        if (inFlight.length >= TILES_IN_FLIGHT) {
+          const done = inFlight.shift()!;
+          place(done.t, await done.rgb);
+        }
+      }
+      while (inFlight.length > 0) {
+        const done = inFlight.shift()!;
+        place(done.t, await done.rgb);
+      }
+    } finally {
+      // A failed tile leaves later ones queued; let them settle before their tensors go.
+      await Promise.allSettled(inFlight.map((f) => f.rgb));
     }
   } catch (error) {
     failure = error;

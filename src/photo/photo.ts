@@ -9,12 +9,12 @@
  * A Scene is immutable, so edits made after the press cannot reach a run.
  */
 import type { AgxLook, FilmOptics } from "../document";
-import { develop, loadAgx, quickLook, type AgxData, type RadianceFrame } from "../film";
+import { develop, startDevelopWorkers } from "../develop";
+import { loadAgx, quickLook, type AgxData, type RadianceFrame } from "../film";
 import type { FilmSection, Scene } from "../scene";
 import { setTimer, type Schedule } from "../schedule";
-import { prepareToneMapPool } from "../film-parallel";
 import { denoise, prepareDenoiser } from "./denoise";
-import { measureStage } from "./timing";
+import { measureStage } from "../timing";
 
 /** What ended sampling. A photo that ran to its target says so too. */
 export type StoppedBy =
@@ -87,7 +87,7 @@ export interface PhotoEngine {
    * photo taken soon after starts sampling sooner. Never rejects, and changes nothing a render
    * would produce. An engine ignores it while it renders.
    */
-  prepare?(scene: Scene): Promise<void>;
+  prepare?(scene: Scene, signal: AbortSignal): Promise<void>;
 }
 
 /**
@@ -104,7 +104,7 @@ export interface PhotoTools {
   readonly now: () => number;
   /** Arms the photo time limit. */
   readonly schedule: Schedule;
-  /** Optional head start on developing a photo of this film: tables, weights, workers. Never throws. */
+  /** Optional head start, at the press, on developing a photo of this film: tables, weights, workers. Never throws. */
   readonly prepare?: (film: FilmSection) => void;
 }
 
@@ -113,7 +113,7 @@ const BROWSER_TOOLS: PhotoTools = {
   prepare: (film) => {
     loadAgx(film.look).catch(() => {});
     if (film.denoise) prepareDenoiser().catch(() => {});
-    prepareToneMapPool();
+    startDevelopWorkers();
   },
 };
 
@@ -149,22 +149,17 @@ export class PhotoDesk {
 
   /**
    * A head start on the next photo of `scene`: the preferred engine builds what its render would
-   * build first (for WebGPU the part BVH, shading vertices, studio and world) and the tools load
-   * what developing needs. The photo is the same with or without it. Does nothing while a photo
-   * runs, and never throws.
+   * build first (for WebGPU the part BVH, shading vertices, studio and world). The photo is the
+   * same with or without it. Does nothing while a photo runs, stops when `signal` aborts, and
+   * never throws. The develop tools start at the press instead (PhotoTools.prepare).
    */
-  prepare(scene: Scene): void {
-    if (this.#busy) return;
-    try {
-      this.#tools.prepare?.(scene.film);
-    } catch (error) {
-      console.error("photo prepare failed", error);
-    }
+  prepare(scene: Scene, signal: AbortSignal): void {
+    if (this.#busy || signal.aborted) return;
     const engine = this.#engines[0];
     if (engine?.prepare === undefined) return;
     void (async () => {
-      if ((await engine.fits(scene).catch(() => null)) !== true || this.#busy) return;
-      await engine.prepare?.(scene);
+      if ((await engine.fits(scene).catch(() => null)) !== true || this.#busy || signal.aborted) return;
+      await engine.prepare?.(scene, signal);
     })().catch(() => {});
   }
 }
@@ -296,6 +291,12 @@ class Run implements PhotoRun {
     try {
       await previous;
       if (this.#settled) return;
+      // Weights, tables and workers load while the engine samples, not after it.
+      try {
+        this.#tools.prepare?.(this.#scene.film);
+      } catch (error) {
+        console.error("photo prepare failed", error);
+      }
       let lut: AgxData;
       try {
         lut = await this.#tools.loadAgx(this.#scene.film.look);

@@ -466,7 +466,7 @@ describe("film optics", () => {
 });
 
 describe("toneMapRows", () => {
-  // film-parallel.ts tone maps bands of rows on workers; the bytes must be toneMapFrame's.
+  // develop.ts tone maps bands of rows on workers; the bytes must be toneMapFrame's.
   test("bands of rows give toneMapFrame's bytes, with and without optics", () => {
     const w = 97, h = 61;
     const rgba = new Float32Array(w * h * 4);

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { buildBvhSync, intersectBvhCpu } from "../src/photo/webgpu-bvh";
+import { buildBvhSplitSync, buildBvhSync, intersectBvhCpu, type BvhData } from "../src/photo/webgpu-bvh";
+import { referenceBvhParallel, referenceBvhSync } from "./support/bvh-reference";
 import { primitiveGeometry } from "../src/scene";
 import { beadMesh } from "../tools/parity/fixtures";
 
@@ -113,4 +114,66 @@ describe("webgpu-bvh", () => {
     const dupHit = intersectBvhCpu(dup, dupPos, [0, 0, 3], [0, 0, -1]);
     expect(dupHit?.t).toBeCloseTo(3, 6);
   });
+});
+
+/** A triangle soup with clusters, slivers, coincident centroids, signed zeros and long thin runs. */
+function awkwardSoup(ntris: number, seed: number): { positions: Float32Array; indices: Uint32Array } {
+  const rand = lcg(seed);
+  const positions = new Float32Array(ntris * 9);
+  const indices = new Uint32Array(ntris * 3);
+  for (let t = 0; t < ntris; t++) {
+    const kind = t % 7;
+    const cx = kind === 0 ? 0 : kind === 1 ? -0 : (rand() - 0.5) * (kind === 2 ? 0.001 : 2);
+    const cy = kind === 3 ? 0.25 : (rand() - 0.5) * 2;
+    const cz = kind === 4 ? t * 1e-4 : (rand() - 0.5) * 2;
+    const s = kind === 5 ? 1e-6 : 0.01 + rand() * 0.05;
+    for (let v = 0; v < 3; v++) {
+      const o = t * 9 + v * 3;
+      positions[o] = kind === 1 && v === 0 ? -0 : cx + (rand() - 0.5) * s;
+      positions[o + 1] = cy + (rand() - 0.5) * s;
+      positions[o + 2] = cz + (rand() - 0.5) * s;
+      indices[t * 3 + v] = t * 3 + v;
+    }
+  }
+  return { positions, indices };
+}
+
+function expectSameBvh(got: BvhData, want: BvhData): void {
+  expect(got.nodeCount).toBe(want.nodeCount);
+  expect(Buffer.from(got.nodes.buffer, got.nodes.byteOffset, got.nodes.byteLength).equals(Buffer.from(want.nodes.buffer, want.nodes.byteOffset, want.nodes.byteLength))).toBe(true);
+  expect(got.triOrder).toEqual(want.triOrder);
+  expect(got.reorderedIndices).toEqual(want.reorderedIndices);
+  expect(got.rootMin).toEqual(want.rootMin);
+  expect(got.rootMax).toEqual(want.rootMax);
+}
+
+// The builder was rewritten for speed. The tree a photo is traced through must not change by a bit,
+// so these compare it with the builder as it was (tests/support/bvh-reference.ts).
+describe("webgpu-bvh builds the reference builder's bytes", () => {
+  const bead = beadMesh({
+    layers: 10, perimeters: 3, segments: 64, ringVerts: 8,
+    halfSizeM: [0.012, 0.008], layerHeightM: 0.0002, beadWidthM: 0.00045,
+  });
+  const meshes = [
+    ["cube", primitiveGeometry("cube", 1).positions, primitiveGeometry("cube", 1).index],
+    ["sphere", primitiveGeometry("sphere", 24).positions, primitiveGeometry("sphere", 24).index],
+    ["bead", bead.position, bead.index],
+    ["soup", awkwardSoup(20_000, 3).positions, awkwardSoup(20_000, 3).indices],
+  ] as const;
+
+  test.each(meshes)("on one thread: %s", (_name, positions, indices) => {
+    for (const maxLeaf of [4, 8]) expectSameBvh(buildBvhSync(positions, indices, { maxLeaf }), referenceBvhSync(positions, indices, { maxLeaf }));
+  });
+
+  test.each(meshes)("split into top levels and subtrees, whole or in chunks: %s", async (_name, positions, indices) => {
+    for (const workers of [2, 7]) {
+      const want = referenceBvhParallel(positions, indices, workers);
+      for (const chunks of [1, 5, workers]) expectSameBvh(await buildBvhSplitSync(positions, indices, workers, 4, chunks), want);
+    }
+  });
+
+  test("a mesh big enough for the shared top-level passes", async () => {
+    const { positions, indices } = awkwardSoup(300_000, 11);
+    expectSameBvh(await buildBvhSplitSync(positions, indices, 7, 4, 7), referenceBvhParallel(positions, indices, 7));
+  }, 60_000);
 });

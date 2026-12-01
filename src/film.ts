@@ -35,10 +35,6 @@
  *   Do the arithmetic in float, then clamp and encode as above.
  */
 import { AGX_LOOKS, CLEAN_FILM_OPTICS, type AgxLook, type FilmOptics } from "./document";
-import type { FilmSection } from "./scene";
-// film-parallel.ts imports this module back; neither uses the other while loading.
-import { toneMapFrameParallel } from "./film-parallel";
-import { measureStage } from "./photo/timing";
 
 /**
  * Shared physical constants for lens and sensor imperfections, read by both
@@ -79,6 +75,15 @@ export interface RadianceFrame {
   readonly rgba: Float32Array;
   readonly albedo?: Float32Array;
   readonly normal?: Float32Array;
+}
+
+/**
+ * A frame-sized float array, in shared memory where the page is cross-origin isolated, so the
+ * develop workers read it without a copy. Same numbers either way.
+ */
+export function frameFloats(length: number): Float32Array {
+  const shared = typeof SharedArrayBuffer !== "undefined" && (typeof crossOriginIsolated === "undefined" || crossOriginIsolated);
+  return shared ? new Float32Array(new SharedArrayBuffer(length * 4)) : new Float32Array(length);
 }
 
 /** public/lut/manifest.json, written by tools/blender/bake_agx.py. */
@@ -633,29 +638,12 @@ export function downscaleFrame(frame: RadianceFrame, maxEdgePx: number): Radianc
  * canvas exists only to be encoded or handed on, so it asks to stay on the
  * CPU: where the GPU 2D path cannot read back, a GPU canvas encodes zeros.
  */
-function paint(width: number, height: number, rgba: Uint8ClampedArray): OffscreenCanvas {
+export function paint(width: number, height: number, rgba: Uint8ClampedArray): OffscreenCanvas {
   const canvas = new OffscreenCanvas(width, height);
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (ctx === null) throw new Error("no 2d context on OffscreenCanvas");
   ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
   return canvas;
-}
-
-/**
- * AgX with the film's look, sRGB encode, PNG. A transparent film keeps alpha;
- * an opaque one is written fully opaque. Loads the look's LUT files on first use.
- * Denoising happens before this, in the photo desk (src/photo/denoise.ts).
- */
-export async function develop(frame: RadianceFrame, film: FilmSection): Promise<Blob> {
-  const lut = await loadAgx(film.look);
-  const tToneMap = performance.now();
-  const rgba = await toneMapFrameParallel(frame, lut, film.optics);
-  if (!film.transparent) for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
-  measureStage("tonemap", tToneMap);
-  const tEncode = performance.now();
-  const png = await paint(frame.width, frame.height, rgba).convertToBlob({ type: "image/png" });
-  measureStage("encode", tEncode);
-  return png;
 }
 
 /** A quick displayable version of a partial frame, for progress. Same AgX and optics, no denoise. `lut` is loadAgx(look). */

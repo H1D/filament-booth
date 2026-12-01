@@ -7,18 +7,23 @@
  * tab hides, so editing lights, camera, film, world or turntable reuses the part
  * BVH in ~0 ms.
  */
+import { frameFloats } from "../film";
 import { hiddenFacesSettled } from "../print";
 import type { BackdropSection, BeadMaterial, PartSection, PropItem, Scene } from "../scene";
-import { decodeRgbe, partNormals, partRoughness, pathTangents, plateMask, visiblePart, visibleTriangles, type WorldImage } from "./cycles-upload";
+import { decodeRgbe, partNormals, partRoughness, pathTangents, plateMask, visiblePart, visiblePartInSlices, visibleTriangles, type WorldImage } from "./cycles-upload";
 import type { PhotoEngine } from "./photo";
 import { BVH_NODE_WORDS, buildBvhParallel, buildBvhSync, type BvhData } from "./webgpu-bvh";
 import { PATH_TRACE_WGSL, RESOLVE_WGSL } from "./webgpu-shader";
-import { measureStage } from "./timing";
+import { measureStage } from "../timing";
 import { buildBlackmanHarrisCdf, buildHdrCdf, GGX_TABLE_FLOATS, packGgxTables, type HdrImportanceData } from "./webgpu-tables";
 
 const BASE = import.meta.env.BASE_URL;
 export const IDLE_MS = 120_000;
-const TILE_SIZE = 512;
+/**
+ * The largest square one dispatch traces. A 1600 px photo is one dispatch per sample, which keeps the
+ * GPU busier than tiles do; bigger films are still cut so no single dispatch runs for long.
+ */
+const TILE_SIZE = 2048;
 const PASS_INTERVAL_MS = 450;
 /** Samples queued on the GPU ahead of the page. Two keep it busy while the page reads back a pass. */
 const SAMPLES_IN_FLIGHT = 2;
@@ -130,13 +135,13 @@ function quantizeSnorm16(v: number): number {
   return Math.round(c * 32767) & 0xffff;
 }
 
-function packPartVerts(mesh: PartSection["mesh"], material: BeadMaterial): Uint32Array {
+/** Packs vertices [0, mesh's count) of `mesh` into `out`, 4 words each. Every vertex stands alone. */
+function packPartVertsInto(mesh: PartSection["mesh"], material: BeadMaterial, out: Uint32Array): void {
   const nverts = mesh.position.length / 3;
   const normals = partNormals(mesh, material);
   const tangents = pathTangents(mesh);
   const rough = partRoughness(mesh, material);
   const plate = plateMask(mesh);
-  const out = new Uint32Array(nverts * 4);
   for (let i = 0; i < nverts; i++) {
     const nx = quantizeSnorm16(normals[i * 3 + 0]);
     const ny = quantizeSnorm16(normals[i * 3 + 1]);
@@ -151,6 +156,34 @@ function packPartVerts(mesh: PartSection["mesh"], material: BeadMaterial): Uint3
     out[o + 1] = nz | (pl << 16);
     out[o + 2] = tx | (ty << 16);
     out[o + 3] = tz | (rh << 16);
+  }
+}
+
+const PACK_SLICE_VERTS = 262_144;
+
+/** Lets the page handle input between slices of work done ahead of a photo. */
+const pageTurn = (): Promise<void> => {
+  const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  return scheduler?.yield ? scheduler.yield() : new Promise((resolve) => { setTimeout(resolve, 0); });
+};
+
+/**
+ * The part's shading vertices, packed in slices of PACK_SLICE_VERTS. Each slice is a view of
+ * the mesh, so the words are those of one pass. With `pause`, the page gets a turn between
+ * slices, as it should when no photo is waiting.
+ */
+async function packPartVerts(mesh: PartSection["mesh"], material: BeadMaterial, pause: (() => Promise<void>) | null): Promise<Uint32Array> {
+  const nverts = mesh.position.length / 3;
+  const out = new Uint32Array(nverts * 4);
+  for (let a = 0; a < nverts; a += PACK_SLICE_VERTS) {
+    const b = Math.min(nverts, a + PACK_SLICE_VERTS);
+    const slice = {
+      ...mesh,
+      position: mesh.position.subarray(a * 3, b * 3), normal: mesh.normal.subarray(a * 3, b * 3),
+      tangent: mesh.tangent.subarray(a * 3, b * 3), word: mesh.word.subarray(a, b),
+    };
+    packPartVertsInto(slice, material, out.subarray(a * 4, b * 4));
+    if (pause !== null && b < nverts) await pause();
   }
   return out;
 }
@@ -302,6 +335,20 @@ function buildStudioData(backdrop: BackdropSection, props: readonly PropItem[]) 
   return { u32: buf, trisOff, posOff, normOff, matsOff };
 }
 
+/** Bytes copied into a GPU buffer per page turn when the upload runs ahead of a photo. */
+const UPLOAD_SLICE_BYTES = 16 << 20;
+
+/** uploadStorage in slices, the page getting a turn between them. Same buffer contents. */
+async function uploadStorageInSlices(device: GPUDevice, src: ArrayBufferView, pause: (() => Promise<void>) | null): Promise<GPUBuffer> {
+  if (pause === null || src.byteLength <= UPLOAD_SLICE_BYTES) return uploadStorage(device, src);
+  const buffer = device.createBuffer({ size: Math.max(16, alignUp(src.byteLength, 4)), usage: USAGE.STORAGE | USAGE.COPY_DST });
+  for (let at = 0; at < src.byteLength; at += UPLOAD_SLICE_BYTES) {
+    device.queue.writeBuffer(buffer, at, src.buffer, src.byteOffset + at, Math.min(UPLOAD_SLICE_BYTES, src.byteLength - at));
+    await pause();
+  }
+  return buffer;
+}
+
 function uploadStorage(device: GPUDevice, src: ArrayBufferView, extraUsage = 0): GPUBuffer {
   const size = Math.max(16, alignUp(src.byteLength, 4));
   const buffer = device.createBuffer({ size, usage: USAGE.STORAGE | USAGE.COPY_DST | extraUsage });
@@ -445,7 +492,9 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
    * Makes the cached part BVH, part shading vertices, studio and world match `scene`, building and
    * uploading only what changed. Runs one at a time (see `serialized`), for a render or for prepare.
    */
-  const ensureResources = async (scene: Scene, rt: GpuRuntime, signal: AbortSignal): Promise<{ bvhMs: number; bvhCached: boolean }> => {
+  const ensureResources = async (scene: Scene, rt: GpuRuntime, signal: AbortSignal, background = false): Promise<{ bvhMs: number; bvhCached: boolean }> => {
+    // Queued behind a prepare, a render may have been cancelled before its turn came.
+    if (signal.aborted && signal.reason !== "finish") throw signal.reason;
     const { device } = rt;
     if (scene.part) await hiddenFacesSettled(scene.part.mesh);
     const hidden = scene.part?.mesh.hidden;
@@ -458,10 +507,10 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
     if (scene.part) {
       const part = scene.part;
       let vis: PartSection["mesh"] | null = null;
-      const visible = () => {
+      const visible = async () => {
         if (vis === null) {
           const tVis = performance.now();
-          vis = visiblePart(part.mesh);
+          vis = background ? await visiblePartInSlices(part.mesh, yieldToPage) : visiblePart(part.mesh);
           measureStage("visible", tVis);
         }
         return vis;
@@ -476,9 +525,10 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
           cache.partBlas.nodesBuf.destroy();
           cache.partBlas = null;
         }
-        const v = visible();
+        const v = await visible();
+        if (signal.aborted && signal.reason !== "finish") throw signal.reason;
         const startedAt = performance.now();
-        const build = buildBvhParallel(v.position, v.index, { maxLeaf, signal });
+        const build = buildBvhParallel(v.position, v.index, { maxLeaf, signal, ...(background ? { pause: yieldToPage } : {}) });
         // Awaited below; if packing throws first, the build's own failure is not the one to report.
         build.catch(() => {});
         pendingBvh = { vis: v, build, startedAt };
@@ -492,11 +542,12 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
           cache.partShading = null;
         }
         const tPack = performance.now();
-        const packed = packPartVerts(visible(), mat);
+        const packed = await packPartVerts(await visible(), mat, background ? yieldToPage : null);
+        if (signal.aborted && signal.reason !== "finish") throw signal.reason;
         measureStage("pack-verts", tPack);
         cache.partShading = {
           mesh: part.mesh, hidden, layers: mat.layers, speedGain: mat.speedGain,
-          vertsBuf: uploadStorage(device, packed), bytes: packed.byteLength,
+          vertsBuf: await uploadStorageInSlices(device, packed, background ? yieldToPage : null), bytes: packed.byteLength,
         };
       }
 
@@ -507,9 +558,10 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         if (bvh.nodes.byteLength > rt.maxBindingBytes) {
           throw new Error(`part BVH (${(bvh.nodes.byteLength / 1048576).toFixed(0)} MiB) exceeds GPU storage binding limit`);
         }
-        const posBuf = uploadStorage(device, pendingBvh.vis.position);
-        const trisBuf = uploadStorage(device, bvh.reorderedIndices);
-        const nodesBuf = uploadStorage(device, bvh.nodes);
+        const pause = background ? yieldToPage : null;
+        const posBuf = await uploadStorageInSlices(device, pendingBvh.vis.position, pause);
+        const trisBuf = await uploadStorageInSlices(device, bvh.reorderedIndices, pause);
+        const nodesBuf = await uploadStorageInSlices(device, bvh.nodes, pause);
         cache.partBlas = {
           mesh: part.mesh, hidden, triCount, nodeCount: bvh.nodeCount, triOrder: bvh.triOrder,
           posBuf, trisBuf, nodesBuf,
@@ -584,6 +636,8 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
     return run;
   };
   let rendering = 0;
+  /** A head start gives the page turns, unless a photo is already waiting for it. */
+  const yieldToPage = (): Promise<void> => (rendering > 0 ? Promise.resolve() : pageTurn());
   let preparing: { readonly scene: Scene; readonly controller: AbortController } | null = null;
 
   return {
@@ -615,13 +669,15 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         return { reason: error instanceof Error ? error.message : String(error) };
       }
     },
-    prepare: async (scene) => {
-      if (rendering > 0 || scene.part === null) return;
+    prepare: async (scene, signal) => {
+      if (rendering > 0 || scene.part === null || signal.aborted) return;
       if (preparing !== null) {
         if (samePreparedWork(preparing.scene, scene)) return;
         preparing.controller.abort("superseded");
       }
       const controller = new AbortController();
+      const stop = () => { controller.abort(signal.reason); };
+      signal.addEventListener("abort", stop);
       const mine = { scene, controller };
       preparing = mine;
       try {
@@ -631,12 +687,13 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
           if (rendering > 0 || controller.signal.aborted) return;
           cancelEviction();
           const t0 = performance.now();
-          await ensureResources(scene, rt, controller.signal);
+          await ensureResources(scene, rt, controller.signal, true);
           measureStage("prepare", t0);
         });
       } catch {
         // Preparing is only ever a head start. The photo builds whatever is missing.
       } finally {
+        signal.removeEventListener("abort", stop);
         if (preparing === mine) preparing = null;
         if (runtime !== null && rendering === 0 && (cache.partBlas || cache.partShading || cache.studio || cache.hdr)) scheduleEviction();
       }
@@ -844,10 +901,10 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         pF32[107] = 0;
 
         const uploadMs = performance.now() - tUpload0;
-        measureStage("setup", tUpload0);
+        measureStage("resources", tUpload0);
         const tSample0 = performance.now();
 
-        const rgbaOut = new Float32Array(npix * 4);
+        const rgbaOut = frameFloats(npix * 4);
         let doneSamples = 0;
         let lastPassAt = performance.now();
 
@@ -901,7 +958,11 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
           device.queue.submit([enc.finish()]);
           const read = readRgbaBuf!;
           preview = read.mapAsync(MAP_MODE_READ).then(() => {
-            if (previewClosed) return;
+            if (previewClosed) {
+              // The render ended while this pass was in flight; its buffers are being destroyed.
+              read.unmap();
+              return;
+            }
             rgbaOut.set(new Float32Array(read.getMappedRange()));
             read.unmap();
             lastPassAt = performance.now();
@@ -938,7 +999,8 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
             }
             doneSamples = s + 1;
             inFlight.push(device.queue.onSubmittedWorkDone());
-            if (inFlight.length >= SAMPLES_IN_FLIGHT) await inFlight.shift();
+            // A cancel does not wait for the GPU: work already queued finishes on its own.
+            if (inFlight.length >= SAMPLES_IN_FLIGHT) await untilCancelled(inFlight.shift()!, signal);
             if (signal.aborted && signal.reason !== "finish") throw signal.reason;
             const now = performance.now();
             if (doneSamples < samples && !finishing && preview === null && (doneSamples === 1 || now - lastPassAt >= PASS_INTERVAL_MS)) {

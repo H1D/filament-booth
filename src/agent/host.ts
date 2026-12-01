@@ -46,7 +46,7 @@ export interface HostPorts {
   readonly photos: Pick<PhotoSession, "take" | "state">;
   /** The raster engine over the live viewport, for render.opengl. Null where the tab has no viewport. */
   readonly raster: Pick<PhotoEngine, "render"> | null;
-  /** Tone maps a frame to a PNG: film.develop in the app. */
+  /** Tone maps a frame to a PNG: develop.ts in the app. */
   readonly develop: (frame: RadianceFrame, film: FilmSection) => Promise<Blob>;
   /** A PNG to a JPEG with the given long edge, for the agent to look at. */
   readonly thumbnail: (png: Blob, maxEdgePx: number) => Promise<Thumbnail>;

@@ -7,7 +7,7 @@ status: stable
 depends_on[5]: scene,print,preview,photo,controls
 entry_point: tools/e2e/drive.ts
 
-commands[11]{cmd,checks}:
+commands[12]{cmd,checks}:
   bun run test,unit tests (Vitest and Node)
   bun run typecheck,app types
   bun run typecheck:dev,tooling and dev page types
@@ -19,6 +19,7 @@ commands[11]{cmd,checks}:
   bun tools/parity/run.ts,browser Cycles against native Blender 5.2.3 (PSNR per fixture)
   bun tools/denoise/run.ts,the WebGPU denoiser against Intel's oidnDenoise 2.5 on a Cycles render (PSNR; tiled against whole)
   tools/check-clean-checkout.sh,fresh worktree of HEAD then install and test and typecheck
+  bun tools/bench/photo.ts,PHOTO press to PNG on a production build (cold and cold-now and warm) with stage timings and long tasks and every photo's pixels against a reference
 
 files[23]{path,purpose}:
   tools/e2e/drive.ts,the thirteen flows and the table and hero studies
@@ -59,6 +60,7 @@ files[23]{path,purpose}:
 - `bun run e2e` needs a GPU, `gamescope` and `/usr/bin/chromium`. Pass flow numbers to run a subset. Flow 12 alone takes about 40 minutes. Flow 13 checks the photo time limit.
 - In the gamescope session 2D canvases do not display, so the refining image is checked from its bitmap, not from screenshots.
 - `bun run agent:e2e` needs no GPU. It runs in headless Chromium with software GL, where the main thread stalls for seconds, and takes about 1.5 minutes. `--gpu` runs it in the gamescope session. It waits the bridge's full 15 s once, to see that a switched-off tab leaves the bridge with no tab.
-- Driver output goes to `tools/e2e/out/`, `tools/ui/out/`, `tools/parity/out/`, `tools/denoise/out/` and `tools/viewport/out/`, all git-ignored.
+- `tools/bench/photo.ts` needs the GPU session too. Run it alone on the machine (other GPU or CPU load moves its numbers), or under `flock` when several runs share the GPU. Results and how they were taken are in `tools/bench/RESULTS.md`.
+- Driver output goes to `tools/bench/out/`, `tools/e2e/out/`, `tools/ui/out/`, `tools/parity/out/`, `tools/denoise/out/` and `tools/viewport/out/`, all git-ignored.
 - `tools/denoise/run.ts` needs the `oidnDenoise` binary from the OIDN 2.5.0 release (`OIDN_DENOISE`, default `~/.t3/scratch/oidn/bin-dl/oidn-2.5.0.x86_64.linux/bin/oidnDenoise`) and, like `bun run e2e`, a GPU and gamescope.
 - `/tmp` may be a small tmpfs. Set `BOOTH_TMP` or `TMPDIR` to a real disk for the clean-checkout check and the browser drivers.

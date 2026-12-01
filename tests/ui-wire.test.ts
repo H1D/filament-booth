@@ -12,7 +12,7 @@ import type { BeadMesh, LoadedPrint, PrintSource, PrintState } from "../src/prin
 type LoadedPrintState = PrintState;
 import { Ui } from "../src/ui/store";
 import { PhotoSession } from "../src/ui/photo-session";
-import { agentControl, connectPhotoPrepare, connectViewport, photoDesk, PREPARE_AFTER_MS, type ViewportLike } from "../src/ui/wire";
+import { agentControl, connectPhotoPrepare, connectViewport, photoDesk, type ViewportLike } from "../src/ui/wire";
 import { boothWith } from "./ui-fixtures";
 
 const scene = compileScene(defaultDocument(), null, 1);
@@ -114,33 +114,38 @@ test("a lite mesh that arrives after another part opened is not shown", async ()
   await vi.waitFor(() => { expect(viewport.lites).toEqual([lite]); });
 });
 
-test("the next photo gets its head start once the part is ready and the scene has settled", () => {
-  const timers: { fn: () => void; ms: number; live: boolean }[] = [];
-  const schedule = (fn: () => void, ms: number) => {
-    const t = { fn, ms, live: true };
-    timers.push(t);
-    return () => { t.live = false; };
-  };
+test("each part gets one head start as soon as it is ready, stopped when the part changes", () => {
   const listeners = new Set<() => void>();
+  const changed = () => { for (const fn of listeners) fn(); };
   const withPart = compileScene(defaultDocument(), null, 2);
+  const part = (mesh: object) => ({ mesh } as unknown as NonNullable<typeof scene.part>);
+  const first = {}, second = {};
   const booth = {
     scene: scene as typeof scene,
     print: { status: "empty" } as LoadedPrintState,
     subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
   };
-  const prepare = vi.fn();
-  const stop = connectPhotoPrepare(booth, { prepare }, schedule);
-  expect(timers.length).toBe(0);
-  // A ready part: armed, and every change re-arms, so only the last timer is live.
-  booth.scene = { ...withPart, part: {} as NonNullable<typeof scene.part> };
+  const calls: { scene: typeof scene; signal: AbortSignal }[] = [];
+  const stop = connectPhotoPrepare(booth, { prepare: (s, signal) => { calls.push({ scene: s, signal }); } });
+  expect(calls.length).toBe(0);
+  booth.scene = { ...withPart, part: part(first) };
   booth.print = { status: "ready", loaded: {} as LoadedPrint };
-  for (const fn of listeners) fn();
-  for (const fn of listeners) fn();
-  const live = timers.filter((t) => t.live);
-  expect(live.length).toBe(1);
-  expect(live[0].ms).toBe(PREPARE_AFTER_MS);
-  live[0].fn();
-  expect(prepare).toHaveBeenCalledWith(booth.scene);
+  changed();
+  expect(calls.length).toBe(1);
+  expect(calls[0].scene).toBe(booth.scene);
+  // Edits of the same part start nothing new.
+  booth.scene = { ...booth.scene, docRev: 3 };
+  changed();
+  expect(calls.length).toBe(1);
+  // A reslice stops it; the part that comes back ready gets a new one.
+  booth.print = { status: "loading", stage: "slicing", source: {} as PrintSource };
+  changed();
+  expect(calls[0].signal.aborted).toBe(true);
+  booth.scene = { ...booth.scene, part: part(second) };
+  booth.print = { status: "ready", loaded: {} as LoadedPrint };
+  changed();
+  expect(calls.length).toBe(2);
   stop();
+  expect(calls[1].signal.aborted).toBe(true);
   expect(listeners.size).toBe(0);
 });

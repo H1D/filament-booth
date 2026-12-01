@@ -8,7 +8,7 @@ depends_on[3]: scene,preview,cycles-wasm
 entry_point: src/photo/photo.ts
 test_cmd: bunx vitest run tests/photo.test.ts tests/photo-raster.test.ts tests/cycles-upload.test.ts tests/cycles-wasm.test.ts tests/film.test.ts tests/denoise.test.ts
 
-files[11]{path,purpose}:
+files[16]{path,purpose}:
   src/photo/photo.ts,PhotoDesk and PhotoRun and PhotoProgress and PhotoEngine and photoFileName
   src/photo/cycles.ts,cyclesEngine() that owns the worker and fits check
   src/photo/cycles-worker.ts,hosts the Cycles module for one render
@@ -17,7 +17,12 @@ files[11]{path,purpose}:
   src/photo/denoise.ts,OIDN's RT UNet on WebGPU with autoexposure and tiling
   public/oidn/rt_hdr_alb_nrm.tza,OIDN 2.5 weights (Apache-2.0) and their provenance in README.md
   src/schedule.ts,injected timer type shared by Booth and the desk
-  src/film.ts,RadianceFrame and AgX load and tone map and develop to PNG and quickLook
+  src/film.ts,RadianceFrame and AgX load and tone map (toneMapRows by bands) and quickLook
+  src/develop.ts,develop to PNG with the tone map on a worker pool over shared memory; startDevelopWorkers at the press
+  src/film-worker.ts,one band of tone-map rows
+  src/photo/webgpu.ts,WebGPU engine: queued samples and whole-frame dispatches; prepare builds a part's resources ahead
+  src/photo/webgpu-bvh.ts,SAH BVH2 builder; top-level passes and subtrees on a worker pool; byte-identical to tests/support/bvh-reference.ts
+  src/timing.ts,photo:<stage> User Timing measures that tools/bench/photo.ts reads
   src/ui/photo-session.ts,what the photo card shows as one state machine
   src/ui/PhotoCard.tsx,progress and Cancel and Finish now and Save
 ```
@@ -39,6 +44,10 @@ files[11]{path,purpose}:
 - Progress states are `preparing | rendering | developing | done | cancelled | failed`. `finishNow()` develops what has been sampled.
 - AgX is Blender 5.2.3's own, baked by `tools/blender/bake_agx.py` into `public/lut/` (57³ base cube plus per-look 49³ warps). Worst error 0.68/255.
 - The scene attribute for the print direction is `path_tangent`. `tangent` would be read by Cycles as the UV tangent.
+
+- Speed (2026-12, `tools/bench/RESULTS.md`): the WebGPU engine keeps two samples queued and traces a 1600 px film in one dispatch per sample; the refining pass is read back while later samples run. A cancel returns at once and the GPU finishes what was queued. Finish now and the time limit can end with one more sample than before.
+- `connectPhotoPrepare` asks `PhotoDesk.prepare` once per part, as soon as it is ready: the BVH (workers), shading vertices (sliced on the page), studio and world are built before the press. Aborted when the part changes or a reslice starts; never during a photo; evicted after 2 min like a render's.
+- At the press the desk calls `PhotoTools.prepare`: AgX tables, denoiser weights and the develop workers load while the engine samples.
 
 ## Gotchas
 

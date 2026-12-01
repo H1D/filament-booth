@@ -10,7 +10,7 @@ import { PythonRuntime, pythonUnavailable } from "../agent/python";
 import type { Booth } from "../booth";
 import { m } from "../document";
 import { focusAt } from "../edits";
-import { develop } from "../film";
+import { develop } from "../develop";
 import { cyclesEngine, type CyclesEngineOptions } from "../photo/cycles";
 import { PhotoDesk, type PhotoTools } from "../photo/photo";
 import { rasterEngine } from "../photo/raster";
@@ -18,7 +18,6 @@ import { webgpuEngine, type WebGpuEngineOptions } from "../photo/webgpu";
 import type { BeadMesh, LoadedPrint } from "../print";
 import type { Viewport, ViewportEvents } from "../viewport/viewport";
 import type { Scene } from "../scene";
-import { setTimer, type Schedule } from "../schedule";
 import { encodeShareUrl } from "../share";
 import type { PhotoSession } from "./photo-session";
 import type { Ui } from "./store";
@@ -89,28 +88,28 @@ export function connectPhotos(booth: Booth, photos: PhotoSession): () => void {
   });
 }
 
-/** How long the scene must stay unchanged before the next photo gets its head start. */
-export const PREPARE_AFTER_MS = 1000;
-
 /**
- * Gives the next photo a head start (PhotoDesk.prepare) once a part is ready and the scene has
- * stayed unchanged for PREPARE_AFTER_MS, so PHOTO need not wait for the BVH and the rest.
- * Returns the function that disconnects it.
+ * Gives the next photo a head start (PhotoDesk.prepare) once per part, as soon as it is ready,
+ * so PHOTO need not wait for its BVH. Stops that work when the part changes or a reslice
+ * starts. Other edits get no head start; the photo builds what they changed. Returns the
+ * function that disconnects it.
  */
-export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "print">, desk: Pick<PhotoDesk, "prepare">, schedule: Schedule = setTimer): () => void {
-  let cancel: (() => void) | null = null;
-  const arm = () => {
-    cancel?.();
-    cancel = null;
-    if (booth.scene.part === null || booth.print.status !== "ready") return;
-    cancel = schedule(() => {
-      cancel = null;
-      if (booth.scene.part !== null && booth.print.status === "ready") desk.prepare(booth.scene);
-    }, PREPARE_AFTER_MS);
+export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "print">, desk: Pick<PhotoDesk, "prepare">): () => void {
+  let prepared: { readonly mesh: unknown; readonly controller: AbortController } | null = null;
+  const check = () => {
+    const part = booth.scene.part;
+    const ready = part !== null && booth.print.status === "ready";
+    if (prepared !== null && (!ready || prepared.mesh !== part.mesh)) {
+      prepared.controller.abort("the part changed");
+      prepared = null;
+    }
+    if (!ready || prepared !== null) return;
+    prepared = { mesh: part.mesh, controller: new AbortController() };
+    desk.prepare(booth.scene, prepared.controller.signal);
   };
-  arm();
-  const stop = booth.subscribe(arm);
-  return () => { stop(); cancel?.(); };
+  check();
+  const stop = booth.subscribe(check);
+  return () => { stop(); prepared?.controller.abort("disconnected"); };
 }
 
 /** Orbiting and focus picks become document edits. A pick ends the focus tool, so the next click orbits again. */

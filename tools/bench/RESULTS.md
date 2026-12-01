@@ -1,33 +1,59 @@
 # PHOTO benchmark results
 
-`bun tools/bench/photo.ts` on a production build (`vite build`, served by `vite preview`), BSCH-04.gcode.3mf with the default document (1600 x 1600 px, 32 samples, denoised, studio-dslr optics), WebGPU engine. Times are from the PHOTO press to the photo card's Done, in seconds. Cold is the first photo in a new browser with a new profile, 6 s after the part is ready. Warm is the next photos of the same scene in that tab. Every photo is compared pixel for pixel with the baseline's first photo.
+`bun tools/bench/photo.ts` on a production build (`vite build`, served by `vite preview`), BSCH-04.gcode.3mf with the default document (1600 x 1600 px, 32 samples, denoised, studio-dslr optics), WebGPU engine. Times are from the PHOTO press to the photo card's Done, in seconds.
 
-Machine: RTX 3060 12 GB, 16 threads, Chromium with Vulkan in headless gamescope. Other GPU clients (an emulator and other Chromium instances) were running during every run, so treat differences under about 0.3 s as noise.
+- **Cold**: the first photo in a new browser with a new profile and a new, empty NVIDIA shader cache, pressed 6 s after the part is ready.
+- **Cold-now**: the same, pressed the moment the part is ready.
+- **Warm**: the next photos of the same scene in that tab.
 
-| Run | Cold median (min to max) | Warm median (min to max) | Pixels |
-| --- | --- | --- | --- |
-| baseline (1bddd43), 3 cold, 9 warm | 26.08 (19.69 to 27.52) | 12.25 (12.14 to 20.64) | identical |
-| round 1, 2 cold, 4 warm | 10.44 (10.40 to 10.48) | 8.03 (7.93 to 8.10) | identical |
+Every photo is compared pixel for pixel with the baseline's first photo (`tools/bench/out/reference.png`), and every run below was identical.
 
-## Where the time goes
+Machine: brick, RTX 3060 12 GB, 16 threads, Chromium with Vulkan in headless gamescope. The machine is shared: an emulator, other browsers and at times other GPU jobs run beside the bench. The bench now waits for a quiet machine before each part and each warm press, records the load average, and samples other processes' GPU use during every photo; shots with another process above 5 % of the GPU are marked not clean. Treat differences under about 0.3 s as noise.
 
-Stage medians from the app's `photo:<stage>` User Timing measures. The baseline build had none, so its split comes from the round-1 build with only the stage measures added (`r1a`, sampling loop not yet changed, warm).
+## Headline
 
-| Stage | Before | Round 1 |
+| Build | Cold | Cold-now | Warm | Longest main-thread task in a photo | Longest task while idle after ready |
+| --- | --- | --- | --- | --- | --- |
+| baseline 1bddd43 (`base-v2`, today's bench) | 21.94 | 23.33 | 12.20 | 2.4 s cold, 1.3 s warm | none |
+| round 1 (cece42e, `r1c`, old bench: no fresh shader cache) | 10.44 | 16.55 | 8.03 | not measured | 0.7 to 2.7 s (judges' measurements) |
+| round 2 (`r2c`, `r2d` clean shots) | 9.06 to 9.29 | 14.95 to 16.61 | 7.61 to 7.81 | 0.2 to 0.4 s | 0.13 to 0.17 s |
+
+The first baseline run with the round-0 bench (`baseline`, 3 cold and 9 warm, no fresh shader cache) gave cold 26.08 (19.69 to 27.52) and warm 12.25 (12.14 to 20.64).
+
+## Where the time goes (warm, round 2)
+
+From the app's `photo:<stage>` User Timing measures. The baseline had none, so its split comes from the round-1 build with only the measures added.
+
+| Stage | Before | Round 2 |
 | --- | --- | --- |
-| sampling (32 samples) | about 10.1 | 6.88 |
-| final readback | 0.27 | 0.25 |
-| denoise | 0.55 | 0.53 |
-| tone map (AgX and optics) | 1.28 | 0.25 |
+| sampling, 32 samples | about 10.1 | 6.5 to 6.9 |
+| final resolve and readback | 0.27 | 0.24 |
+| denoise | 0.55 | 0.39 to 0.46 |
+| tone map, AgX and optics | 1.28 | 0.34 to 0.40 |
 | PNG encode | 0.05 | 0.05 |
-| cold only: BVH build | 4.0 | 4.5, done before the press by prepare |
-| cold only: pack shading vertices | 2.24 | 0.37, overlapped with the BVH build |
+| cold only: shader compile (fresh driver cache) | about 2.3, after the press | before the press, in the head start |
+| cold only: BVH build | 4.0 to 4.4, after the press | 2.8 to 3.1, before the press |
+| cold only: pack shading vertices | 2.24, after the press | 0.38, before the press, sliced |
+
+Cold-now still waits about 3.3 s for the part's hidden faces (print/cover.ts in the print worker) before the BVH can start, then about 3 s of BVH.
 
 ## Round 1
 
 - Sampling keeps two samples queued on the GPU instead of waiting for every 512 px tile, and the refining pass is read back while later samples run.
-- Shading vertices are packed while the BVH builds in its workers, from one copy of the visible part, and `floatToHalf` no longer allocates per vertex.
-- The tone map runs on a pool of workers by bands of rows over shared memory (`src/film-parallel.ts`). Same bytes as `toneMapFrame`.
-- Once a part is ready and the scene has not changed for 1 s, `PhotoDesk.prepare` builds the BVH, shading vertices, studio and world, and loads the AgX tables, denoiser weights and tone-map workers. A photo taken then starts sampling at once.
+- Shading vertices are packed while the BVH builds in its workers, and `floatToHalf` no longer allocates per vertex.
+- The tone map runs on a pool of workers by bands of rows over shared memory. Same bytes as `toneMapFrame`.
+- A head start (`PhotoDesk.prepare`) builds the BVH and the rest before the press.
 
-Pressing PHOTO the moment the part is ready (`--settle-ms 0`) took 16.55 s in round 1, because the BVH cannot start before the part's hidden faces settle, about 3 s after ready.
+## Round 2
+
+- The council found the head start froze the page for up to 2.7 s. The BVH builder was rewritten (bounds kept next to each slot, one pass for the three axes' bins, the top levels' passes shared out to the workers, more workers for the passes); `tests/webgpu-bvh.test.ts` checks it byte for byte against the old builder in `tests/support/bvh-reference.ts`. The head start's page work (visible part, packing, copies, uploads, compaction) is cut into slices with a turn for the page between them, and stops slicing once a photo is waiting for it.
+- The head start runs once per part, as soon as it is ready, and is aborted when the part changes or a reslice starts. It no longer loads the denoiser or starts workers; the press does that, while the engine samples.
+- `src/develop.ts` owns developing: a fresh tone-map pool per photo, closed after; a worker that fails to load sends the tone map back to the page instead of hanging; tone maps run one at a time.
+- One dispatch per sample up to 2048 px squares, and a cancel no longer waits for queued GPU work.
+- Denoiser tiles are pipelined: the next tile is cropped while the GPU runs the current one. Frames live in shared memory, so developing copies nothing.
+- Kernel experiments that did not help: 8x4 workgroups (no change), 16x8 (0.35 s slower), 16-byte vertex positions (0.2 s slower).
+
+## Known behaviour differences
+
+- Finish now and the time limit can end with one more sample than before, because two samples are queued on the GPU.
+- After a part is ready, the WebGPU device, the BVH and the part's buffers exist before any photo, and are released 2 min later like a render's.

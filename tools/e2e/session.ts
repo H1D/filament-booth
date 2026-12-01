@@ -18,7 +18,14 @@ export const WIDTH = 1440, HEIGHT = 900;
 export const SCRATCH = process.env.BOOTH_TMP ?? join(homedir(), ".t3/scratch/e2e-tmp");
 
 /** The 2D canvas stays accelerated, as in a user's browser: the driver must see what they would. */
-export const GPU_FLAGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--ozone-platform=x11", "--ignore-gpu-blocklist"];
+export const GPU_FLAGS = process.platform === "linux"
+  ? ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--ozone-platform=x11", "--ignore-gpu-blocklist"]
+  // macOS and Windows have hardware WebGPU in a normal headful Chrome.
+  : ["--enable-unsafe-webgpu", "--ignore-gpu-blocklist"];
+
+/** The browser the drivers start: $BOOTH_CHROMIUM, else the system Chromium on Linux or Google Chrome on macOS. */
+export const BROWSER = process.env.BOOTH_CHROMIUM
+  ?? (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/chromium");
 
 /**
  * Re-runs this script inside gamescope unless it already is there. Returns, in
@@ -26,7 +33,8 @@ export const GPU_FLAGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", 
  * inside. gamescope's own exit code does not carry the child's.
  */
 export async function enterGamescope(script: string, args: readonly string[]): Promise<boolean | null> {
-  if (args.includes("--inside")) return null;
+  // Only Linux needs the compositor; elsewhere the headful browser draws on the desktop's GPU.
+  if (args.includes("--inside") || process.platform !== "linux") return null;
   mkdirSync(SCRATCH, { recursive: true });
   const child = spawn("gamescope", ["--backend", "headless", "-W", String(WIDTH), "-H", String(HEIGHT), "--", process.execPath, script, ...args, "--inside"], {
     stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, TMPDIR: SCRATCH },
@@ -55,7 +63,7 @@ export async function startSession(): Promise<Session> {
   if (address === null || address === undefined || typeof address === "string") throw new Error("the dev server has no port");
   const origin = `http://127.0.0.1:${address.port}`;
   const browser = await chromium.launch({
-    executablePath: "/usr/bin/chromium", headless: false,
+    executablePath: BROWSER, headless: false,
     args: [...GPU_FLAGS, `--window-size=${WIDTH},${HEIGHT}`, ...(process.env.BOOTH_CHROMIUM_FLAGS ?? "").split(" ").filter(Boolean)],
   });
   const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT - 80 }, acceptDownloads: true });
