@@ -18,6 +18,7 @@ Machine: brick, RTX 3060 12 GB, 16 threads, Chromium with Vulkan in headless gam
 | round 1 (cece42e, `r1c`, old bench: no fresh shader cache) | 10.44 | 16.55 | 8.03 | not measured | 0.7 to 2.7 s (judges' measurements) |
 | round 2 (`r2c`, `r2d` clean shots) | 9.06 to 9.29 | 14.95 to 16.61 | 7.61 to 7.81 | 0.2 to 0.4 s | 0.13 to 0.17 s |
 | round 3 (`r3c`, 2 cold, 2 cold-now, 6 warm, all clean) | 7.86 (7.72 to 8.00) | 15.08 (15.00 to 15.16) | 7.83 (7.75 to 7.89) | 0.2 s, 0.64 s cold-now | 0.07 s |
+| round 4 (`r4b`, 2 cold, 2 cold-now, 6 warm, all clean) | 7.74 (7.73 to 7.75) | 12.28 (12.18 to 12.39) | 7.72 (7.64 to 7.83) | 0.2 s, 0.4 s cold-now | 0.07 s |
 
 The first baseline run with the round-0 bench (`baseline`, 3 cold and 9 warm, no fresh shader cache) gave cold 26.08 (19.69 to 27.52) and warm 12.25 (12.14 to 20.64).
 
@@ -63,6 +64,15 @@ In round 3 a cold press 6 s after ready is as fast as a warm one: the head start
 - The develop pool starts only for films that use it and is closed when a photo ends without developing.
 - Bench: a pixel difference fails the run; warm presses never wait past the engine's 2 min cache; clean means no other GPU process above 5 % and no CPU load at the press; head-start stages that began before the press are labelled `ahead:`.
 - Tried and dropped: three samples queued (no gain); the develop pool on every thread and the denoiser's clamp on the pool (develop got slower on this shared machine).
+
+## Round 4
+
+- The engine is warmed (device and pipelines compiled) while a part loads, so a press at ready no longer waits for the compile: cold-now 15.1 to 12.3 s. A device no photo uses goes on the same 2 min clock as the buffers.
+- The denoiser uploads the whole frames once and each tile's input pass reads and sanitises its region on the GPU (NaN to 0 and clamps, from the bits), instead of cropping on the page.
+- `fits` starts the early BVH only when the adapter's limits say the scene fits, and stops it when WebGPU fails; head starts leave WebGPU alone for 60 s after a failed device.
+- First dispatches are 512 px squares, the baseline's tile; larger ones only after the pace is measured.
+- Cache entries carry their device; a lost device's event no longer clears a newer runtime; the early BVH survives a superseded head start for the same part and is let go on release.
+- The develop pool times out after 30 s of silence and falls back to the page; the bench exits non-zero on a pixel difference.
 
 ## Known behaviour differences
 

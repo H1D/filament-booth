@@ -93,17 +93,25 @@ export function connectPhotos(booth: Booth, photos: PhotoSession): () => void {
 export const PREPARE_AFTER_MS = 1000;
 
 /**
- * Gives the next photo a head start (PhotoDesk.prepare): at once when a part is ready, and again
+ * Warms the photo engine (PhotoDesk.warm) when a part starts loading, and gives the next photo a
+ * head start (PhotoDesk.prepare): at once when a part is ready, and again
  * PREPARE_AFTER_MS after the last edit, which costs nothing while the engine still holds what the
  * scene needs and rebuilds it once that was let go. Stops that work when the part changes or a
  * reslice starts. Returns the function that disconnects it.
  */
-export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "print">, desk: Pick<PhotoDesk, "prepare">, schedule: Schedule = setTimer): () => void {
+export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "print">, desk: Pick<PhotoDesk, "prepare" | "warm">, schedule: Schedule = setTimer): () => void {
   let current: { readonly mesh: unknown; readonly controller: AbortController } | null = null;
   let cancelTimer: (() => void) | null = null;
+  let warmed = false;
   const check = () => {
     cancelTimer?.();
     cancelTimer = null;
+    // A part on its way: the device and pipelines compile while it is read, sliced and swept.
+    if (booth.print.status === "loading" && !warmed) {
+      warmed = true;
+      desk.warm();
+    }
+    if (booth.print.status !== "loading") warmed = false;
     const part = booth.scene.part;
     const ready = part !== null && booth.print.status === "ready";
     if (current !== null && (!ready || current.mesh !== part.mesh)) {

@@ -20,14 +20,16 @@ import { buildBlackmanHarrisCdf, buildHdrCdf, GGX_TABLE_FLOATS, packGgxTables, t
 const BASE = import.meta.env.BASE_URL;
 export const IDLE_MS = 120_000;
 /**
- * The squares one dispatch may trace. Sampling starts at TILE_START and then takes the largest
+ * The squares one dispatch may trace. Sampling starts at TILE_START, the baseline's tile, and then takes the largest
  * size whose dispatch the last sample's pace says stays within DISPATCH_BUDGET_MS, so a fast GPU
  * traces a 1600 px photo in one dispatch per sample and a slow one stays far from the driver's
  * watchdog (2 s on Windows). Tiles change which pixels a dispatch covers, never a pixel's value.
  */
 const TILE_SIZES = [512, 1024, 2048] as const;
-const TILE_START = 1024;
+const TILE_START = 512;
 const DISPATCH_BUDGET_MS = 400;
+/** After a failed device or pipeline, head starts leave WebGPU alone this long (a photo still tries). */
+const RETRY_RUNTIME_MS = 60_000;
 const PASS_INTERVAL_MS = 450;
 /** Samples queued on the GPU ahead of the page. Two keep it busy while the page reads back a pass. */
 const SAMPLES_IN_FLIGHT = 2;
@@ -103,11 +105,12 @@ interface HdrGpu {
   readonly bytes: number;
 }
 
+/** Every cached entry remembers the device it was made on: buffers of a lost or dropped device are never reused. */
 interface CacheState {
-  partBlas: PartBlasGpu | null;
-  partShading: PartShadingGpu | null;
-  studio: StudioGpu | null;
-  hdr: HdrGpu | null;
+  partBlas: (PartBlasGpu & { readonly device: GPUDevice }) | null;
+  partShading: (PartShadingGpu & { readonly device: GPUDevice }) | null;
+  studio: (StudioGpu & { readonly device: GPUDevice }) | null;
+  hdr: (HdrGpu & { readonly device: GPUDevice }) | null;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -387,6 +390,13 @@ function loadHdrImage(hdrId: string): Promise<WorldImage> {
   return pending;
 }
 
+/** Whether a scene with `tris` part triangles is past what one storage binding or buffer can hold. */
+function tooBig(scene: Scene, tris: number, maxBindingBytes: number, maxBufferBytes: number): boolean {
+  const verts = scene.part ? scene.part.mesh.position.length / 3 : 0;
+  const accumBytes = Math.max(16, scene.film.width * scene.film.height * (scene.backdrop.shadowCatcher ? 5 : 3) * 16);
+  return Math.max(verts * 12, tris * 12, verts * 16, accumBytes) > maxBindingBytes || accumBytes > maxBufferBytes;
+}
+
 /** Whether two scenes need the same cached GPU resources (part BVH and shading, studio, world). */
 function samePreparedWork(a: Scene, b: Scene): boolean {
   return a.part?.mesh === b.part?.mesh && a.part?.material.layers === b.part?.material.layers
@@ -409,9 +419,14 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
   const cache: CacheState = { partBlas: null, partShading: null, studio: null, hdr: null, timer: null };
 
   const releasePart = () => {
-    if (!deviceUsed && runtime !== null && rendering === 0) {
+    // The next press for this part starts its BVH again beside the device, as after a load.
+    earlyRun?.controller.abort("released");
+    earlyRun = null;
+    earlyBvh = null;
+    if (!deviceUsed && runtime !== null && rendering === 0 && preparing === null) {
       const dropped = runtime;
       runtime = null;
+      currentDevice = null;
       void dropped.then((rt) => { rt.device.destroy(); }, () => {});
     }
     if (cache.partBlas) {
@@ -472,6 +487,10 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
     });
     return adapterPromise;
   };
+  /** When the last device or pipeline attempt failed. Head starts do not try again within RETRY_RUNTIME_MS; a press always does. */
+  let runtimeFailedAt = -Infinity;
+  /** The device of the current runtime, once it exists. */
+  let currentDevice: GPUDevice | null = null;
   /** Whether a photo has rendered on the current device. One the head start made and no photo used goes with the buffers. */
   let deviceUsed = false;
 
@@ -493,7 +512,11 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         },
       });
       measureStage("rt-device", tRt);
+      currentDevice = device;
+      // Only this runtime's own device: a dropped one's lost event must not clear a newer runtime.
       void device.lost.then(() => {
+        if (currentDevice !== device) return;
+        currentDevice = null;
         releasePart();
         runtime = null;
       });
@@ -523,6 +546,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       };
     })().catch((error: unknown) => {
       runtime = null;
+      runtimeFailedAt = Date.now();
       throw error;
     });
     return runtime;
@@ -536,6 +560,11 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
     // Queued behind a prepare, a render may have been cancelled before its turn came.
     if (signal.aborted && signal.reason !== "finish") throw signal.reason;
     const { device } = rt;
+    // Entries from another device (one that was lost or dropped) are of no use on this one.
+    if (cache.partBlas && cache.partBlas.device !== device) { cache.partBlas.posBuf.destroy(); cache.partBlas.trisBuf.destroy(); cache.partBlas.nodesBuf.destroy(); cache.partBlas = null; }
+    if (cache.partShading && cache.partShading.device !== device) { cache.partShading.vertsBuf.destroy(); cache.partShading = null; }
+    if (cache.studio && cache.studio.device !== device) { cache.studio.buf.destroy(); cache.studio = null; }
+    if (cache.hdr && cache.hdr.device !== device) { cache.hdr.buf.destroy(); cache.hdr = null; }
     if (scene.part) await hiddenFacesSettled(scene.part.mesh);
     const hidden = scene.part?.mesh.hidden;
     const triCount = scene.part ? visibleTriangles(scene.part.mesh) : 0;
@@ -568,8 +597,8 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         // An early build of this part may still be cutting out its visible faces; wait for it to start rather than build twice.
         const run = earlyRun;
         if (run !== null && run.mesh === part.mesh && !run.controller.signal.aborted) await untilCancelled(run.done, signal);
+        // Kept in earlyBvh until uploaded, so a resource job that is cut short leaves it for the next one.
         const early = earlyBvh !== null && earlyBvh.mesh === part.mesh && earlyBvh.hidden === hidden && earlyBvh.maxLeaf === maxLeaf ? earlyBvh : null;
-        earlyBvh = null;
         if (early !== null) {
           // The head start began this build before the device was up. Should it fail, build again here.
           vis = early.vis;
@@ -600,7 +629,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         if (signal.aborted && signal.reason !== "finish") throw signal.reason;
         measureStage("pack-verts", tPack);
         cache.partShading = {
-          mesh: part.mesh, hidden, layers: mat.layers, speedGain: mat.speedGain,
+          device, mesh: part.mesh, hidden, layers: mat.layers, speedGain: mat.speedGain,
           vertsBuf: await uploadStorageInSlices(device, packed, background ? yieldToPage : null), bytes: packed.byteLength,
         };
       }
@@ -617,10 +646,11 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         const trisBuf = await uploadStorageInSlices(device, bvh.reorderedIndices, pause);
         const nodesBuf = await uploadStorageInSlices(device, bvh.nodes, pause);
         cache.partBlas = {
-          mesh: part.mesh, hidden, triCount, nodeCount: bvh.nodeCount, triOrder: bvh.triOrder,
+          device, mesh: part.mesh, hidden, triCount, nodeCount: bvh.nodeCount, triOrder: bvh.triOrder,
           posBuf, trisBuf, nodesBuf,
           posBytes: pendingBvh.vis.position.byteLength, trisBytes: bvh.reorderedIndices.byteLength, nodesBytes: bvh.nodes.byteLength,
         };
+        if (earlyBvh?.mesh === part.mesh) earlyBvh = null;
       }
     } else {
       // Empty dummy part buffers when scene.part === null
@@ -637,7 +667,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       const st = buildStudioData(scene.backdrop, scene.props);
       measureStage("studio", tStudio);
       cache.studio = {
-        backdrop: scene.backdrop, props: scene.props,
+        device, backdrop: scene.backdrop, props: scene.props,
         buf: uploadStorage(device, st.u32),
         trisOff: st.trisOff, posOff: st.posOff, normOff: st.normOff, matsOff: st.matsOff,
         bytes: st.u32.byteLength,
@@ -673,7 +703,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         }
       }
       cache.hdr = {
-        hdrId: scene.world.hdrId, width: hdrData.width, height: hdrData.height,
+        device, hdrId: scene.world.hdrId, width: hdrData.width, height: hdrData.height,
         envPower, buf: uploadStorage(device, packedHdr), bytes: packedHdr.byteLength,
       };
       measureStage("hdr", tHdr);
@@ -752,33 +782,36 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         return { reason: "no WebGPU in this browser" };
       }
       try {
-        // The BVH needs only the CPU and the hidden faces: it starts now, while the device and pipelines come up.
-        if (scene.part) void startEarly(scene.part.mesh);
+        // The BVH needs only the CPU and the hidden faces: it starts now, while the device and pipelines come up,
+        // unless the adapter's limits already say the scene cannot fit (the device gets those limits in full).
+        const adapter = await getAdapter();
+        const allTris = scene.part ? scene.part.mesh.index.length / 3 : 0;
+        if (scene.part && !tooBig(scene, allTris, adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize)) void startEarly(scene.part.mesh);
         const tFits = performance.now();
         const [rt] = await Promise.all([
           getRuntime().finally(() => { measureStage("fits-device", tFits); }),
           scene.part ? hiddenFacesSettled(scene.part.mesh).finally(() => { measureStage("fits-hidden", tFits); }) : null,
         ]);
-        const tris = scene.part ? visibleTriangles(scene.part.mesh) : 0;
-        const verts = scene.part ? scene.part.mesh.position.length / 3 : 0;
-        const posBytes = verts * 12;
-        const triBytes = tris * 12;
-        const accumVec4s = scene.film.width * scene.film.height * (scene.backdrop.shadowCatcher ? 5 : 3);
-        const accumBytes = Math.max(16, accumVec4s * 16);
-        if (
-          Math.max(posBytes, triBytes, verts * 16, accumBytes) > rt.maxBindingBytes
-          || accumBytes > rt.maxBufferBytes
-        ) {
+        if (tooBig(scene, scene.part ? visibleTriangles(scene.part.mesh) : 0, rt.maxBindingBytes, rt.maxBufferBytes)) {
+          // A device made only to learn this would otherwise stay for the tab.
+          if (rendering === 0 && preparing === null) scheduleEviction();
           return { reason: `scene exceeds GPU buffer limit (${(rt.maxBindingBytes / 1048576).toFixed(0)} MiB)` };
         }
         return true;
       } catch (error) {
+        // No device here: the BVH begun for it would only take the CPU from the fallback engine.
+        if (rendering === 0) stopEarly(undefined);
         return { reason: error instanceof Error ? error.message : String(error) };
       }
     },
+    warm: () => {
+      if (runtime !== null || typeof navigator === "undefined" || !("gpu" in navigator) || Date.now() - runtimeFailedAt < RETRY_RUNTIME_MS) return;
+      // A device no photo uses goes with the buffers, on the same 2 min clock.
+      getRuntime().then(() => { if (rendering === 0 && preparing === null) scheduleEviction(); }, () => {});
+    },
     prepare: async (scene, signal) => {
       const part = scene.part;
-      if (rendering > 0 || part === null || signal.aborted) return;
+      if (rendering > 0 || part === null || signal.aborted || Date.now() - runtimeFailedAt < RETRY_RUNTIME_MS) return;
       // Already built: nothing to do, and the eviction clock keeps running, so edits do not hold the buffers.
       const mat = part.material, hidden = part.mesh.hidden;
       if (cache.partBlas?.mesh === part.mesh && cache.partBlas.hidden === hidden
@@ -797,7 +830,8 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       try {
         // The BVH needs only the CPU: it starts as soon as the hidden faces are in, while the device comes up.
         const early = startEarly(part.mesh);
-        controller.signal.addEventListener("abort", () => { if (earlyRun?.mesh === part.mesh && rendering === 0) stopEarly(undefined); });
+        // Only the part changing (the caller's signal) ends the early BVH; a newer head start for this part reuses it.
+        signal.addEventListener("abort", () => { if (earlyRun?.mesh === part.mesh && rendering === 0) stopEarly(undefined); }, { once: true });
         const rt = await getRuntime();
         await early;
         await serialized(async () => {

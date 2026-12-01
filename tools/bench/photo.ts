@@ -418,3 +418,4 @@ say(`pixels: ${allIdentical ? "every photo identical to the reference" : "SOME P
 say(`wrote ${join(OUT, `${LABEL}.json`)}`);
 if (!allIdentical) say("FAIL: a photo's pixels differ from the reference");
 if (ok && shots.length > 0 && allIdentical) say("ok");
+else process.exitCode = 1;

@@ -23,6 +23,8 @@ import { measureStage } from "./timing";
 /** Below this many pixels the pool costs more than it saves (quick looks are 512 px). */
 const MIN_PARALLEL_PIXELS = 512 * 1024;
 const BANDS_PER_WORKER = 4;
+/** Far longer than any tone map takes on workers (well under a second for a 1600 px film). */
+const POOL_TIMEOUT_MS = 30_000;
 
 /** What a pool needs of a worker. A Worker has it; tests pass stand-ins. */
 export type BandWorker = Pick<Worker, "postMessage" | "terminate" | "addEventListener" | "removeEventListener">;
@@ -92,17 +94,12 @@ class Pool {
   }
 }
 
-/** The pool startDevelopWorkers made for the next develop, if any, and the timer that closes it unused. */
+/** The pool startDevelopWorkers made for the next develop, if any. The develop takes it; a photo that ends without one closes it. */
 let waiting: Pool | null = null;
-let waitingTimer: ReturnType<typeof setTimeout> | null = null;
-/** A safety net only: a photo that ends without developing closes its workers (closeDevelopWorkers). */
-const UNUSED_POOL_MS = 15 * 60_000;
 
 function takeWaiting(): Pool | null {
   const pool = waiting;
   waiting = null;
-  if (waitingTimer !== null) clearTimeout(waitingTimer);
-  waitingTimer = null;
   return pool;
 }
 
@@ -116,7 +113,6 @@ export function startDevelopWorkers(pixels: number, make: MakeBandWorker = brows
   if (waiting !== null || !canShare() || workerCount() < 2 || pixels < MIN_PARALLEL_PIXELS) return;
   try {
     waiting = new Pool(make, workerCount());
-    waitingTimer = setTimeout(() => { takeWaiting()?.close(); }, UNUSED_POOL_MS);
   } catch (error) {
     console.error("could not start the tone map workers", error);
   }
@@ -150,7 +146,14 @@ async function runBands(pool: Pool, bands: readonly Omit<ToneMapBand, "id">[]): 
     worker.addEventListener("message", onMessage);
     pump();
   })));
-  await Promise.race([all, pool.failure()]);
+  // A worker that dies without an error event would hold the develop forever; the page maps it instead.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stall = new Promise<never>((_, reject) => { timer = setTimeout(() => { reject(new Error("tone map workers did not answer")); }, POOL_TIMEOUT_MS); });
+  try {
+    await Promise.race([all, pool.failure(), stall]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** One tone map at a time: each takes the waiting pool or makes its own, and closes it after. */

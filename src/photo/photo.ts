@@ -88,6 +88,11 @@ export interface PhotoEngine {
    * would produce. An engine ignores it while it renders.
    */
   prepare?(scene: Scene, signal: AbortSignal): Promise<void>;
+  /**
+   * Optional: starts what a photo of any scene needs first (for WebGPU the device and the compiled
+   * pipelines), for when a part is on its way. Never throws; what no photo uses is let go again.
+   */
+  warm?(): void;
 }
 
 /**
@@ -156,6 +161,16 @@ export class PhotoDesk {
    * same with or without it. Does nothing while a photo runs, stops when `signal` aborts, and
    * never throws. The develop tools start at the press instead (PhotoTools.prepare).
    */
+  /** Warms the preferred engine (its device and pipelines) while a part loads. Never throws. */
+  warm(): void {
+    if (this.#busy) return;
+    try {
+      this.#engines[0]?.warm?.();
+    } catch (error) {
+      console.error("photo warm failed", error);
+    }
+  }
+
   prepare(scene: Scene, signal: AbortSignal): void {
     if (this.#busy || signal.aborted) return;
     const engine = this.#engines[0];

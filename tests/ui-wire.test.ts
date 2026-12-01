@@ -133,7 +133,8 @@ test("a new part gets its head start at once, later edits after the scene settle
     subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
   };
   const calls: { scene: typeof scene; signal: AbortSignal }[] = [];
-  const stop = connectPhotoPrepare(booth, { prepare: (s, signal) => { calls.push({ scene: s, signal }); } }, schedule);
+  const warms: number[] = [];
+  const stop = connectPhotoPrepare(booth, { prepare: (s, signal) => { calls.push({ scene: s, signal }); }, warm: () => { warms.push(1); } }, schedule);
   expect(calls.length).toBe(0);
   booth.scene = { ...withPart, part: part(first) };
   booth.print = { status: "ready", loaded: {} as LoadedPrint };
@@ -148,9 +149,11 @@ test("a new part gets its head start at once, later edits after the scene settle
   live()[0].fn();
   expect(calls.length).toBe(2);
   expect(calls[1].signal).toBe(calls[0].signal);
-  // A reslice stops it; the part that comes back ready gets a new one at once.
+  // A reslice stops it and warms the engine once while it loads; the part that comes back ready gets a new one at once.
   booth.print = { status: "loading", stage: "slicing", source: {} as PrintSource };
   changed();
+  changed();
+  expect(warms.length).toBe(1);
   expect(calls[0].signal.aborted).toBe(true);
   booth.scene = { ...booth.scene, part: part(second) };
   booth.print = { status: "ready", loaded: {} as LoadedPrint };

@@ -161,10 +161,11 @@ export async function coverFacesParallel(cl: Centreline, runs: readonly Run[], H
 }
 
 /** A worker's plan, kept across the bands it is given for one job (same shared arrays). */
-let lastPlan: { readonly key: Uint8Array; readonly plan: ReturnType<typeof coverPlan> } | null = null;
+let lastPlan: { readonly key: ArrayBufferLike; readonly plan: ReturnType<typeof coverPlan> } | null = null;
 
 /** One band, as a worker runs it. */
 export function runCoverBand(band: CoverBand): void {
-  if (lastPlan?.key !== band.cover) lastPlan = { key: band.cover, plan: coverPlan(band.cl, runsOf(band.runs), band.H, band.order) };
+  // Each message brings new views of the same shared memory: the job is the buffer, not the view.
+  if (lastPlan?.key !== band.cover.buffer) lastPlan = { key: band.cover.buffer, plan: coverPlan(band.cl, runsOf(band.runs), band.H, band.order) };
   if (lastPlan.plan !== null) coverSlots(lastPlan.plan, band.from, band.to, band.cover);
 }
