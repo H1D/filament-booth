@@ -79,9 +79,11 @@ export interface Imperfections {
   dust: number;
   overlay: (typeof OVERLAYS)[number]; // debug false-colour, preview only
 }
-/** The old viewer's IMP_DEFAULTS, plus subtle studio handling wear and micro-dust. */
+/** A well-tuned modern printer with good part cooling: faint layer-to-layer gloss
+ *  shifts, a fresh part with barely any handling wear or dust. Cooling time and
+ *  fan describe the physics, not the amount, so they stay at the old viewer's values. */
 export const DEFAULT_IMPERFECTIONS: Imperfections = {
-  heatGloss: 0.6, softLines: 0.5, speedGloss: 0.5, tauS: 10, fanCooling: 1, surfaceWear: 0.35, dust: 0.25, overlay: "print",
+  heatGloss: 0.25, softLines: 0.2, speedGloss: 0.2, tauS: 10, fanCooling: 1, surfaceWear: 0.1, dust: 0.05, overlay: "print",
 };
 
 export const BED_TYPES = ["textured-pei", "smooth"] as const;
