@@ -68,14 +68,17 @@ export class GpuKeeper<A extends AdapterLike, D extends DeviceLike, R extends { 
 
   /** The adapter, for its limits. The next runtime asks for a fresh one. */
   adapter(): Promise<A> {
-    this.#adapter ??= this.#deps.requestAdapter().then((a) => {
+    if (this.#adapter !== null) return this.#adapter;
+    const asked: Promise<A> = this.#deps.requestAdapter().then((a) => {
       if (a === null) throw new Error("no WebGPU adapter");
       return a;
     }).catch((error: unknown) => {
-      this.#adapter = null;
+      // Only this request: a newer one asked for meanwhile stays.
+      if (this.#adapter === asked) this.#adapter = null;
       throw error;
     });
-    return this.#adapter;
+    this.#adapter = asked;
+    return asked;
   }
 
   /** The runtime, made once and kept until dropped or lost. */

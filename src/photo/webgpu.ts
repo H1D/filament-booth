@@ -460,7 +460,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
   const getAdapter = (): Promise<GPUAdapter> => keeper.adapter();
 
   /** The BVH's leaf size, from the adapter's limit, which the device asks for in full. */
-  const maxLeafEarly = (): Promise<number> => getAdapter().then((a) => maxLeafFor(a.limits.maxStorageBufferBindingSize));
+  const maxLeafOf = (adapter: GPUAdapter): Promise<number> => Promise.resolve(maxLeafFor(adapter.limits.maxStorageBufferBindingSize));
 
   return {
     id: "webgpu",
@@ -475,7 +475,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         // unless the adapter's limits already say the scene cannot fit (the device gets those limits in full).
         const adapter = await getAdapter();
         const allTris = scene.part ? scene.part.mesh.index.length / 3 : 0;
-        if (scene.part && !tooBig(scene, allTris, adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize)) void cache.startEarly(scene.part.mesh, maxLeafEarly());
+        if (scene.part && !tooBig(scene, allTris, adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize)) void cache.startEarly(scene.part.mesh, maxLeafOf(adapter));
         const tFits = performance.now();
         const [rt] = await Promise.all([
           getRuntime().finally(() => { measureStage("fits-device", tFits); }),
@@ -499,6 +499,8 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
     warm: () => {
       if (switchedOff()) return;
       if (keeper.started || typeof navigator === "undefined" || !("gpu" in navigator) || keeper.failedRecently) return;
+      // A hidden tab would let the device go as soon as it was up.
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       // A device no photo uses goes with the buffers, on the same 2 min clock.
       getRuntime().then(() => { if (cache.rendering === 0 && !cache.preparing) cache.scheduleEviction(); }, () => {});
     },
@@ -508,7 +510,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       if (typeof navigator === "undefined" || !("gpu" in navigator) || keeper.failedRecently || scene.part === null) return;
       const adapter = await getAdapter().catch(() => null);
       if (adapter === null || tooBig(scene, scene.part.mesh.index.length / 3, adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize)) return;
-      await cache.prepare(scene, signal, getRuntime, maxLeafEarly(), returning);
+      await cache.prepare(scene, signal, getRuntime, maxLeafOf(adapter), returning);
       // A head start cut short before it held anything leaves a device only it used: put that on the clock too.
       if (keeper.started && !cache.holdsAnything && cache.rendering === 0 && !cache.preparing) cache.scheduleEviction();
     },

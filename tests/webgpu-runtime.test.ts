@@ -143,6 +143,25 @@ describe("GpuKeeper", () => {
     expect(keeper.started).toBe(true);
   });
 
+  test("an adapter request that fails does not clear a newer one", async () => {
+    let failFirst: () => void = () => {};
+    const firstFails = new Promise<void>((_, reject) => { failFirst = () => { reject(new Error("adapter gone")); }; });
+    let letSecondGo: () => void = () => {};
+    const second = new Promise<void>((resolve) => { letSecondGo = resolve; });
+    const { keeper, adapterCount } = setup({ adapterWait: (n) => (n === 1 ? firstFails : n === 2 ? second : Promise.resolve()) });
+    const old = keeper.adapter();
+    old.catch(() => {});
+    const rt = keeper.runtime();
+    await tick();
+    failFirst();
+    await expect(old).rejects.toThrow("adapter gone");
+    // The runtime's own request is still the one asked for.
+    void keeper.adapter();
+    expect(adapterCount()).toBe(2);
+    letSecondGo();
+    await rt;
+  });
+
   test("an unused device is dropped with the buffers, unless held or busy; a used one stays", async () => {
     const { keeper, made } = setup();
     await keeper.runtime();

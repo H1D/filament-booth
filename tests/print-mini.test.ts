@@ -273,3 +273,30 @@ describe("opening the fixture as a file", () => {
     await expect(session.reslice({ ...DEFAULT_SLICE, layerHeight: mm(0.12) }, recordingJob())).rejects.toThrow(/only an opened STL/);
   });
 });
+
+describe("the hidden faces' cover test", () => {
+  test("where it would run on this thread (no workers here), it waits for hidden() instead of holding the part back", async () => {
+    const s = new PrintSession();
+    await s.open(gcodeSource(MINI_GCODE), DEFAULT_SLICE, recordingJob());
+    expect((Reflect.get(s, "built") as { coverWork?: unknown }).coverWork).toBeUndefined();
+    expect(await s.hidden(recordingJob())).toBeInstanceOf(Uint8Array);
+  });
+
+  test("a job superseded while it waits for the cover begun on workers stops instead of working it out again", async () => {
+    const s = new PrintSession();
+    await s.open(gcodeSource(MINI_GCODE), DEFAULT_SLICE, recordingJob());
+    const built = Reflect.get(s, "built") as { coverWork?: Promise<Uint8Array>; toolpath: unknown };
+    const controller = new AbortController();
+    let fail: (e: unknown) => void = () => {};
+    built.coverWork = new Promise<Uint8Array>((_, reject) => { fail = reject; });
+    const job: Job = { signal: controller.signal, stage: () => {}, checkpoint: async () => {} };
+    const hidden = s.hidden(job);
+    await Promise.resolve();
+    controller.abort("superseded");
+    fail("superseded");
+    await expect(hidden).rejects.toBe("superseded");
+    // The toolpath the cover test needs is still there: nothing was worked out for the superseded job.
+    expect(built.toolpath).not.toBeNull();
+  });
+});
+

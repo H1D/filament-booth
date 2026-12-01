@@ -138,13 +138,21 @@ export type CoverWorker = Pick<Worker, "postMessage" | "terminate" | "addEventLi
 
 const browserWorker = (): CoverWorker => new Worker(new URL("./cover-worker.ts", import.meta.url), { type: "module", name: "cover" });
 
-/** coverFaces's bits, worked out on workers when that pays. */
-export async function coverFacesParallel(cl: Centreline, runs: readonly Run[], H: number, signal?: AbortSignal, make: () => CoverWorker = browserWorker): Promise<Uint8Array> {
+/** Workers the cover test of a centreline of `points` gets here; 0 where it runs on this thread. */
+export function coverWorkers(points: number): number {
   const hc = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 4 : 1;
   const count = Math.min(8, Math.max(1, hc - 2));
   const canShare = typeof SharedArrayBuffer !== "undefined" && typeof Worker !== "undefined";
-  if (!canShare || count < 2 || cl.n < MIN_PARALLEL_POINTS) return coverFaces(cl, runs, H);
+  return canShare && count >= 2 && points >= MIN_PARALLEL_POINTS ? count : 0;
+}
+
+/** coverFaces's bits, worked out on workers when that pays. */
+export async function coverFacesParallel(cl: Centreline, runs: readonly Run[], H: number, signal?: AbortSignal, make: () => CoverWorker = browserWorker): Promise<Uint8Array> {
+  signal?.throwIfAborted();
+  const count = coverWorkers(cl.n);
+  if (count === 0) return coverFaces(cl, runs, H);
   const workers: CoverWorker[] = [];
+  const stops: (() => void)[] = [];
   try {
     const order = heightOrder(cl);
     const sharedOrder = sab((b) => new Uint32Array(b), order.byteLength);
@@ -164,6 +172,7 @@ export async function coverFacesParallel(cl: Centreline, runs: readonly Run[], H
       workers.push(worker);
       const stop = () => { reject(signal?.reason); };
       signal?.addEventListener("abort", stop, { once: true });
+      stops.push(stop);
       worker.addEventListener("message", (e: Event) => {
         signal?.removeEventListener("abort", stop);
         const data = (e as MessageEvent<{ error?: string }>).data;
@@ -182,6 +191,7 @@ export async function coverFacesParallel(cl: Centreline, runs: readonly Run[], H
     console.error("cover on workers failed, working it out here", error);
     return coverFaces(cl, runs, H);
   } finally {
+    for (const stop of stops) signal?.removeEventListener("abort", stop);
     for (const w of workers) w.terminate();
   }
 }

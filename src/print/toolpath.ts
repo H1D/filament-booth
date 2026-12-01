@@ -3,7 +3,7 @@ import type { Centreline } from "../print";
 import { INNER_WALL_MIN_WIDTH, JITTER, KEEP } from "./calibration";
 import { centreline } from "./centreline";
 import { coverFaces } from "./cover";
-import { coverFacesParallel } from "./cover-parallel";
+import { coverFacesParallel, coverWorkers } from "./cover-parallel";
 import { exposedInner } from "./exposed";
 import { parse } from "./gcode";
 import type { Run, Toolpath } from "./gcode";
@@ -46,6 +46,16 @@ export function coverOfToolpath(tp: Toolpath, H: number): Uint8Array {
  */
 export function coverOfToolpathParallel(tp: Toolpath, H: number, signal?: AbortSignal, make?: Parameters<typeof coverFacesParallel>[4], shown: Run[] = shownRuns(tp)): Promise<Uint8Array> {
   return coverFacesParallel(centreline(shown, H, 0), tp.runs, H, signal, make);
+}
+
+/**
+ * coverOfToolpathParallel begun only where it runs on workers, so this thread goes on meanwhile;
+ * null where it would run on this thread (too few cores, or a part small enough not to pay).
+ */
+export function coverOfToolpathOnWorkers(tp: Toolpath, H: number, signal?: AbortSignal, shown: Run[] = shownRuns(tp)): Promise<Uint8Array> | null {
+  if (coverWorkers(Infinity) === 0) return null;
+  const cl = centreline(shown, H, 0);
+  return coverWorkers(cl.n) === 0 ? null : coverFacesParallel(cl, tp.runs, H, signal);
 }
 
 /** The extrusions the mesh shows. Relabelling an untagged slicer's wide outer walls is idempotent, and the result depends only on the toolpath. */

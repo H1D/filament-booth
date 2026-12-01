@@ -191,6 +191,8 @@ async function buildSplit(ntris: number, maxLeaf: number, targetJobs: number, ru
     cursor += stitchedCount(st.piece, st.filled);
     if (pause && i + 1 < active.length) await pause();
   }
+  // Stopped while the page took turns stitching.
+  if (signal?.aborted) throw signal.reason;
   return { nodes: allNodes, nodeCount: totalNodes, rootMin: [rMinX, rMinY, rMinZ], rootMax: [rMaxX, rMaxY, rMaxZ], leaves: readyLeaves.map((l) => [l.start, l.end]) };
 }
 
@@ -300,6 +302,12 @@ export function runBvhTask(task: BvhTask): unknown {
   }
 }
 
+/** A worker's error event as an Error; one that failed to load has no message. */
+function workerError(e: Event): Error {
+  const { message } = e as { message?: unknown };
+  return new Error(`BVH worker: ${typeof message === "string" && message !== "" ? message : `${e.type}, it may not have loaded`}`);
+}
+
 /** Task classes, most urgent first: the top levels hold everything up, then pieces that make holes. */
 const URGENT_TOP = 3, URGENT_FIRST_PIECE = 2, URGENT_HOLE = 1;
 /** Workers kept free for the top levels' passes while they run: a subtree piece cannot be stopped. */
@@ -399,10 +407,12 @@ export async function buildBvhParallel(
         dispatch();
       };
       worker.onerror = (e) => {
-        if (settled) return;
-        settle();
-        const error = new Error(`BVH worker: ${e.message}`);
-        job.reject(error);
+        const error = workerError(e);
+        // Between tasks the worker only leaves the pool.
+        if (!settled) {
+          settle();
+          job.reject(error);
+        }
         dropWorker(worker, error);
       };
       worker.postMessage(job.task);
@@ -427,7 +437,7 @@ export async function buildBvhParallel(
     // (before it has a task, so no task's handler hears it) leaves the pool; with none left the build fails.
     for (let i = 0; i < poolSize; i++) {
       const worker = new Worker(new URL("./webgpu-bvh-worker.ts", import.meta.url), { type: "module", name: `bvh-${i}` });
-      worker.onerror = (e) => { dropWorker(worker, new Error(`BVH worker: ${e.message}`)); };
+      worker.onerror = (e) => { dropWorker(worker, workerError(e)); };
       workers.push(worker);
       idle.push(worker);
     }

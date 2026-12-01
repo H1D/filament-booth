@@ -254,4 +254,21 @@ describe("the parallel build's workers", () => {
       vi.unstubAllGlobals();
     }
   }, 20_000);
+
+  test("a load error with no message (a plain error event, as browsers send) still names the cause", async () => {
+    const { positions, indices } = awkwardSoup(70_000, 9);
+    vi.stubGlobal("Worker", class {
+      onerror: ((e: Event) => void) | null = null;
+      onmessage: unknown = null;
+      constructor() { queueMicrotask(() => { this.onerror?.(new Event("error")); }); }
+      postMessage(): void {}
+      terminate(): void {}
+    });
+    vi.stubGlobal("navigator", { hardwareConcurrency: 4 });
+    try {
+      await expect(buildBvhParallel(positions, indices)).rejects.toThrow("BVH worker: error, it may not have loaded");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 20_000);
 });

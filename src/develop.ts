@@ -72,11 +72,17 @@ class Pool {
       this.#failure ??= new Error(`tone map worker: ${typeof message === "string" && message !== "" ? message : `${event.type}, it may not have loaded`}`);
       this.#onFailure?.(this.#failure);
     };
-    for (let i = 0; i < count; i++) {
-      const worker = make(i);
-      worker.addEventListener("error", fail);
-      worker.addEventListener("messageerror", fail);
-      this.workers.push(worker);
+    try {
+      for (let i = 0; i < count; i++) {
+        const worker = make(i);
+        worker.addEventListener("error", fail);
+        worker.addEventListener("messageerror", fail);
+        this.workers.push(worker);
+      }
+    } catch (error) {
+      // The workers already made would otherwise run on with no pool to close them.
+      this.close();
+      throw error;
     }
   }
 

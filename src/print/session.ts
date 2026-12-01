@@ -12,7 +12,7 @@ import { readHeader } from "./header";
 import { sliceStl } from "./slicer";
 import { hiddenFaces, sweep, sweepWithFaces, type SweptFaces } from "./sweep";
 import { gcodeFrom3mf, isZip } from "./threemf";
-import { coverOfToolpathParallel, shownRuns, tablesOf, wallsToCentreline } from "./toolpath";
+import { coverOfToolpathOnWorkers, coverOfToolpathParallel, shownRuns, tablesOf, wallsToCentreline } from "./toolpath";
 
 export type Stage = "reading" | "slicing" | "parsing" | "walls" | "sweeping";
 
@@ -87,8 +87,10 @@ export class PrintSession {
       // Begun while the mesh was swept; a superseded open's work is done again here.
       const begun = built.coverWork;
       built.coverWork = undefined;
-      built.cover = (begun ? await begun.catch(() => null) : null)
-        ?? await coverOfToolpathParallel(built.toolpath, built.sliced.layerHeightMm, job.signal, undefined, built.shown ?? undefined);
+      const early = begun ? await begun.catch(() => null) : null;
+      // A superseded job stops here rather than work the cover out again.
+      job.signal.throwIfAborted();
+      built.cover = early ?? await coverOfToolpathParallel(built.toolpath, built.sliced.layerHeightMm, job.signal, undefined, built.shown ?? undefined);
       built.toolpath = null; // before the sweep, which allocates a whole mesh again
       built.shown = null;
       await job.checkpoint();
@@ -120,9 +122,10 @@ export class PrintSession {
     job.stage("sweeping");
     await job.checkpoint();
     // The hidden faces need only the toolpath: their cover test runs on its own workers while this thread sweeps.
+    // Where it would run on this thread instead, it waits for hidden(), after the part is shown.
     if (built.toolpath && built.cover === undefined && built.coverWork === undefined) {
-      built.coverWork = coverOfToolpathParallel(built.toolpath, built.sliced.layerHeightMm, job.signal, undefined, built.shown ?? undefined);
-      built.coverWork.catch(() => {});
+      built.coverWork = coverOfToolpathOnWorkers(built.toolpath, built.sliced.layerHeightMm, job.signal, built.shown ?? undefined) ?? undefined;
+      built.coverWork?.catch(() => {});
     }
     // Hidden faces to come: the sweep notes where each triangle came from, so marking them needs no second sweep.
     if (built.toolpath && built.hidden === undefined) {

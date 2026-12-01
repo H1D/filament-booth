@@ -125,14 +125,16 @@ describe("SceneCache", () => {
     const signal = new AbortController().signal;
     const first = cache.prepare(sceneOf(m), signal, async () => device, Promise.resolve(4));
     await tick();
-    const second = cache.prepare(sceneOf(m, 1), signal, async () => device, Promise.resolve(4));
+    const edited = sceneOf(m, 1);
+    const second = cache.prepare(edited, signal, async () => device, Promise.resolve(4));
     await tick();
     expect(builds.length).toBe(1);
     expect(builds[0].signal.aborted).toBe(false);
     builds[0].done.resolve(bvhData());
     await Promise.all([first, second]);
     expect(builds.length).toBe(1);
-    expect(cache.holds(sceneOf(m, 1)) || cache.partBlas?.mesh === m).toBe(true);
+    // The edit's own backdrop is built, on the BVH the first head start began.
+    expect(cache.holds(edited)).toBe(true);
   });
 
   test("a render of another part stops the head start's BVH", async () => {
@@ -207,12 +209,17 @@ describe("SceneCache", () => {
     expect(cache.holdsAnything).toBe(false);
     expect(released).toEqual([{ preparing: false }]);
     // A head start in a tab that is then hidden: released at once, with the hook told a head start runs.
-    void cache.prepare(scene, new AbortController().signal, async () => rt("a"), Promise.resolve(4));
+    const builtBefore = builds.length;
+    const prep = cache.prepare(scene, new AbortController().signal, async () => rt("a"), Promise.resolve(4));
     await tick();
-    cache.scheduleEviction();
     hide();
     expect(released.at(-1)).toEqual({ preparing: true });
     expect(builds.at(-1)?.signal.aborted).toBe(true);
+    await prep;
+    await tick();
+    // Nothing was built again behind the release.
+    expect(builds.length).toBe(builtBefore + 1);
+    expect(cache.holdsAnything).toBe(false);
   });
 
   test("a head start does nothing while a render runs, or when everything is built", async () => {
@@ -343,11 +350,106 @@ describe("SceneCache", () => {
     await tick();
     expect(liveTimers().at(-1)?.ms).toBe(80_000);
     // The clock that then runs out lets go; coming back after it builds nothing.
+    clock = 230_000;
     liveTimers().at(-1)?.fn();
-    cache.release();
+    expect(cache.holdsAnything).toBe(false);
     await returning();
     await tick();
     expect(builds.length).toBe(2);
+    // The cap went with what it held: a later clock (a warm-up's device) runs the full 2 min.
+    cache.scheduleEviction();
+    expect(liveTimers().at(-1)?.ms).toBe(120_000);
+  });
+
+  test("a capped clock that runs out while a press is about to use the cache waits a full clock, not a spin", async () => {
+    let clock = 0, busy = false;
+    const { cache, builds, liveTimers, rt, hide, show } = setup({ now: () => clock, busy: () => busy });
+    const scene = sceneOf(mesh());
+    const device = rt("a");
+    const first = cache.prepare(scene, new AbortController().signal, async () => device, Promise.resolve(4));
+    await tick();
+    builds[0].done.resolve(bvhData());
+    await first;
+    await tick();
+    clock = 60_000;
+    hide();
+    clock = 90_000;
+    show();
+    const again = cache.prepare(scene, new AbortController().signal, async () => device, Promise.resolve(4), true);
+    await tick();
+    builds[1].done.resolve(bvhData());
+    await again;
+    await tick();
+    expect(liveTimers().at(-1)?.ms).toBe(30_000);
+    clock = 120_000;
+    busy = true;
+    liveTimers().at(-1)?.fn();
+    expect(cache.holdsAnything).toBe(true);
+    expect(liveTimers().map((t) => t.ms)).toEqual([120_000]);
+  });
+
+  test("a head start in a hidden tab builds nothing; the tab coming back builds it", async () => {
+    let clock = 0;
+    const { cache, builds, liveTimers, rt, hide, show } = setup({ now: () => clock });
+    const scene = sceneOf(mesh());
+    const device = rt("a");
+    const runtime = vi.fn(async () => device);
+    hide();
+    await cache.prepare(scene, new AbortController().signal, runtime, Promise.resolve(4));
+    await tick();
+    expect(builds.length).toBe(0);
+    expect(runtime).not.toHaveBeenCalled();
+    // Back within the clock a visible tab would have run: built, and held until that clock would have run out.
+    clock = 50_000;
+    show();
+    const again = cache.prepare(scene, new AbortController().signal, runtime, Promise.resolve(4), true);
+    await tick();
+    expect(builds.length).toBe(1);
+    builds[0].done.resolve(bvhData());
+    await again;
+    await tick();
+    expect(cache.holds(scene)).toBe(true);
+    expect(liveTimers().at(-1)?.ms).toBe(70_000);
+  });
+
+  test("a tab hidden while its head start waits for the device stops it; back later, it is built", async () => {
+    let clock = 0;
+    const { cache, builds, rt, hide, show } = setup({ now: () => clock });
+    const scene = sceneOf(mesh());
+    const device = deferred<CacheRuntime>();
+    const prep = cache.prepare(scene, new AbortController().signal, () => device.promise, Promise.resolve(4));
+    await tick();
+    expect(builds.length).toBe(1);
+    hide();
+    expect(builds[0].signal.aborted).toBe(true);
+    device.resolve(rt("a"));
+    await prep;
+    await tick();
+    expect(builds.length).toBe(1);
+    expect(cache.holdsAnything).toBe(false);
+    clock = 30_000;
+    show();
+    const again = cache.prepare(scene, new AbortController().signal, async () => rt("a"), Promise.resolve(4), true);
+    await tick();
+    expect(builds.length).toBe(2);
+    builds[1].done.resolve(bvhData());
+    await again;
+    expect(cache.holds(scene)).toBe(true);
+  });
+
+  test("a release during a head start stops it instead of building again what was let go", async () => {
+    const { cache, builds, rt } = setup();
+    const device = deferred<CacheRuntime>();
+    const prep = cache.prepare(sceneOf(mesh()), new AbortController().signal, () => device.promise, Promise.resolve(4));
+    await tick();
+    expect(builds.length).toBe(1);
+    // The device was lost, say.
+    cache.release();
+    device.resolve(rt("a"));
+    await prep;
+    await tick();
+    expect(builds.length).toBe(1);
+    expect(cache.holdsAnything).toBe(false);
   });
 
   test("a clock that held only a device gives a returning tab nothing to rebuild", async () => {

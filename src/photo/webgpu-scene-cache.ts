@@ -204,6 +204,9 @@ export class SceneCache {
   /** Lets go of every entry and of the early BVH, then tells the engine. */
   release(): void {
     this.#heldUntil = -Infinity;
+    this.#clockCap = null;
+    // A head start still building would only make again what was let go.
+    this.#preparing?.controller.abort("released");
     this.#earlyRun?.controller.abort("released");
     this.#earlyRun = null;
     this.#earlyBvh = null;
@@ -239,9 +242,13 @@ export class SceneCache {
     this.#timer = this.#deps.setTimer(() => {
       this.#timer = null;
       this.#clockEndsAt = null;
-      // A press is about to use the cache: try again a clock later rather than pull it from under the photo.
-      if (this.#deps.busy?.()) this.scheduleEviction();
-      else this.release();
+      // A press is about to use the cache: try again a full clock later rather than pull it from under the photo.
+      if (this.#deps.busy?.()) {
+        this.#clockCap = null;
+        this.scheduleEviction();
+      } else {
+        this.release();
+      }
     }, ms);
     this.#stopWatching = vis?.onChange(() => {
       if (vis.hidden() && !this.#deps.busy?.()) this.#releaseHidden(this.#clockEndsAt ?? this.#now() + this.#deps.idleMs);
@@ -255,9 +262,16 @@ export class SceneCache {
   /** Lets go because the tab is hidden, remembering that a visible tab would have held what there was until `until`. */
   #releaseHidden(until: number): void {
     // Only work that existed counts: a clock that ran for a device alone held nothing to build again.
+    // What an earlier hidden release (or a head start the hidden tab skipped) left to rebuild still counts.
     const held = this.holdsAnything || this.#preparing !== null || this.#earlyRun !== null;
+    const before = this.#heldUntil;
     this.release();
-    this.#heldUntil = held ? until : -Infinity;
+    this.#heldUntil = Math.max(held ? until : -Infinity, before);
+  }
+
+  /** The tab is hidden and nothing is about to use the cache: let go now, as the clock would. */
+  #hiddenAndIdle(): boolean {
+    return this.#deps.visibility?.hidden() === true && this.rendering === 0 && this.#deps.busy?.() !== true;
   }
 
   /** After work, when nothing runs or waits: start the eviction clock if anything is held. */
@@ -337,6 +351,7 @@ export class SceneCache {
     if (this.studio && this.studio.device !== device) { this.studio.buf.destroy(); this.studio = null; }
     if (this.hdr && this.hdr.device !== device) { this.hdr.buf.destroy(); this.hdr = null; }
     if (scene.part) await d.hiddenFacesSettled(scene.part.mesh);
+    if (cancelled(signal)) throw signal.reason;
     const hidden = scene.part?.mesh.hidden;
     const maxLeaf = d.maxLeafFor(rt.maxBindingBytes);
     let bvhMs = 0;
@@ -367,7 +382,8 @@ export class SceneCache {
           // Begun before the device was up. Should it fail, build again here.
           vis = early.vis;
           const own = () => d.buildBvh(early.vis.position, early.vis.index, { maxLeaf, signal, ...(pause ? { pause } : {}) });
-          const build = early.build.catch(() => own());
+          // Not when this job was cancelled (or the cache let go of it): nobody would use the tree.
+          const build = early.build.catch(() => (cancelled(signal) ? Promise.reject(signal.reason as unknown) : own()));
           build.catch(() => {});
           pending = { vis: early.vis, build, startedAt: early.startedAt };
         } else {
@@ -397,14 +413,20 @@ export class SceneCache {
 
       if (pending !== null) {
         const bvh = await pending.build;
+        if (cancelled(signal)) throw signal.reason;
         bvhMs = performance.now() - pending.startedAt;
         d.measure("bvh", pending.startedAt);
         if (bvh.nodes.byteLength > rt.maxBindingBytes) {
           throw new Error(`part BVH (${(bvh.nodes.byteLength / 1048576).toFixed(0)} MiB) exceeds GPU storage binding limit`);
         }
-        const posBuf = await d.upload(device, pending.vis.position, pause);
-        const trisBuf = await d.upload(device, bvh.reorderedIndices, pause);
-        const nodesBuf = await d.upload(device, bvh.nodes, pause);
+        const made: GPUBuffer[] = [];
+        try {
+          for (const data of [pending.vis.position, bvh.reorderedIndices, bvh.nodes]) made.push(await d.upload(device, data, pause));
+        } catch (error) {
+          for (const b of made) b.destroy();
+          throw error;
+        }
+        const [posBuf, trisBuf, nodesBuf] = made;
         this.partBlas = {
           device, mesh: part.mesh, hidden, triCount: d.visibleTriangles(part.mesh), nodeCount: bvh.nodeCount, triOrder: bvh.triOrder,
           posBuf, trisBuf, nodesBuf,
@@ -415,6 +437,7 @@ export class SceneCache {
     } else {
       bvhCached = true;
     }
+    if (cancelled(signal)) throw signal.reason;
 
     // 3. Studio BLAS
     if (!(this.studio && this.studio.backdrop === scene.backdrop && this.studio.props === scene.props)) {
@@ -474,11 +497,16 @@ export class SceneCache {
     // A tab coming back builds again only what a visible tab would still hold: what it let go of early, before its clock ran out.
     // That rebuild is held only until then, so switching tabs often does not keep it, and rebuild it, for ever.
     if (returning && !(this.#now() < this.#heldUntil)) return;
-    this.#clockCap = returning ? this.#heldUntil : null;
+    // A hidden tab builds nothing it would let go of at once; coming back builds it, as it would what it let go of.
+    if (this.#hiddenAndIdle()) {
+      if (!returning) this.#heldUntil = Math.max(this.#heldUntil, this.#now() + this.#deps.idleMs);
+      return;
+    }
     if (this.#preparing !== null) {
       if (samePreparedWork(this.#preparing.scene, scene)) return;
       this.#preparing.controller.abort("superseded");
     }
+    this.#clockCap = returning ? this.#heldUntil : null;
     const controller = new AbortController();
     const stop = () => { controller.abort(signal.reason); };
     signal.addEventListener("abort", stop);
@@ -487,6 +515,11 @@ export class SceneCache {
     signal.addEventListener("abort", stopEarly, { once: true });
     const mine = { scene, controller };
     this.#preparing = mine;
+    // Hidden while it builds: let go at once (which stops it), as a hidden tab does what is built.
+    const vis = this.#deps.visibility;
+    const unwatch = vis?.onChange(() => {
+      if (this.#preparing === mine && this.#hiddenAndIdle()) this.#releaseHidden(this.#clockCap ?? this.#now() + this.#deps.idleMs);
+    }) ?? null;
     try {
       const early = this.startEarly(part.mesh, maxLeaf);
       let rt: CacheRuntime;
@@ -509,6 +542,7 @@ export class SceneCache {
     } catch {
       // Preparing is only ever a head start. The photo builds whatever is missing.
     } finally {
+      unwatch?.();
       signal.removeEventListener("abort", stop);
       // The early BVH has been taken over or stopped by now; the caller's signal outlives many head starts.
       signal.removeEventListener("abort", stopEarly);
