@@ -10,7 +10,7 @@ import { PythonRuntime, pythonUnavailable } from "../agent/python";
 import type { Booth } from "../booth";
 import { m } from "../document";
 import { focusAt } from "../edits";
-import { develop } from "../film";
+import { develop } from "../develop";
 import { cyclesEngine, type CyclesEngineOptions } from "../photo/cycles";
 import { PhotoDesk, type PhotoTools } from "../photo/photo";
 import { rasterEngine } from "../photo/raster";
@@ -18,6 +18,7 @@ import { webgpuEngine, type WebGpuEngineOptions } from "../photo/webgpu";
 import type { BeadMesh, LoadedPrint } from "../print";
 import type { Viewport, ViewportEvents } from "../viewport/viewport";
 import type { Scene } from "../scene";
+import { setTimer, type Schedule } from "../schedule";
 import { encodeShareUrl } from "../share";
 import type { PhotoSession } from "./photo-session";
 import type { Ui } from "./store";
@@ -86,6 +87,68 @@ export function connectPhotos(booth: Booth, photos: PhotoSession): () => void {
     photos.keepScenePhotos(now === part ? booth.scenes.map((s) => s.id) : []);
     part = now;
   });
+}
+
+/** How long the scene must stay unchanged before an edit gets a head start. A new part gets one at once. */
+export const PREPARE_AFTER_MS = 1000;
+
+/** Calls `fn` whenever the page becomes visible again; returns the function that stops listening. */
+export type OnVisible = (fn: () => void) => () => void;
+
+const pageVisible: OnVisible = (fn) => {
+  if (typeof document === "undefined") return () => {};
+  const listener = () => { if (document.visibilityState === "visible") fn(); };
+  document.addEventListener("visibilitychange", listener);
+  return () => { document.removeEventListener("visibilitychange", listener); };
+};
+
+/**
+ * Warms the photo engine (PhotoDesk.warm) when a part starts loading, and gives the next photo a
+ * head start (PhotoDesk.prepare): at once when a part is ready, and again
+ * PREPARE_AFTER_MS after the last edit, which costs nothing while the engine still holds what the
+ * scene needs and rebuilds it once that was let go. Stops that work when the part changes or a
+ * reslice starts, and asks again (as `returning`) when a hidden tab comes back. Returns the function that disconnects it.
+ */
+export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "print">, desk: Pick<PhotoDesk, "prepare" | "warm">, schedule: Schedule = setTimer, onVisible: OnVisible = pageVisible): () => void {
+  let current: { readonly mesh: unknown; readonly controller: AbortController } | null = null;
+  const ask = (signal: AbortSignal) => { desk.prepare(booth.scene, signal); };
+  let cancelTimer: (() => void) | null = null;
+  let warmed = false;
+  const check = () => {
+    cancelTimer?.();
+    cancelTimer = null;
+    // A part on its way: the device and pipelines compile while it is read, sliced and swept.
+    if (booth.print.status === "loading" && !warmed) {
+      warmed = true;
+      desk.warm();
+    }
+    if (booth.print.status !== "loading") warmed = false;
+    const part = booth.scene.part;
+    const ready = part !== null && booth.print.status === "ready";
+    if (current !== null && (!ready || current.mesh !== part.mesh)) {
+      current.controller.abort("the part changed");
+      current = null;
+    }
+    if (!ready) return;
+    if (current === null) {
+      current = { mesh: part.mesh, controller: new AbortController() };
+      ask(current.controller.signal);
+      return;
+    }
+    const signal = current.controller.signal;
+    cancelTimer = schedule(() => {
+      cancelTimer = null;
+      if (!signal.aborted) ask(signal);
+    }, PREPARE_AFTER_MS);
+  };
+  check();
+  const stop = booth.subscribe(check);
+  // A hidden tab lets the engine's work go at once. Coming back asks for it again; the engine builds
+  // only what a visible tab would still hold, as it knows its own clock (photos restart it too).
+  const stopVisible = onVisible(() => {
+    if (current !== null && !current.controller.signal.aborted) desk.prepare(booth.scene, current.controller.signal, true);
+  });
+  return () => { stop(); stopVisible(); cancelTimer?.(); current?.controller.abort("disconnected"); };
 }
 
 /** Orbiting and focus picks become document edits. A pick ends the focus tool, so the next click orbits again. */

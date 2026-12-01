@@ -7,12 +7,12 @@ import { DEFAULT_SLICE } from "../document";
 import type { SliceSettings } from "../document";
 import type { BeadMesh, Centreline, PrintSource, SlicedPrint } from "../print";
 import { fromBin, thin } from "./centreline";
-import { parse, type Toolpath } from "./gcode";
+import { parse, type Run, type Toolpath } from "./gcode";
 import { readHeader } from "./header";
 import { sliceStl } from "./slicer";
-import { sweep } from "./sweep";
+import { hiddenFaces, sweep, sweepWithFaces, type SweptFaces } from "./sweep";
 import { gcodeFrom3mf, isZip } from "./threemf";
-import { coverOfToolpath, tablesOf, wallsToCentreline } from "./toolpath";
+import { coverOfToolpathOnWorkers, coverOfToolpathParallel, shownRuns, tablesOf, wallsToCentreline } from "./toolpath";
 
 export type Stage = "reading" | "slicing" | "parsing" | "walls" | "sweeping";
 
@@ -30,8 +30,14 @@ interface Built {
   centreline: Centreline;
   /** Kept until hidden() has worked out the cover bits; none for a prebuilt centreline. */
   toolpath: Toolpath | null;
-  /** Per centreline point (cover.ts), until hidden() has swept them into the flags. */
+  /** shownRuns(toolpath), kept from the centreline for the cover test; let go with the toolpath. */
+  shown?: Run[] | null;
+  /** Per centreline point (cover.ts), until hidden() has turned them into the flags. */
   cover?: Uint8Array;
+  /** The cover test, begun on its workers while the mesh is swept, for hidden() to finish. */
+  coverWork?: Promise<Uint8Array>;
+  /** Where the mesh's triangles came from, so hidden() marks them without sweeping again; let go after. */
+  faces?: SweptFaces;
   hidden?: Uint8Array | null;
 }
 
@@ -78,12 +84,21 @@ export class PrintSession {
     if (built.hidden !== undefined) return built.hidden;
     await job.checkpoint();
     if (built.toolpath) {
-      built.cover = coverOfToolpath(built.toolpath, built.sliced.layerHeightMm);
+      // Begun while the mesh was swept; a superseded open's work is done again here.
+      const begun = built.coverWork;
+      built.coverWork = undefined;
+      const early = begun ? await begun.catch(() => null) : null;
+      // A superseded job stops here rather than work the cover out again.
+      job.signal.throwIfAborted();
+      built.cover = early ?? await coverOfToolpathParallel(built.toolpath, built.sliced.layerHeightMm, job.signal, undefined, built.shown ?? undefined);
       built.toolpath = null; // before the sweep, which allocates a whole mesh again
+      built.shown = null;
       await job.checkpoint();
     }
-    built.hidden = built.cover ? sweep({ ...built.centreline, cover: built.cover }).hidden ?? null : null;
+    const cover = built.cover;
+    built.hidden = cover ? (built.faces ? hiddenFaces(built.faces, cover) : sweep({ ...built.centreline, cover }).hidden ?? null) : null;
     built.cover = undefined;
+    built.faces = undefined;
     return built.hidden;
   }
 
@@ -106,6 +121,18 @@ export class PrintSession {
     }
     job.stage("sweeping");
     await job.checkpoint();
+    // The hidden faces need only the toolpath: their cover test runs on its own workers while this thread sweeps.
+    // Where it would run on this thread instead, it waits for hidden(), after the part is shown.
+    if (built.toolpath && built.cover === undefined && built.coverWork === undefined) {
+      built.coverWork = coverOfToolpathOnWorkers(built.toolpath, built.sliced.layerHeightMm, job.signal, built.shown ?? undefined) ?? undefined;
+      built.coverWork?.catch(() => {});
+    }
+    // Hidden faces to come: the sweep notes where each triangle came from, so marking them needs no second sweep.
+    if (built.toolpath && built.hidden === undefined) {
+      const { mesh, faces } = sweepWithFaces(built.centreline);
+      built.faces = faces;
+      return { sliced: built.sliced, mesh };
+    }
     return { sliced: built.sliced, mesh: sweep(built.centreline) };
   }
 
@@ -145,7 +172,8 @@ export class PrintSession {
     const tp = parse(text, sliced.layerHeightMm);
     job.stage("walls");
     await job.checkpoint();
-    const centreline = wallsToCentreline(tp, sliced.layerHeightMm);
-    return { key, sliced: { ...sliced, ...tablesOf(tp) }, centreline, toolpath: tp };
+    const shown = shownRuns(tp);
+    const centreline = wallsToCentreline(tp, sliced.layerHeightMm, undefined, shown);
+    return { key, sliced: { ...sliced, ...tablesOf(tp) }, centreline, toolpath: tp, shown };
   }
 }

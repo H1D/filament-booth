@@ -342,10 +342,13 @@ export function servePrint(port: Port): void {
       ctl.signal.throwIfAborted();
       send({ id: req.id, kind: "opened", ...opened }, meshBuffers(opened.mesh));
       // The viewport moves the lite mesh, and only a photo needs the hidden flags: neither holds up the part.
+      // The hidden faces' cover test runs on its own workers, so it starts first and the lite mesh is swept beside it.
+      const hiddenFlags = session.hidden(job);
+      hiddenFlags.catch(() => {});
       const lite = await session.lite(job);
       ctl.signal.throwIfAborted();
       send({ id: req.id, kind: "lite", mesh: lite }, meshBuffers(lite));
-      const hidden = await session.hidden(job);
+      const hidden = await hiddenFlags;
       ctl.signal.throwIfAborted();
       send({ id: req.id, kind: "hidden", hidden }); // copied: the session keeps them for a re-open
     } catch (err) {

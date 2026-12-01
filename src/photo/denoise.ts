@@ -11,7 +11,8 @@
  * Tensors are planar f32 on the GPU. Each convolution is 3x3 with zero padding, a bias and a
  * ReLU; an upsample and a concat are folded into the convolution that reads them.
  */
-import { halfToFloat, type RadianceFrame } from "../film";
+import { frameFloats, halfToFloat, type RadianceFrame } from "../film";
+import { measureStage } from "../timing";
 
 /** Where the app serves the weights. */
 export const WEIGHTS_URL = `${import.meta.env.BASE_URL}oidn/rt_hdr_alb_nrm.tza`;
@@ -192,6 +193,8 @@ export function autoexposure(rgba: Float32Array, width: number, height: number):
 }
 
 const FLT_MAX = 3.4028234663852886e38;
+/** FLT_MAX spelled exactly for WGSL. */
+const FLT_MAX_WGSL = "0x1.fffffep+127f";
 /** OIDN's sanitising of HDR input: NaN to 0, then clamped to [0, FLT_MAX]. */
 const hdr = (v: number): number => (v !== v || v <= 0 ? 0 : v > FLT_MAX ? FLT_MAX : v);
 
@@ -282,14 +285,30 @@ fn pu_inverse(x: f32) -> f32 {
 /** puForward(65504): the normalisation of the PU curve. */
 export const PU_NORM = 0.192653254 * Math.log(65504 + 0.00626026094) + 0.998620152;
 
-/** Colour, albedo and normal of the tile's region (RGBA, sanitised on the CPU) into the 9-channel tensor. */
+/**
+ * Colour, albedo and normal of the tile's region into the 9-channel tensor, read from the whole
+ * frames. Each value is sanitised as the CPU did it before (NaN to 0, then clamped to [lo, hi]):
+ * WGSL may assume no NaN or infinity, so those are found from the bits, and finite values are
+ * clamped by comparison, which keeps -0 as the CPU's comparisons kept it.
+ */
 const INPUT_WGSL = `${PU}
-struct P { tw: u32, th: u32, w: u32, h: u32, scale: f32, norm: f32 }
+struct P { tw: u32, th: u32, w: u32, h: u32, x: u32, y: u32, fw: u32, pad: u32, scale: f32, norm: f32 }
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> color: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> albedo: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> normal: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> dst: array<f32>;
+fn clean(v: f32, lo: f32, hi: f32) -> f32 {
+  let b = bitcast<u32>(v);
+  if ((b & 0x7f800000u) == 0x7f800000u) {
+    if ((b & 0x007fffffu) != 0u) { return 0.0; }
+    return select(hi, lo, (b & 0x80000000u) != 0u);
+  }
+  return select(select(v, hi, v > hi), lo, v < lo);
+}
+fn clean3(v: vec3<f32>, lo: f32, hi: f32) -> vec3<f32> {
+  return vec3<f32>(clean(v.x, lo, hi), clean(v.y, lo, hi), clean(v.z, lo, hi));
+}
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   if (g.x >= p.tw || g.y >= p.th) { return; }
@@ -297,11 +316,11 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   var a = vec3<f32>(0.0);
   var n = vec3<f32>(0.0);
   if (g.x < p.w && g.y < p.h) {
-    let i = g.y * p.w + g.x;
-    let y = color[i].rgb * p.scale;
+    let i = (p.y + g.y) * p.fw + p.x + g.x;
+    let y = clean3(color[i].rgb, 0.0, ${FLT_MAX_WGSL}) * p.scale;
     c = vec3<f32>(pu_forward(y.r), pu_forward(y.g), pu_forward(y.b)) / p.norm;
-    a = albedo[i].rgb;
-    n = normal[i].rgb * 0.5 + 0.5;
+    a = clean3(albedo[i].rgb, 0.0, 1.0);
+    n = clean3(normal[i].rgb, -1.0, 1.0) * 0.5 + 0.5;
   }
   let plane = p.tw * p.th;
   let o = g.y * p.tw + g.x;
@@ -452,8 +471,10 @@ interface Net {
   readonly maxTilePixels: number;
 }
 
-/** GPU memory the network may use for one tile, besides the weights. */
+/** GPU memory the network may use for one tile, besides the weights and (when they fit, WHOLE_FRAME_BYTES) whole-frame inputs. */
 const BUDGET_BYTES = 768 * 1024 ** 2;
+/** Tiles queued on the GPU at once: one running while the page places the last. */
+const TILES_IN_FLIGHT = 2;
 
 /** Reorders [cout][cin][3][3] to [cout / 8][cin][3x3][8], zero padding cout to a multiple of 8. */
 function convWeights(w: WeightTensor): Float32Array {
@@ -501,7 +522,7 @@ async function createNet(weightsBytes: Uint8Array): Promise<Net> {
   const pipeline = (code: string) => device.createComputePipelineAsync({ layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint: "main" } });
   const [input, convPipeline, poolPipeline, output] = await Promise.all([INPUT_WGSL, CONV_WGSL, POOL_WGSL, OUTPUT_WGSL].map(pipeline));
   // The largest single buffer is the widest full-size tensor. Per pixel a tile also holds three
-  // RGBA crops and its RGB result.
+  // RGBA regions of the inputs (when the whole frames do not fit on the GPU) and its RGB result.
   const widest = Math.max(...[...capacity].filter(([name]) => levelOf(name) === 0).map(([, c]) => c)) * 4;
   const limit = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
   const maxTilePixels = Math.floor(Math.min(BUDGET_BYTES / (bytesPerPixel(capacity) + 3 * 16 + 2 * 12), limit / widest));
@@ -524,6 +545,11 @@ function getNet(): Promise<Net> {
   return net;
 }
 
+/** Fetches the weights and builds the network now, so the first photo's denoise does not wait for it. */
+export async function prepareDenoiser(): Promise<void> {
+  await getNet();
+}
+
 function uniforms(device: GPUDevice, words: readonly number[], floats: readonly number[] = []): GPUBuffer {
   const data = new ArrayBuffer(Math.max(16, roundUp((words.length + floats.length) * 4, 16)));
   new Uint32Array(data, 0, words.length).set(words);
@@ -533,24 +559,31 @@ function uniforms(device: GPUDevice, words: readonly number[], floats: readonly 
   return buffer;
 }
 
-/** A tile's region of an RGBA image, row major, NaN to 0 and clamped to [lo, hi]. */
-function crop(rgba: Float32Array, width: number, t: Tile, lo: number, hi: number): Float32Array {
+
+/**
+ * Where a tile's colour, albedo and normal come from: the whole frames on the GPU, uploaded once,
+ * or (a frame too big for that) the frame on the page, of which each tile uploads its own region.
+ * Either way the input pass sanitises on the GPU.
+ */
+type Inputs =
+  | { readonly kind: "whole"; readonly width: number; readonly color: GPUBuffer; readonly albedo: GPUBuffer; readonly normal: GPUBuffer }
+  | { readonly kind: "tiles"; readonly frame: RadianceFrame & { readonly albedo: Float32Array; readonly normal: Float32Array } };
+
+/** Whole frames go up at once while all three take at most this much GPU memory; bigger ones go up a tile at a time. */
+const WHOLE_FRAME_BYTES = 256 * 1024 ** 2;
+
+/** A tile's region of an RGBA image, row major, as it is: the input pass sanitises it. */
+function region(rgba: Float32Array, width: number, t: Tile): Float32Array {
   const out = new Float32Array(t.w * t.h * 4);
   for (let y = 0; y < t.h; y++) {
     const src = ((t.y + y) * width + t.x) * 4;
-    const dst = y * t.w * 4;
-    for (let i = 0; i < t.w * 4; i++) {
-      const v = rgba[src + i];
-      out[dst + i] = v !== v ? 0 : v < lo ? lo : v > hi ? hi : v;
-    }
+    out.set(rgba.subarray(src, src + t.w * 4), y * t.w * 4);
   }
   return out;
 }
 
-type Guided = RadianceFrame & { readonly albedo: Float32Array; readonly normal: Float32Array };
-
 /** Runs the network over one tile and resolves with its written region, RGB. */
-async function denoiseTile(n: Net, frame: Guided, t: Tile, scale: number, buffers: Map<string, GPUBuffer>): Promise<Float32Array> {
+async function denoiseTile(n: Net, inputs: Inputs, t: Tile, scale: number, buffers: Map<string, GPUBuffer>): Promise<Float32Array> {
   const { device } = n;
   const transient: GPUBuffer[] = [];
   const keep = (b: GPUBuffer): GPUBuffer => {
@@ -563,9 +596,15 @@ async function denoiseTile(n: Net, frame: Guided, t: Tile, scale: number, buffer
     return b;
   };
   try {
-    const color = keep(upload(device, crop(frame.rgba, frame.width, t, 0, FLT_MAX)));
-    const albedo = keep(upload(device, crop(frame.albedo, frame.width, t, 0, 1)));
-    const normal = keep(upload(device, crop(frame.normal, frame.width, t, -1, 1)));
+    // The input pass reads (x + i, y + j) of a frame `fw` wide: the whole frame, or just this tile's region.
+    const { color, albedo, normal, x, y, fw } = inputs.kind === "whole"
+      ? { ...inputs, x: t.x, y: t.y, fw: inputs.width }
+      : {
+        color: keep(upload(device, region(inputs.frame.rgba, inputs.frame.width, t))),
+        albedo: keep(upload(device, region(inputs.frame.albedo, inputs.frame.width, t))),
+        normal: keep(upload(device, region(inputs.frame.normal, inputs.frame.width, t))),
+        x: 0, y: 0, fw: t.w,
+      };
     const outBytes = t.ow * t.oh * 3 * 4;
     const out = keep(device.createBuffer({ size: outBytes, usage: USAGE.STORAGE | USAGE.COPY_SRC }));
     const read = keep(device.createBuffer({ size: outBytes, usage: USAGE.MAP_READ | USAGE.COPY_DST }));
@@ -579,7 +618,7 @@ async function denoiseTile(n: Net, frame: Guided, t: Tile, scale: number, buffer
       }));
       pass.dispatchWorkgroups(x, y, z);
     };
-    dispatch(n.input, [keep(uniforms(device, [t.tw, t.th, t.w, t.h], [scale, PU_NORM])), color, albedo, normal, buf("in")],
+    dispatch(n.input, [keep(uniforms(device, [t.tw, t.th, t.w, t.h, x, y, fw, 0], [scale, PU_NORM])), color, albedo, normal, buf("in")],
       Math.ceil(t.tw / 8), Math.ceil(t.th / 8), 1);
     for (const step of n.steps) {
       if (step.kind === "pool") {
@@ -602,7 +641,9 @@ async function denoiseTile(n: Net, frame: Guided, t: Tile, scale: number, buffer
     pass.end();
     encoder.copyBufferToBuffer(out, 0, read, 0, outBytes);
     device.queue.submit([encoder.finish()]);
+    const tGpu = performance.now();
     await read.mapAsync(MAP_MODE_READ);
+    measureStage("denoise-gpu", tGpu);
     return new Float32Array(read.getMappedRange().slice(0));
   } finally {
     for (const b of transient) b.destroy();
@@ -620,11 +661,48 @@ export interface Denoised {
  * guides, or WebGPU, the weights or the GPU fail; callers develop the noisy frame then.
  * `maxTilePixels` caps the tile size below what the GPU allows, for tests of the tiling.
  */
-export async function denoise(frame: RadianceFrame, options: { readonly maxTilePixels?: number } = {}): Promise<Denoised> {
+export interface DenoiseOptions {
+  readonly maxTilePixels?: number;
+  /** Largest whole-frame upload, all three frames; 0 makes every tile upload its own region. For tests and tools. */
+  readonly wholeFrameBytes?: number;
+}
+
+export async function denoise(frame: RadianceFrame, options: DenoiseOptions = {}): Promise<Denoised> {
+  try {
+    return await denoiseOnce(frame, options);
+  } catch (error) {
+    // Whole frames that did not fit after all (an out-of-memory error): once more, a tile's region at a time, as before.
+    if ((options.wholeFrameBytes ?? WHOLE_FRAME_BYTES) > 0 && error instanceof DenoiserGpuError && error.outOfMemory) {
+      return denoiseOnce(frame, { ...options, wholeFrameBytes: 0 });
+    }
+    throw error;
+  }
+}
+
+export class DenoiserGpuError extends Error {
+  readonly outOfMemory: boolean;
+  constructor(message: string, outOfMemory: boolean) {
+    super(message);
+    this.outOfMemory = outOfMemory;
+  }
+}
+
+/**
+ * The error a denoise run's two error scopes add up to, or null. Memory running out counts even
+ * when validation failed too, as it does: a buffer that could not be allocated is invalid, so the
+ * next write to it is a validation error.
+ */
+export function denoiserGpuError(validation: { readonly message: string } | null, memory: { readonly message: string } | null): DenoiserGpuError | null {
+  const error = validation ?? memory;
+  return error === null ? null : new DenoiserGpuError(`denoiser GPU error: ${error.message}`, memory !== null);
+}
+
+async function denoiseOnce(frame: RadianceFrame, options: DenoiseOptions): Promise<Denoised> {
   const t0 = performance.now();
   const { albedo, normal } = frame;
   if (!albedo || !normal) throw new Error("the frame has no albedo and normal guides");
   const n = await getNet();
+  measureStage("denoise-net", t0);
   const { device } = n;
   const tiles = planTiles(frame.width, frame.height, Math.min(n.maxTilePixels, options.maxTilePixels ?? Infinity));
   const tw = Math.max(...tiles.map((t) => t.tw));
@@ -633,17 +711,33 @@ export async function denoise(frame: RadianceFrame, options: { readonly maxTileP
   device.pushErrorScope("out-of-memory");
   device.pushErrorScope("validation");
   const buffers = new Map<string, GPUBuffer>();
-  const rgba = new Float32Array(frame.rgba);
+  const rgba = frameFloats(frame.rgba.length);
+  rgba.set(frame.rgba);
   let failure: unknown = null;
   try {
     for (const [name, c] of n.capacity) {
       const level = levelOf(name);
       buffers.set(name, device.createBuffer({ size: Math.max(16, c * (tw >> level) * (th >> level) * 4), usage: USAGE.STORAGE }));
     }
+    const tExposure = performance.now();
     const scale = autoexposure(frame.rgba, frame.width, frame.height);
-    const guided: Guided = { ...frame, albedo, normal };
-    for (const t of tiles) {
-      const rgb = await denoiseTile(n, guided, t, scale, buffers);
+    measureStage("denoise-exposure", tExposure);
+    // The whole frames go up once when they fit; each tile's input pass reads and sanitises its region on the GPU.
+    const tUpload = performance.now();
+    const frameBytes = frame.width * frame.height * 16;
+    const whole = frameBytes <= Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize) && 3 * frameBytes <= (options.wholeFrameBytes ?? WHOLE_FRAME_BYTES);
+    let inputs: Inputs;
+    if (whole) {
+      const color = upload(device, frame.rgba), albedoBuf = upload(device, albedo), normalBuf = upload(device, normal);
+      buffers.set("input:color", color);
+      buffers.set("input:albedo", albedoBuf);
+      buffers.set("input:normal", normalBuf);
+      inputs = { kind: "whole", width: frame.width, color, albedo: albedoBuf, normal: normalBuf };
+    } else {
+      inputs = { kind: "tiles", frame: { ...frame, albedo, normal } };
+    }
+    measureStage("denoise-upload", tUpload);
+    const place = (t: Tile, rgb: Float32Array) => {
       for (let y = 0; y < t.oh; y++) {
         for (let x = 0; x < t.ow; x++) {
           const s = (y * t.ow + x) * 3;
@@ -653,6 +747,27 @@ export async function denoise(frame: RadianceFrame, options: { readonly maxTileP
           rgba[d + 2] = rgb[s + 2];
         }
       }
+    };
+    // The next tile is queued while the GPU runs this one and the page places the last. The queue runs them in
+    // order, so the shared tensors are never written under a tile still reading them.
+    const inFlight: { readonly t: Tile; readonly rgb: Promise<Float32Array> }[] = [];
+    try {
+      for (const t of tiles) {
+        const rgb = denoiseTile(n, inputs, t, scale, buffers);
+        rgb.catch(() => {});
+        inFlight.push({ t, rgb });
+        if (inFlight.length >= TILES_IN_FLIGHT) {
+          const done = inFlight.shift()!;
+          place(done.t, await done.rgb);
+        }
+      }
+      while (inFlight.length > 0) {
+        const done = inFlight.shift()!;
+        place(done.t, await done.rgb);
+      }
+    } finally {
+      // A failed tile leaves later ones queued; let them settle before their tensors go.
+      await Promise.allSettled(inFlight.map((f) => f.rgb));
     }
   } catch (error) {
     failure = error;
@@ -660,8 +775,8 @@ export async function denoise(frame: RadianceFrame, options: { readonly maxTileP
     for (const b of buffers.values()) b.destroy();
   }
   const [validation, memory] = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
-  const gpuError = validation ?? memory;
-  if (gpuError) throw new Error(`denoiser GPU error: ${gpuError.message}`);
+  const gpuError = denoiserGpuError(validation, memory);
+  if (gpuError) throw gpuError;
   if (failure !== null) throw failure;
   return { frame: { ...frame, rgba }, tiles: tiles.length, ms: performance.now() - t0 };
 }

@@ -7,10 +7,12 @@ import { compileScene } from "../src/scene";
 import { FakePrint } from "../dev/fakes";
 import type { PrintPort } from "../src/booth";
 import type { SliceSettings } from "../src/document";
-import type { BeadMesh, LoadedPrint, PrintSource } from "../src/print";
+import type { BeadMesh, LoadedPrint, PrintSource, PrintState } from "../src/print";
+
+type LoadedPrintState = PrintState;
 import { Ui } from "../src/ui/store";
 import { PhotoSession } from "../src/ui/photo-session";
-import { agentControl, connectViewport, photoDesk, type ViewportLike } from "../src/ui/wire";
+import { agentControl, connectPhotoPrepare, connectViewport, photoDesk, PREPARE_AFTER_MS, type ViewportLike } from "../src/ui/wire";
 import { boothWith } from "./ui-fixtures";
 
 const scene = compileScene(defaultDocument(), null, 1);
@@ -110,4 +112,62 @@ test("a lite mesh that arrives after another part opened is not shown", async ()
   print.lites[0].resolve(lateLite);
   print.lites[1].resolve(lite);
   await vi.waitFor(() => { expect(viewport.lites).toEqual([lite]); });
+});
+
+test("a new part gets its head start at once, later edits after the scene settles, and a part change stops it", () => {
+  const listeners = new Set<() => void>();
+  const changed = () => { for (const fn of listeners) fn(); };
+  const timers: { fn: () => void; ms: number; live: boolean }[] = [];
+  const schedule = (fn: () => void, ms: number) => {
+    const t = { fn: () => { t.live = false; fn(); }, ms, live: true };
+    timers.push(t);
+    return () => { t.live = false; };
+  };
+  const live = () => timers.filter((t) => t.live);
+  const withPart = compileScene(defaultDocument(), null, 2);
+  const part = (mesh: object) => ({ mesh } as unknown as NonNullable<typeof scene.part>);
+  const first = {}, second = {};
+  const booth = {
+    scene: scene as typeof scene,
+    print: { status: "empty" } as LoadedPrintState,
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+  };
+  const calls: { scene: typeof scene; signal: AbortSignal; returning?: boolean }[] = [];
+  const warms: number[] = [];
+  let visible: (() => void) | null = null;
+  const stop = connectPhotoPrepare(booth, { prepare: (s, signal, returning) => { calls.push({ scene: s, signal, ...(returning ? { returning } : {}) }); }, warm: () => { warms.push(1); } }, schedule, (fn) => { visible = fn; return () => { visible = null; }; });
+  expect(calls.length).toBe(0);
+  booth.scene = { ...withPart, part: part(first) };
+  booth.print = { status: "ready", loaded: {} as LoadedPrint };
+  changed();
+  expect(calls.length).toBe(1);
+  expect(live().length).toBe(0);
+  // Edits of the same part ask again once the scene has settled, under the same signal.
+  booth.scene = { ...booth.scene, docRev: 3 };
+  changed();
+  changed();
+  expect(live().map((t) => t.ms)).toEqual([PREPARE_AFTER_MS]);
+  live()[0].fn();
+  expect(calls.length).toBe(2);
+  expect(calls[1].signal).toBe(calls[0].signal);
+  // A tab that comes back asks again, as returning, under the same signal (the engine decides what is still due).
+  (visible as (() => void) | null)?.();
+  expect(calls.length).toBe(3);
+  expect(calls[2].signal).toBe(calls[0].signal);
+  expect(calls[2].returning).toBe(true);
+  calls.pop();
+  // A reslice stops it and warms the engine once while it loads; the part that comes back ready gets a new one at once.
+  booth.print = { status: "loading", stage: "slicing", source: {} as PrintSource };
+  changed();
+  changed();
+  expect(warms.length).toBe(1);
+  expect(calls[0].signal.aborted).toBe(true);
+  booth.scene = { ...booth.scene, part: part(second) };
+  booth.print = { status: "ready", loaded: {} as LoadedPrint };
+  changed();
+  expect(calls.length).toBe(3);
+  stop();
+  expect(calls[2].signal.aborted).toBe(true);
+  expect(listeners.size).toBe(0);
+  expect(visible).toBeNull();
 });

@@ -12,7 +12,7 @@ import {
   type BoothDocument, type FilamentPresetId, type LookId,
 } from "../src/document";
 import { addProp, applyFilamentPreset, applyLook, focusAt, patchLight, type LightPatch } from "../src/edits";
-import { develop } from "../src/film";
+import { develop } from "../src/develop";
 import { PrintPipeline, type LoadedPrint, type PrintSource } from "../src/print";
 import { compileScene, framePart, type Scene } from "../src/scene";
 import { Viewport, type ViewportStats } from "../src/viewport/viewport";

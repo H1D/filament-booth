@@ -9,10 +9,12 @@
  * A Scene is immutable, so edits made after the press cannot reach a run.
  */
 import type { AgxLook, FilmOptics } from "../document";
-import { develop, loadAgx, quickLook, type AgxData, type RadianceFrame } from "../film";
+import { closeDevelopWorkers, develop, startDevelopWorkers } from "../develop";
+import { loadAgx, quickLook, type AgxData, type RadianceFrame } from "../film";
 import type { FilmSection, Scene } from "../scene";
 import { setTimer, type Schedule } from "../schedule";
-import { denoise } from "./denoise";
+import { denoise, prepareDenoiser } from "./denoise";
+import { measureStage } from "../timing";
 
 /** What ended sampling. A photo that ran to its target says so too. */
 export type StoppedBy =
@@ -80,6 +82,18 @@ export interface PhotoEngine {
    * reason "finish" resolves with the frame so far. Any other abort rejects.
    */
   render(scene: Scene, onPass: (frame: RadianceFrame, fraction: number) => void, signal: AbortSignal): Promise<RadianceFrame>;
+  /**
+   * Optional head start: builds and uploads what a render of this scene would build first, so a
+   * photo taken soon after starts sampling sooner. Never rejects, and changes nothing a render
+   * would produce. An engine ignores it while it renders, and when the scene would not fit it.
+   * `returning` (a tab shown again) asks only for what a hidden tab let go of before its clock ran out.
+   */
+  prepare?(scene: Scene, signal: AbortSignal, returning?: boolean): Promise<void>;
+  /**
+   * Optional: starts what a photo of any scene needs first (for WebGPU the device and the compiled
+   * pipelines), for when a part is on its way. Never throws; what no photo uses is let go again.
+   */
+  warm?(): void;
 }
 
 /**
@@ -96,10 +110,20 @@ export interface PhotoTools {
   readonly now: () => number;
   /** Arms the photo time limit. */
   readonly schedule: Schedule;
+  /** Optional head start, at the press, on developing a photo of this film: tables, weights, workers. Never throws. */
+  readonly prepare?: (film: FilmSection) => void;
+  /** Lets go of what prepare started, for a photo that ended without developing. Never throws. */
+  readonly release?: () => void;
 }
 
 const BROWSER_TOOLS: PhotoTools = {
   loadAgx: (look) => loadAgx(look), quickLook, denoise: async (frame) => (await denoise(frame)).frame, develop, now: Date.now, schedule: setTimer,
+  prepare: (film) => {
+    loadAgx(film.look).catch(() => {});
+    if (film.denoise) prepareDenoiser().catch(() => {});
+    startDevelopWorkers(film.width * film.height);
+  },
+  release: closeDevelopWorkers,
 };
 
 const QUICK_LOOK_INTERVAL_MS = 500;
@@ -109,6 +133,7 @@ export class PhotoDesk {
   readonly #engines: readonly PhotoEngine[];
   readonly #tools: PhotoTools;
   #current: Run | null = null;
+  #busy = false;
 
   /** Engines in order of preference (default desk: WebGPU, then Cycles, then raster). */
   constructor(engines: readonly PhotoEngine[], tools: PhotoTools = BROWSER_TOOLS) {
@@ -126,7 +151,34 @@ export class PhotoDesk {
     previous?.cancel();
     const run = new Run(this.#engines, this.#tools, scene, partName, previous?.finished ?? Promise.resolve());
     this.#current = run;
+    this.#busy = true;
+    void run.finished.then(() => { if (this.#current === run) this.#busy = false; });
     return run;
+  }
+
+  /** Warms the preferred engine (its device and pipelines) while a part loads. Never throws. */
+  warm(): void {
+    if (this.#busy) return;
+    try {
+      this.#engines[0]?.warm?.();
+    } catch (error) {
+      console.error("photo warm failed", error);
+    }
+  }
+
+  /**
+   * A head start on the next photo of `scene`: the preferred engine builds what its render would
+   * build first (for WebGPU the part BVH, shading vertices, studio and world). The photo is the
+   * same with or without it. Does nothing while a photo runs, stops when `signal` aborts, and
+   * never throws. `returning`: the tab was shown again (PhotoEngine.prepare). The develop tools
+   * start at the press instead (PhotoTools.prepare).
+   */
+  prepare(scene: Scene, signal: AbortSignal, returning = false): void {
+    if (this.#busy || signal.aborted) return;
+    const engine = this.#engines[0];
+    if (engine?.prepare === undefined) return;
+    // The engine checks what it needs itself; a press runs the full fits.
+    void engine.prepare(scene, signal, returning).catch(() => {});
   }
 }
 
@@ -257,6 +309,12 @@ class Run implements PhotoRun {
     try {
       await previous;
       if (this.#settled) return;
+      // Weights, tables and workers load while the engine samples, not after it.
+      try {
+        this.#tools.prepare?.(this.#scene.film);
+      } catch (error) {
+        console.error("photo prepare failed", error);
+      }
       let lut: AgxData;
       try {
         lut = await this.#tools.loadAgx(this.#scene.film.look);
@@ -341,11 +399,15 @@ class Run implements PhotoRun {
   async #develop(engine: PhotoEngine, frame: RadianceFrame): Promise<void> {
     this.#stopClock();
     this.#publish({ state: "developing" });
+    const tDenoise = performance.now();
     const { frame: developing, denoising } = await this.#denoise(frame);
+    measureStage("denoise", tDenoise);
     if (this.#settled) return;
     let png: Blob;
     try {
+      const tDevelop = performance.now();
       png = await this.#tools.develop(developing, this.#scene.film);
+      measureStage("develop", tDevelop);
     } catch (error) {
       this.#end({ state: "failed", message: `Could not develop the photo: ${errorText(error)}` });
       return;
@@ -395,6 +457,13 @@ class Run implements PhotoRun {
     if (this.#settled) return;
     this.#settled = true;
     this.#stopClock();
+    if (final.state !== "done") {
+      try {
+        this.#tools.release?.();
+      } catch (error) {
+        console.error("photo release failed", error);
+      }
+    }
     this.#deliver(final);
     if (final.state === "done") this.#resolve(final.photo);
     else this.#reject(final.state === "cancelled" ? new PhotoCancelled("The photo was cancelled") : new Error(final.message));

@@ -44,7 +44,7 @@ const SELF = 0.15; // mm: extrusions this close to a segment's own centreline ar
 const LINE_GAP = 2 * (BULGE - FLAT_TOL); // mm: flat test lines this close leave no gap a pressing flat can miss
 
 /** The BUCKET grid every layer is hashed on: its corner (mm) and size in cells. */
-interface Grid {
+export interface Grid {
   readonly x: number;
   readonly y: number;
   readonly nx: number;
@@ -215,7 +215,23 @@ function endCovered(g: Grid, same: Layer, above: Layer, below: Layer, ex: number
  */
 export function coverFaces(cl: Centreline, runs: readonly Run[], H: number): Uint8Array {
   const cover = new Uint8Array(cl.n);
-  stamp = 0; // every layer's `seen` is new, so the stamps can start again
+  const plan = coverPlan(cl, runs, H);
+  if (plan !== null) coverSlots(plan, 0, plan.order.length, cover);
+  return cover;
+}
+
+/** What every point's test shares: the layers' extrusions by height, the grid, and the points in height order. */
+export interface CoverPlan {
+  readonly cl: Centreline;
+  readonly H: number;
+  readonly byZ: ReadonlyMap<number, Run[]>;
+  readonly grid: Grid;
+  /** Point indices in height order (then index): the order the tests run in. */
+  readonly order: Uint32Array;
+}
+
+/** The shared part of coverFaces, or null when there is no part extrusion to press on anything. */
+export function coverPlan(cl: Centreline, runs: readonly Run[], H: number, order?: Uint32Array): CoverPlan | null {
   const byZ = new Map<number, Run[]>();
   for (const r of runs) {
     if (r.feat === null || !PART.has(r.feat)) continue;
@@ -233,9 +249,27 @@ export function coverFaces(cl: Centreline, runs: readonly Run[], H: number): Uin
       }
     }
   }
-  if (gx0 > gx1) return cover;
+  if (gx0 > gx1) return null;
   // Two cells of margin hold the widest bead; the grid's edge cells take anything past it.
   const grid: Grid = { x: gx0 - 2 * BUCKET, y: gy0 - 2 * BUCKET, nx: Math.ceil((gx1 - gx0) / BUCKET) + 5, ny: Math.ceil((gy1 - gy0) / BUCKET) + 5 };
+  // Points in height order, so each layer's hash is built once.
+  return { cl, H, byZ, grid, order: order ?? heightOrder(cl) };
+}
+
+/** Point indices sorted by height, then by index. */
+export function heightOrder(cl: Centreline): Uint32Array {
+  return Uint32Array.from({ length: cl.n }, (_, i) => i).sort((a, b) => cl.zq[a] - cl.zq[b] || a - b);
+}
+
+/**
+ * The tests of the points at slots [from, to) of `plan.order`, written to `cover`. Run over all
+ * slots this is coverFaces. A round end reads the flats of the segment it joins; when that point
+ * comes earlier in the order but outside [from, to), its flats are worked out here as the full
+ * pass would have, so any split of the slots gives the same bits.
+ */
+export function coverSlots(plan: CoverPlan, from: number, to: number, cover: Uint8Array): void {
+  stamp = 0; // every layer's `seen` is new, so the stamps can start again
+  const { cl, H, byZ, grid, order } = plan;
   /** The layer whose height is `zq` give or take 0.006 mm, so a fractional H * 100 still finds it. */
   const nearest = (zq: number): number | null => {
     const r = Math.round(zq);
@@ -287,51 +321,65 @@ export function coverFaces(cl: Centreline, runs: readonly Run[], H: number): Uin
   const edge = (l: Layer | null, ax: number, ay: number, bx: number, by: number, ha: number, hb: number, shrink: number, me: Float64Array | null) =>
     l !== null && covered(l, grid, ax + lat[0] * ha, ay + lat[1] * ha, bx + lat[2] * hb, by + lat[3] * hb, shrink, me);
   const BOTH = COVER_TOP | COVER_BOTTOM, FLAT = BULGE - FLAT_TOL;
-  // Points in height order, so each layer's hash is built once.
-  const order = Uint32Array.from({ length: cl.n }, (_, i) => i).sort((a, b) => cl.zq[a] - cl.zq[b] || a - b);
   const dz = H * 100;
+  /** The flat and side bits of the segment from point i, given its layers. */
+  const segmentBits = (i: number, above: Layer | null, below: Layer | null, same: Layer | null): number => {
+    let bits = 0;
+    const ax = p[2 * i], ay = p[2 * i + 1], bx = p[2 * i + 2], by = p[2 * i + 3];
+    const len = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / len, uy = (by - ay) / len;
+    ring(i, ux, uy, lat, 0);
+    ring(i + 1, ux, uy, lat, 2);
+    const fa = half(i) - BULGE, fb = half(i + 1) - BULGE;
+    const steps = Math.max(1, Math.ceil(Math.max(fa, fb) / LINE_GAP));
+    const flats = (l: Layer | null) => {
+      for (let k = -steps; k <= steps; k++) if (!edge(l, ax, ay, bx, by, fa * k / steps, fb * k / steps, FLAT, null)) return false;
+      return true;
+    };
+    if (flats(above)) bits |= COVER_TOP;
+    if (flats(below)) bits |= COVER_BOTTOM;
+    if ((bits & BOTH) === BOTH && same) {
+      self[0] = ax; self[1] = ay; self[2] = bx; self[3] = by;
+      const ha = half(i), hb = half(i + 1);
+      for (const sgn of [1, -1]) {
+        // Pressed by its neighbour, and the groove beside it closed above and below.
+        if (edge(same, ax, ay, bx, by, sgn * ha, sgn * hb, MARGIN, self)
+          && edge(above, ax, ay, bx, by, sgn * (ha + BULGE), sgn * (hb + BULGE), 0, null)
+          && edge(below, ax, ay, bx, by, sgn * (ha + BULGE), sgn * (hb + BULGE), 0, null)) {
+          bits |= sgn > 0 ? COVER_RIGHT : COVER_LEFT;
+        }
+      }
+    }
+    return bits;
+  };
+  /** Slot of each point in `order`, built only when a round end needs one from outside [from, to). */
+  let slotOf: Int32Array | null = null;
+  /** The flats a full pass would have set on point j by the time it reaches slot `at`. */
+  const flatsSeen = (j: number, at: number): number => {
+    if (from === 0 && to === order.length) return cover[j];
+    slotOf ??= (() => { const s = new Int32Array(cl.n); for (let k = 0; k < order.length; k++) s[order[k]] = k; return s; })();
+    const sj = slotOf[j];
+    if (sj >= from && sj < to) return cover[j];
+    if (sj > at || endOf(j)) return 0;
+    const z = cl.zq[j];
+    return segmentBits(j, layer(nearest(z + dz)), layer(nearest(z - dz)), layer(nearest(z)));
+  };
   let z = -1;
   let above: Layer | null = null, below: Layer | null = null, same: Layer | null = null;
-  for (const i of order) {
+  for (let slot = from; slot < to; slot++) {
+    const i = order[slot];
     if (cl.zq[i] !== z) {
       z = cl.zq[i];
       below = layer(nearest(z - dz));
       same = layer(nearest(z));
       above = layer(nearest(z + dz));
     }
-    if (!endOf(i)) {
-      const ax = p[2 * i], ay = p[2 * i + 1], bx = p[2 * i + 2], by = p[2 * i + 3];
-      const len = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / len, uy = (by - ay) / len;
-      ring(i, ux, uy, lat, 0);
-      ring(i + 1, ux, uy, lat, 2);
-      const fa = half(i) - BULGE, fb = half(i + 1) - BULGE;
-      const steps = Math.max(1, Math.ceil(Math.max(fa, fb) / LINE_GAP));
-      const flats = (l: Layer | null) => {
-        for (let k = -steps; k <= steps; k++) if (!edge(l, ax, ay, bx, by, fa * k / steps, fb * k / steps, FLAT, null)) return false;
-        return true;
-      };
-      if (flats(above)) cover[i] |= COVER_TOP;
-      if (flats(below)) cover[i] |= COVER_BOTTOM;
-      if ((cover[i] & BOTH) === BOTH && same) {
-        self[0] = ax; self[1] = ay; self[2] = bx; self[3] = by;
-        const ha = half(i), hb = half(i + 1);
-        for (const sgn of [1, -1]) {
-          // Pressed by its neighbour, and the groove beside it closed above and below.
-          if (edge(same, ax, ay, bx, by, sgn * ha, sgn * hb, MARGIN, self)
-            && edge(above, ax, ay, bx, by, sgn * (ha + BULGE), sgn * (hb + BULGE), 0, null)
-            && edge(below, ax, ay, bx, by, sgn * (ha + BULGE), sgn * (hb + BULGE), 0, null)) {
-            cover[i] |= sgn > 0 ? COVER_RIGHT : COVER_LEFT;
-          }
-        }
-      }
-    }
+    if (!endOf(i)) cover[i] |= segmentBits(i, above, below, same);
     // A round end, once the flats of the segment it joins are known: in height order that segment
     // (this point's at a start, the previous point's at an end) has been tested already.
-    if (startOf(i) !== endOf(i) && above && below && same && (cover[startOf(i) ? i : i - 1] & BOTH) === BOTH) {
+    if (startOf(i) !== endOf(i) && above && below && same && (flatsSeen(startOf(i) ? i : i - 1, slot) & BOTH) === BOTH) {
       const j = startOf(i) ? i + 1 : i - 1;
       const ex = p[2 * i], ey = p[2 * i + 1], ox = ex - p[2 * j], oy = ey - p[2 * j + 1], ol = Math.hypot(ox, oy);
       if (endCovered(grid, same, above, below, ex, ey, ox / ol, oy / ol, half(i))) cover[i] |= COVER_END;
     }
   }
-  return cover;
 }

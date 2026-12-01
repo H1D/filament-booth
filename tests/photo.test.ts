@@ -1012,3 +1012,87 @@ describe("the photo time limit", () => {
     expect(photo).toMatchObject({ engine: "raster", samples: 3, stoppedBy: { kind: "time-limit", limitS: 100 } });
   });
 });
+
+describe("prepare", () => {
+  test("gives the preferred engine and the tools a head start when it fits", async () => {
+    const { engines } = setup(["webgpu", "cycles"]);
+    const prepared: Scene[] = [];
+    const films: FilmSection[] = [];
+    const first = Object.assign(engines[0], { prepare: async (s: Scene) => { prepared.push(s); } });
+    const second = Object.assign(engines[1], { prepare: vi.fn(async () => {}) });
+    const withTools = new PhotoDesk([first, second], { ...new Bench().tools, prepare: (film) => { films.push(film); } });
+    withTools.prepare(scene, new AbortController().signal);
+    await vi.waitFor(() => { expect(prepared).toEqual([scene]); });
+    // The develop tools start at the press, not at idle.
+    expect(films).toEqual([]);
+    expect(second.prepare).not.toHaveBeenCalled();
+  });
+
+  test("leaves the fit check to the engine: a head start never runs the full fits", async () => {
+    const { engines } = setup(["webgpu"]);
+    const fits = vi.spyOn(engines[0], "fits");
+    const prepare = vi.fn(async () => {});
+    const desk = new PhotoDesk([Object.assign(engines[0], { prepare })], new Bench().tools);
+    desk.prepare(scene, new AbortController().signal);
+    await tick();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(fits).not.toHaveBeenCalled();
+  });
+
+  test("does nothing once its signal has aborted", async () => {
+    const { engines } = setup(["webgpu"]);
+    const prepare = vi.fn(async () => {});
+    const desk = new PhotoDesk([Object.assign(engines[0], { prepare })], new Bench().tools);
+    const controller = new AbortController();
+    controller.abort();
+    desk.prepare(scene, controller.signal);
+    await tick();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  test("a photo that ends without developing lets go of what the press started, one that develops does not", async () => {
+    const bench = new Bench();
+    const released: string[] = [];
+    const engine = new FakeEngine("webgpu", bench);
+    const desk = new PhotoDesk([engine], { ...bench.tools, release: () => { released.push("release"); } });
+    const cancelled = desk.take(scene, "part");
+    await vi.waitFor(() => { expect(engine.renders).toBe(1); });
+    cancelled.cancel();
+    await cancelled.result.catch(() => {});
+    expect(released).toEqual(["release"]);
+    const done = desk.take(scene, "part");
+    await vi.waitFor(() => { expect(engine.renders).toBe(2); });
+    engine.complete(4);
+    await done.result;
+    expect(released).toEqual(["release"]);
+  });
+
+  test("the develop tools start when PHOTO is pressed", async () => {
+    const bench = new Bench();
+    const films: FilmSection[] = [];
+    const engine = new FakeEngine("webgpu", bench);
+    const desk = new PhotoDesk([engine], { ...bench.tools, prepare: (film) => { films.push(film); } });
+    const run = desk.take(scene, "part");
+    await vi.waitFor(() => { expect(engine.renders).toBe(1); });
+    expect(films).toEqual([scene.film]);
+    run.cancel();
+    await run.result.catch(() => {});
+  });
+
+  test("does nothing while a photo runs, and works again once it has ended", async () => {
+    const bench = new Bench();
+    const engine = new FakeEngine("webgpu", bench);
+    const prepare = vi.fn(async () => {});
+    const desk = new PhotoDesk([Object.assign(engine, { prepare })], bench.tools);
+    const run = desk.take(scene, "part");
+    await vi.waitFor(() => { expect(engine.renders).toBe(1); });
+    desk.prepare(scene, new AbortController().signal);
+    await tick();
+    expect(prepare).not.toHaveBeenCalled();
+    engine.complete(4);
+    await run.result;
+    await tick();
+    desk.prepare(scene, new AbortController().signal);
+    await vi.waitFor(() => { expect(prepare).toHaveBeenCalledTimes(1); });
+  });
+});

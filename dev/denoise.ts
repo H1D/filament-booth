@@ -71,7 +71,11 @@ async function main() {
     page.state = "denoising";
     show(page);
     const maxTile = params.get("maxTile");
-    const result = await denoise(frame, maxTile ? { maxTilePixels: Number(maxTile) } : {});
+    const wholeBytes = params.get("whole");
+    const result = await denoise(frame, {
+      ...(maxTile ? { maxTilePixels: Number(maxTile) } : {}),
+      ...(wholeBytes !== null ? { wholeFrameBytes: Number(wholeBytes) } : {}),
+    });
     page.denoised = result.frame.rgba;
     page.denoiseMs = result.ms;
     page.tiles = result.tiles;

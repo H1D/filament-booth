@@ -160,14 +160,38 @@ export function visibleTriangles(mesh: BeadMesh): number {
  * and only the vertices they use, renumbered in order. The mesh itself unchanged when nothing is hidden.
  */
 export function visiblePart(mesh: BeadMesh): BeadMesh {
+  const steps = visiblePartSteps(mesh);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** visiblePart, letting the page have a turn (`pause`) every few hundred thousand elements. */
+export async function visiblePartInSlices(mesh: BeadMesh, pause: () => Promise<void>): Promise<BeadMesh> {
+  const steps = visiblePartSteps(mesh);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    await pause();
+  }
+}
+
+/** Elements between two turns of the page in visiblePartInSlices. A power of two, less one. */
+const SLICE_MASK = (1 << 19) - 1;
+
+/** visiblePart's work, yielding between slices. Both callers get the same arrays. */
+function* visiblePartSteps(mesh: BeadMesh): Generator<void, BeadMesh> {
   const { hidden } = mesh;
   if (!hidden) return mesh;
   const tris = visibleTriangles(mesh);
   if (tris === hidden.length) return mesh;
+  yield;
   const nverts = mesh.position.length / 3;
   const index = new Uint32Array(tris * 3);
   const remap = new Int32Array(nverts).fill(-1);
   for (let t = 0, o = 0; t < hidden.length; t++) {
+    if ((t & SLICE_MASK) === SLICE_MASK) yield;
     if (hidden[t] !== 0) continue;
     for (let c = 0; c < 3; c++) {
       const v = mesh.index[3 * t + c];
@@ -176,10 +200,17 @@ export function visiblePart(mesh: BeadMesh): BeadMesh {
     }
   }
   let next = 0;
-  for (let v = 0; v < nverts; v++) if (remap[v] === 0) remap[v] = next++;
-  for (let k = 0; k < index.length; k++) index[k] = remap[index[k]];
+  for (let v = 0; v < nverts; v++) {
+    if ((v & SLICE_MASK) === SLICE_MASK) yield;
+    if (remap[v] === 0) remap[v] = next++;
+  }
+  for (let k = 0; k < index.length; k++) {
+    if ((k & SLICE_MASK) === SLICE_MASK) yield;
+    index[k] = remap[index[k]];
+  }
   const position = new Float32Array(next * 3), normal = new Int16Array(next * 3), tangent = new Int16Array(next * 3), word = new Float32Array(next);
   for (let v = 0; v < nverts; v++) {
+    if ((v & SLICE_MASK) === SLICE_MASK) yield;
     const m = remap[v];
     if (m < 0) continue;
     for (let c = 0; c < 3; c++) {

@@ -14,7 +14,7 @@ import { PhotoSession } from "./ui/photo-session";
 import { Ui } from "./ui/store";
 import { Welcome } from "./ui/Welcome";
 import { markWelcomed, shouldWelcome } from "./ui/welcome-state";
-import { agentControl, connectPhotos, connectViewport, photoDesk, viewportEvents } from "./ui/wire";
+import { agentControl, connectPhotoPrepare, connectPhotos, connectViewport, photoDesk, viewportEvents } from "./ui/wire";
 import { Viewport } from "./viewport/viewport";
 
 const root = document.getElementById("root");
@@ -79,6 +79,7 @@ const viewport = await startViewport();
 const cyclesStats: RenderStats[] = [];
 const desk = photoDesk(viewport, undefined, import.meta.env.DEV ? { onStats: (s) => { cyclesStats.push(s); } } : {});
 if (viewport !== null) connectViewport(booth, ui, viewport);
+connectPhotoPrepare(booth, desk);
 
 const agent = agentControl({ booth, photos, viewport, storage: localStorage });
 
