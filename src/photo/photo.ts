@@ -86,8 +86,9 @@ export interface PhotoEngine {
    * Optional head start: builds and uploads what a render of this scene would build first, so a
    * photo taken soon after starts sampling sooner. Never rejects, and changes nothing a render
    * would produce. An engine ignores it while it renders, and when the scene would not fit it.
+   * `returning` (a tab shown again) asks only for what a hidden tab let go of before its clock ran out.
    */
-  prepare?(scene: Scene, signal: AbortSignal): Promise<void>;
+  prepare?(scene: Scene, signal: AbortSignal, returning?: boolean): Promise<void>;
   /**
    * Optional: starts what a photo of any scene needs first (for WebGPU the device and the compiled
    * pipelines), for when a part is on its way. Never throws; what no photo uses is let go again.
@@ -169,14 +170,15 @@ export class PhotoDesk {
    * A head start on the next photo of `scene`: the preferred engine builds what its render would
    * build first (for WebGPU the part BVH, shading vertices, studio and world). The photo is the
    * same with or without it. Does nothing while a photo runs, stops when `signal` aborts, and
-   * never throws. The develop tools start at the press instead (PhotoTools.prepare).
+   * never throws. `returning`: the tab was shown again (PhotoEngine.prepare). The develop tools
+   * start at the press instead (PhotoTools.prepare).
    */
-  prepare(scene: Scene, signal: AbortSignal): void {
+  prepare(scene: Scene, signal: AbortSignal, returning = false): void {
     if (this.#busy || signal.aborted) return;
     const engine = this.#engines[0];
     if (engine?.prepare === undefined) return;
     // The engine checks what it needs itself; a press runs the full fits.
-    void engine.prepare(scene, signal).catch(() => {});
+    void engine.prepare(scene, signal, returning).catch(() => {});
   }
 }
 

@@ -482,8 +482,6 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
           scene.part ? hiddenFacesSettled(scene.part.mesh).finally(() => { measureStage("fits-hidden", tFits); }) : null,
         ]);
         if (tooBig(scene, scene.part ? visibleTriangles(scene.part.mesh) : 0, rt.maxBindingBytes, rt.maxBufferBytes)) {
-          // A device made only to learn this would otherwise stay for the tab.
-          if (cache.rendering === 0 && !cache.preparing) cache.scheduleEviction();
           return { reason: `scene exceeds GPU buffer limit (${(rt.maxBindingBytes / 1048576).toFixed(0)} MiB)` };
         }
         return true;
@@ -492,6 +490,9 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         if (cache.rendering === 0) cache.stopEarly(undefined);
         return { reason: error instanceof Error ? error.message : String(error) };
       } finally {
+        // What fits started (the early BVH, the device) goes on the clock now: the desk may never call the render,
+        // a press cancelled during fits among them. The render's start stops the clock; the hold is still taken here.
+        if (cache.rendering === 0 && !cache.preparing) cache.scheduleEviction();
         hold.release();
       }
     },
@@ -501,13 +502,13 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       // A device no photo uses goes with the buffers, on the same 2 min clock.
       getRuntime().then(() => { if (cache.rendering === 0 && !cache.preparing) cache.scheduleEviction(); }, () => {});
     },
-    prepare: async (scene, signal) => {
+    prepare: async (scene, signal, returning = false) => {
       if (switchedOff()) return;
       // The head start's own fit check: no WebGPU, a recent failure, or a scene the adapter's limits cannot hold.
       if (typeof navigator === "undefined" || !("gpu" in navigator) || keeper.failedRecently || scene.part === null) return;
       const adapter = await getAdapter().catch(() => null);
       if (adapter === null || tooBig(scene, scene.part.mesh.index.length / 3, adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize)) return;
-      await cache.prepare(scene, signal, getRuntime, maxLeafEarly());
+      await cache.prepare(scene, signal, getRuntime, maxLeafEarly(), returning);
       // A head start cut short before it held anything leaves a device only it used: put that on the clock too.
       if (keeper.started && !cache.holdsAnything && cache.rendering === 0 && !cache.preparing) cache.scheduleEviction();
     },

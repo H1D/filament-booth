@@ -22,6 +22,7 @@ Machine: brick, RTX 3060 12 GB, 16 threads, Chromium with Vulkan in headless gam
 | round 5 (`r5b` and `r5c`, 3 cold, 3 cold-now, 9 warm, all clean) | 7.74 (7.69 to 7.80) | 12.21 (12.08 to 12.35) | 7.74 (7.68 to 7.87) | 0.2 s, 0.2 to 0.8 s cold-now | 0.06 s |
 | round 6 (`r6b`, 2 cold, 2 cold-now, 6 warm, all clean) | 7.77 (7.75 to 7.80) | 12.25 (12.14 to 12.36) | 7.74 (7.67 to 7.85) | 0.2 s, 0.4 s cold-now | 0.07 s |
 | round 7 (`r7d`, 1 cold, 3 cold-now, 2 warm, all clean) | 7.79 | 11.50 (11.35 to 11.57) | 7.76 (7.71 to 7.81) | 0.2 s, 0.43 s cold-now | 0.07 s |
+| round 8 (`r8a` and `r8b`: 3 cold, 5 clean cold-now of 6, 8 warm) | 7.72 (7.72 to 7.88) | 11.37 (11.06 to 11.47) | 7.72 (7.66 to 7.86) | 0.2 s, 0.42 s cold-now | 0.07 s |
 
 The first baseline run with the round-0 bench (`baseline`, 3 cold and 9 warm, no fresh shader cache) gave cold 26.08 (19.69 to 27.52) and warm 12.25 (12.14 to 20.64).
 
@@ -110,8 +111,17 @@ Cold-now from 12.25 to 11.50 s; cold and warm unchanged. Each step was benched o
 - The cover workers are sent the whole job once and take bands from a shared counter, so the print worker, busy sweeping, no longer hands them out one reply at a time: the cover test now ends with the sweep.
 - A BVH subtree starts as soon as the top levels can no longer split its job (at least as many larger splittable jobs as splits left), and is built in pieces: its first levels, then its smaller ranges on whichever workers are free, put back in the one-thread numbering (`buildSubtreeFrom`, `stitchSubtree`). tests/webgpu-bvh.test.ts builds every subtree the moment the rule allows, in pieces, and compares the bytes with the reference builder on the cube, sphere, bead and soup fixtures and on 12 random meshes at 4 worker counts. The parallel build moved to `src/photo/webgpu-bvh-parallel.ts`.
 - The BVH gained less than hoped (3.22 to about 3.0 s): its work is mostly CPU throughput, and overlapping the top levels with subtrees mostly fills idle threads. Its first pass takes 0.5 s instead of 0.07 s in about one cold-now shot in three, in every run since round 7 began.
-- Fixes from the round-6 council: the denoiser's out-of-memory retry now fires (a failed allocation also raises a validation error, which used to suppress it); a press cancelled before its render puts what its `fits` started on the eviction clock; a hidden tab no longer releases what a press is about to use; coming back to a tab re-arms the head start only within 2 min of the last ask (as a visible tab would still hold it); a runtime dropped while being made no longer takes the next one's device or adapter. The retry rule, the hidden tab, the re-arm and both runtime races have tests (the hidden-tab and runtime ones fail without their fix); the cancel before the render has none, as the engine's render path has no unit tests.
+- Fixes from the round-6 council: the denoiser's out-of-memory retry now fires (a failed allocation also raises a validation error, which used to suppress it); a press cancelled before its render puts what its `fits` started on the eviction clock (only when the desk still calls the render; a cancel during `fits` never does, so this was not fixed until round 8); a hidden tab no longer releases what a press is about to use; coming back to a tab re-arms the head start only within 2 min of the last ask (as a visible tab would still hold it); a runtime dropped while being made no longer takes the next one's device or adapter. The retry rule, the hidden tab, the re-arm and both runtime races have tests (the hidden-tab and runtime ones fail without their fix); the cancel before the render has none, as the engine's render path has no unit tests.
 - Tried and dropped: a faster tone map. Its time is 13 `pow` and `log2` calls per pixel; the exact changes left (reusing the grain noise) are worth about 0.01 s.
+
+## Round 8
+
+- The BVH's workers are created before the mesh is copied into shared memory, so they load while it copies. Cold-now 11.50 to 11.37 s (median of 5 clean shots over two runs, 11.06 to 11.47); the BVH 3.0 to 2.75 to 2.95 s, and its first pass took 0.05 to 0.07 s in all 6 shots (the 0.5 s first passes of round 7 look like the workers starting).
+- An early BVH nobody took over goes on the eviction clock when it is built. The round-7 fix for a press cancelled before its render sat in the render, which the desk never calls when the cancel comes during `fits`; now the BVH, its mesh copy and an unused device are let go 2 min later whoever started it (tests/webgpu-scene-cache.test.ts).
+- A runtime attempt that was dropped and then fails no longer starts the 60 s back-off for head starts (tests/webgpu-runtime.test.ts).
+- `fits` puts what it started on the eviction clock when it ends (the render's start stops the clock), which covers a device made with no early BVH too.
+- A tab shown again rebuilds only what a visible tab would still hold. Round 7 timed that from the last head-start request in the UI wiring, but a photo restarts the clock too; the cache now records, when a hidden tab makes it let go, when its own clock would have run out, and a returning head start builds only before then (tests/webgpu-scene-cache.test.ts).
+- The BVH build fails instead of waiting for ever when every worker has died (as the baseline would too).
 
 ## Apple M4 Pro (macOS)
 

@@ -110,6 +110,8 @@ export interface CacheDeps {
   readonly idleMs: number;
   /** True while the engine is about to use what is cached (a press between fits and the render): eviction waits. */
   readonly busy?: () => boolean;
+  /** Milliseconds, for when a hidden tab let go of what a visible one would still hold. Date.now by default. */
+  readonly now?: () => number;
 }
 
 /** `work`, or a rejection with the abort reason as soon as `signal` is cancelled. "finish" does not cancel. */
@@ -152,6 +154,10 @@ export class SceneCache {
   /** Called after everything was let go, so the engine can drop a device no photo used. */
   readonly #onReleased: () => void;
   #timer: unknown = null;
+  /** When the running eviction clock lets go; null while no clock runs. */
+  #clockEndsAt: number | null = null;
+  /** Until when a visible tab would still hold what a hidden one let go of early (-Infinity: nothing). */
+  #heldUntil = -Infinity;
   #stopWatching: (() => void) | null = null;
   #queue: Promise<unknown> = Promise.resolve();
   #preparing: { readonly scene: Scene; readonly controller: AbortController } | null = null;
@@ -195,6 +201,7 @@ export class SceneCache {
 
   /** Lets go of every entry and of the early BVH, then tells the engine. */
   release(): void {
+    this.#heldUntil = -Infinity;
     this.#earlyRun?.controller.abort("released");
     this.#earlyRun = null;
     this.#earlyBvh = null;
@@ -211,6 +218,7 @@ export class SceneCache {
       this.#deps.clearTimer(this.#timer);
       this.#timer = null;
     }
+    this.#clockEndsAt = null;
     this.#stopWatching?.();
     this.#stopWatching = null;
   }
@@ -221,16 +229,30 @@ export class SceneCache {
     const vis = this.#deps.visibility;
     // A hidden tab lets go at once, unless a press is about to use the cache.
     if (vis?.hidden() && !this.#deps.busy?.()) {
-      this.release();
+      this.#releaseHidden(this.#now() + this.#deps.idleMs);
       return;
     }
+    this.#clockEndsAt = this.#now() + this.#deps.idleMs;
     this.#timer = this.#deps.setTimer(() => {
       this.#timer = null;
+      this.#clockEndsAt = null;
       // A press is about to use the cache: try again a clock later rather than pull it from under the photo.
       if (this.#deps.busy?.()) this.scheduleEviction();
       else this.release();
     }, this.#deps.idleMs);
-    this.#stopWatching = vis?.onChange(() => { if (vis.hidden() && !this.#deps.busy?.()) this.release(); }) ?? null;
+    this.#stopWatching = vis?.onChange(() => {
+      if (vis.hidden() && !this.#deps.busy?.()) this.#releaseHidden(this.#clockEndsAt ?? this.#now() + this.#deps.idleMs);
+    }) ?? null;
+  }
+
+  #now(): number {
+    return (this.#deps.now ?? Date.now)();
+  }
+
+  /** Lets go because the tab is hidden, remembering that a visible tab would have held everything until `until`. */
+  #releaseHidden(until: number): void {
+    this.release();
+    this.#heldUntil = until;
   }
 
   /** After work, when nothing runs or waits: start the eviction clock if anything is held. */
@@ -287,6 +309,9 @@ export class SceneCache {
     const mine: EarlyBvh = { mesh, hidden, maxLeaf, vis, build, startedAt };
     this.#earlyBvh = mine;
     build.catch(() => { if (this.#earlyBvh === mine) this.#earlyBvh = null; });
+    // Whoever started it (a press's fits, a head start) may be gone by the time it ends, a press
+    // cancelled before its render among them: once built, it goes on the clock like anything held.
+    void build.then(() => { this.#settleIdle(); }, () => {});
   }
 
   // ---- ensure -----------------------------------------------------------------------------
@@ -432,12 +457,15 @@ export class SceneCache {
 
   /**
    * The head start: the early BVH, then ensure in the background. `runtime` gives the device.
-   * Does nothing while a render runs, or when everything is built (which leaves the eviction
+   * With `returning` (a tab shown again), only rebuilds what the hidden tab let go of before a
+   * visible one's clock would have. Does nothing while a render runs, or when everything is built (which leaves the eviction
    * clock alone, so edits do not hold the buffers). Never rejects.
    */
-  async prepare(scene: Scene, signal: AbortSignal, runtime: () => Promise<CacheRuntime>, maxLeaf: Promise<number>): Promise<void> {
+  async prepare(scene: Scene, signal: AbortSignal, runtime: () => Promise<CacheRuntime>, maxLeaf: Promise<number>, returning = false): Promise<void> {
     const part = scene.part;
     if (this.rendering > 0 || part === null || signal.aborted || this.holds(scene)) return;
+    // A tab coming back builds again only what a visible tab would still hold: what it let go of early, before its clock ran out.
+    if (returning && !(this.#now() < this.#heldUntil)) return;
     if (this.#preparing !== null) {
       if (samePreparedWork(this.#preparing.scene, scene)) return;
       this.#preparing.controller.abort("superseded");

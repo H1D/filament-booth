@@ -67,6 +67,18 @@ describe("GpuKeeper", () => {
     expect((await asked).id).toBe(2);
   });
 
+  test("a dropped runtime that then fails does not hold head starts back", async () => {
+    let fail = true;
+    const { keeper } = setup({ failBuild: () => fail });
+    const first = keeper.runtime();
+    keeper.dropUnused(false);
+    await expect(first).rejects.toThrow("WGSL error");
+    expect(keeper.failedRecently).toBe(false);
+    fail = false;
+    await keeper.runtime();
+    expect(keeper.failedRecently).toBe(false);
+  });
+
   test("a failed build destroys its device, is remembered for head starts, and a press tries again", async () => {
     let fail = true;
     const { keeper, made, advance } = setup({ failBuild: () => fail });

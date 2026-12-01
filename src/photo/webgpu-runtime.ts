@@ -103,8 +103,11 @@ export class GpuKeeper<A extends AdapterLike, D extends DeviceLike, R extends { 
       });
       return this.#deps.build(device, adapter);
     })().catch((error: unknown) => {
-      if (this.#runtime === attempt) this.#runtime = null;
-      this.#failedAt = this.#deps.now();
+      // Only the current attempt's failure starts the back-off: a dropped one's says nothing of the device in use now.
+      if (this.#runtime === attempt) {
+        this.#runtime = null;
+        this.#failedAt = this.#deps.now();
+      }
       // A device whose pipelines failed is of no use; let it go now.
       if (made !== null && this.#device === made) this.#device = null;
       (made as D | null)?.destroy();

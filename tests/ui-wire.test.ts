@@ -13,7 +13,6 @@ type LoadedPrintState = PrintState;
 import { Ui } from "../src/ui/store";
 import { PhotoSession } from "../src/ui/photo-session";
 import { agentControl, connectPhotoPrepare, connectViewport, photoDesk, PREPARE_AFTER_MS, type ViewportLike } from "../src/ui/wire";
-import { IDLE_MS } from "../src/photo/webgpu";
 import { boothWith } from "./ui-fixtures";
 
 const scene = compileScene(defaultDocument(), null, 1);
@@ -133,11 +132,10 @@ test("a new part gets its head start at once, later edits after the scene settle
     print: { status: "empty" } as LoadedPrintState,
     subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
   };
-  const calls: { scene: typeof scene; signal: AbortSignal }[] = [];
+  const calls: { scene: typeof scene; signal: AbortSignal; returning?: boolean }[] = [];
   const warms: number[] = [];
   let visible: (() => void) | null = null;
-  let clock = 0;
-  const stop = connectPhotoPrepare(booth, { prepare: (s, signal) => { calls.push({ scene: s, signal }); }, warm: () => { warms.push(1); } }, schedule, (fn) => { visible = fn; return () => { visible = null; }; }, () => clock);
+  const stop = connectPhotoPrepare(booth, { prepare: (s, signal, returning) => { calls.push({ scene: s, signal, ...(returning ? { returning } : {}) }); }, warm: () => { warms.push(1); } }, schedule, (fn) => { visible = fn; return () => { visible = null; }; });
   expect(calls.length).toBe(0);
   booth.scene = { ...withPart, part: part(first) };
   booth.print = { status: "ready", loaded: {} as LoadedPrint };
@@ -152,16 +150,12 @@ test("a new part gets its head start at once, later edits after the scene settle
   live()[0].fn();
   expect(calls.length).toBe(2);
   expect(calls[1].signal).toBe(calls[0].signal);
-  // A tab that comes back while a visible one would still hold the work asks again, under the same signal.
-  clock += IDLE_MS - 1;
+  // A tab that comes back asks again, as returning, under the same signal (the engine decides what is still due).
   (visible as (() => void) | null)?.();
   expect(calls.length).toBe(3);
   expect(calls[2].signal).toBe(calls[0].signal);
+  expect(calls[2].returning).toBe(true);
   calls.pop();
-  // Back after the clock would have let it go anyway: nothing is rebuilt, as before head starts.
-  clock += IDLE_MS;
-  (visible as (() => void) | null)?.();
-  expect(calls.length).toBe(2);
   // A reslice stops it and warms the engine once while it loads; the part that comes back ready gets a new one at once.
   booth.print = { status: "loading", stage: "slicing", source: {} as PrintSource };
   changed();

@@ -31,7 +31,7 @@ function sceneOf(m: Mesh, variant = 0): Scene {
 const bvhData = (): BvhData => ({ nodes: new Uint32Array(16), reorderedIndices: Uint32Array.of(0, 1, 2), triOrder: Uint32Array.of(0), nodeCount: 1, rootMin: [0, 0, 0], rootMax: [1, 1, 1] });
 
 /** The cache over fakes: BVH builds wait for the test, timers are recorded, uploads make fake buffers. */
-function setup(options: { busy?: () => boolean } = {}) {
+function setup(options: { busy?: () => boolean; now?: () => number } = {}) {
   const builds: { signal: AbortSignal; done: ReturnType<typeof deferred<BvhData>> }[] = [];
   const timers: { fn: () => void; ms: number; live: boolean }[] = [];
   const buffers: FakeBuffer[] = [];
@@ -66,13 +66,15 @@ function setup(options: { busy?: () => boolean } = {}) {
     visibility: { hidden: () => hidden, onChange: (fn) => { visibilityListeners.add(fn); return () => { visibilityListeners.delete(fn); }; } },
     idleMs: 120_000,
     ...(options.busy ? { busy: options.busy } : {}),
+    ...(options.now ? { now: options.now } : {}),
   };
   const released: { preparing: boolean }[] = [];
   const cache = new SceneCache(deps, () => { released.push({ preparing: cache.preparing }); });
   const rt = (name: string): CacheRuntime => ({ device: { name } as unknown as GPUDevice, maxBindingBytes: 1 << 30 });
   const liveTimers = () => timers.filter((t) => t.live);
   const hide = () => { hidden = true; for (const fn of visibilityListeners) fn(); };
-  return { cache, builds, timers, liveTimers, buffers, released, rt, hide };
+  const show = () => { hidden = false; for (const fn of visibilityListeners) fn(); };
+  return { cache, builds, timers, liveTimers, buffers, released, rt, hide, show };
 }
 
 /** A render's resource step, as the engine runs it. */
@@ -297,5 +299,51 @@ describe("SceneCache", () => {
     await cache.prepare(sceneOf(m, 1), new AbortController().signal, async () => { throw new Error("no device"); }, Promise.resolve(4));
     await tick();
     expect(builds.every((b) => b.signal.aborted)).toBe(true);
+  });
+
+  test("an early BVH nobody takes over (a press cancelled in fits) goes on the clock when it is built", async () => {
+    const { cache, builds, liveTimers } = setup();
+    void cache.startEarly(mesh(), Promise.resolve(4));
+    await tick();
+    expect(liveTimers().length).toBe(0);
+    builds[0].done.resolve(bvhData());
+    await tick();
+    expect(liveTimers().map((t) => t.ms)).toEqual([120_000]);
+    liveTimers()[0].fn();
+    expect(cache.holdsAnything).toBe(false);
+  });
+
+  test("a tab shown again rebuilds only what a visible tab would still hold", async () => {
+    let clock = 0;
+    const { cache, builds, liveTimers, rt, hide, show } = setup({ now: () => clock });
+    const scene = sceneOf(mesh());
+    const device = rt("a");
+    const returning = () => cache.prepare(scene, new AbortController().signal, async () => device, Promise.resolve(4), true);
+    // A head start at 0 s, then a photo at 110 s: the clock runs to 230 s.
+    const first = cache.prepare(scene, new AbortController().signal, async () => device, Promise.resolve(4));
+    await tick();
+    builds[0].done.resolve(bvhData());
+    await first;
+    clock = 110_000;
+    await render(cache, scene, device);
+    await tick();
+    // Hidden at 125 s: let go at once. Back at 150 s, before 230 s: built again.
+    clock = 125_000;
+    hide();
+    expect(cache.holdsAnything).toBe(false);
+    clock = 150_000;
+    show();
+    const again = returning();
+    await tick();
+    expect(builds.length).toBe(2);
+    builds[1].done.resolve(bvhData());
+    await again;
+    expect(cache.holdsAnything).toBe(true);
+    // The clock that then runs out lets go; coming back after it builds nothing.
+    liveTimers().at(-1)?.fn();
+    cache.release();
+    await returning();
+    await tick();
+    expect(builds.length).toBe(2);
   });
 });

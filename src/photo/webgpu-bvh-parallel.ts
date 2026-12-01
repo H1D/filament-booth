@@ -343,8 +343,6 @@ export async function buildBvhParallel(
       if (options.pause && a + COPY_SLICE < src.length) await options.pause();
     }
   };
-  await copyIn(sharedPositions, positions);
-  await copyIn(sharedIndices, indices);
 
   const workers: Worker[] = [];
   /** Tasks waiting for a worker; a free worker takes the most urgent, then the largest. */
@@ -389,8 +387,13 @@ export async function buildBvhParallel(
       worker.onerror = (e) => {
         if (settled) return;
         settle();
-        // A worker that failed is not given more work.
-        job.reject(new Error(`BVH worker: ${e.message}`));
+        // A worker that failed is not given more work; with none left, nothing would run what waits.
+        const error = new Error(`BVH worker: ${e.message}`);
+        job.reject(error);
+        const at = workers.indexOf(worker);
+        if (at >= 0) workers.splice(at, 1);
+        worker.terminate();
+        if (workers.length === 0) failAll(error);
       };
       worker.postMessage(job.task);
     }
@@ -410,11 +413,15 @@ export async function buildBvhParallel(
   const chunks = (start: number, end: number) => chunkRanges(start, end, topRunning ? Math.max(KEPT_FOR_TOP, idle.length) : workers.length);
 
   try {
+    // The workers load their script while the mesh is copied into shared memory.
     for (let i = 0; i < poolSize; i++) {
       const worker = new Worker(new URL("./webgpu-bvh-worker.ts", import.meta.url), { type: "module", name: `bvh-${i}` });
       workers.push(worker);
       idle.push(worker);
     }
+    await copyIn(sharedPositions, positions);
+    await copyIn(sharedIndices, indices);
+    if (signal?.aborted) throw signal.reason;
     const tFill = performance.now();
     await runOnWorkers(chunks(0, ntris).map(([start, end]) => ({ type: "fill", positions: sharedPositions, indices: sharedIndices, sorted, order, start, end })));
     measureStage("bvh-bounds", tFill);

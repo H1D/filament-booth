@@ -14,7 +14,7 @@ import { develop } from "../develop";
 import { cyclesEngine, type CyclesEngineOptions } from "../photo/cycles";
 import { PhotoDesk, type PhotoTools } from "../photo/photo";
 import { rasterEngine } from "../photo/raster";
-import { IDLE_MS, webgpuEngine, type WebGpuEngineOptions } from "../photo/webgpu";
+import { webgpuEngine, type WebGpuEngineOptions } from "../photo/webgpu";
 import type { BeadMesh, LoadedPrint } from "../print";
 import type { Viewport, ViewportEvents } from "../viewport/viewport";
 import type { Scene } from "../scene";
@@ -107,16 +107,11 @@ const pageVisible: OnVisible = (fn) => {
  * head start (PhotoDesk.prepare): at once when a part is ready, and again
  * PREPARE_AFTER_MS after the last edit, which costs nothing while the engine still holds what the
  * scene needs and rebuilds it once that was let go. Stops that work when the part changes or a
- * reslice starts, and asks again when a hidden tab comes back within IDLE_MS of the last ask. Returns the function that disconnects it.
+ * reslice starts, and asks again (as `returning`) when a hidden tab comes back. Returns the function that disconnects it.
  */
-export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "print">, desk: Pick<PhotoDesk, "prepare" | "warm">, schedule: Schedule = setTimer, onVisible: OnVisible = pageVisible, now: () => number = Date.now): () => void {
+export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "print">, desk: Pick<PhotoDesk, "prepare" | "warm">, schedule: Schedule = setTimer, onVisible: OnVisible = pageVisible): () => void {
   let current: { readonly mesh: unknown; readonly controller: AbortController } | null = null;
-  /** When the head start was last asked for: its work would be held until IDLE_MS after that. */
-  let askedAt = -Infinity;
-  const ask = (signal: AbortSignal) => {
-    askedAt = now();
-    desk.prepare(booth.scene, signal);
-  };
+  const ask = (signal: AbortSignal) => { desk.prepare(booth.scene, signal); };
   let cancelTimer: (() => void) | null = null;
   let warmed = false;
   const check = () => {
@@ -148,10 +143,10 @@ export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "
   };
   check();
   const stop = booth.subscribe(check);
-  // A hidden tab lets the engine's work go at once. Coming back builds it again only if a visible tab
-  // would still hold it (asked for less than IDLE_MS ago); after that the clock would have let it go too.
+  // A hidden tab lets the engine's work go at once. Coming back asks for it again; the engine builds
+  // only what a visible tab would still hold, as it knows its own clock (photos restart it too).
   const stopVisible = onVisible(() => {
-    if (current !== null && !current.controller.signal.aborted && now() - askedAt < IDLE_MS) ask(current.controller.signal);
+    if (current !== null && !current.controller.signal.aborted) desk.prepare(booth.scene, current.controller.signal, true);
   });
   return () => { stop(); stopVisible(); cancelTimer?.(); current?.controller.abort("disconnected"); };
 }
