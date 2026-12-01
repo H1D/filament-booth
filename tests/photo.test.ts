@@ -1050,6 +1050,23 @@ describe("prepare", () => {
     expect(prepare).not.toHaveBeenCalled();
   });
 
+  test("a photo that ends without developing lets go of what the press started, one that develops does not", async () => {
+    const bench = new Bench();
+    const released: string[] = [];
+    const engine = new FakeEngine("webgpu", bench);
+    const desk = new PhotoDesk([engine], { ...bench.tools, release: () => { released.push("release"); } });
+    const cancelled = desk.take(scene, "part");
+    await vi.waitFor(() => { expect(engine.renders).toBe(1); });
+    cancelled.cancel();
+    await cancelled.result.catch(() => {});
+    expect(released).toEqual(["release"]);
+    const done = desk.take(scene, "part");
+    await vi.waitFor(() => { expect(engine.renders).toBe(2); });
+    engine.complete(4);
+    await done.result;
+    expect(released).toEqual(["release"]);
+  });
+
   test("the develop tools start when PHOTO is pressed", async () => {
     const bench = new Bench();
     const films: FilmSection[] = [];

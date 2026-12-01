@@ -68,7 +68,7 @@ One saved `BoothDocument` (plain JSON) is compiled by the pure function `compile
 - **Single lowering**: only `compileScene` turns settings into geometry, frames and watts.
 - **Section identity**: change detection is `===` on `scene.part`, `lights`, `backdrop`, `world`, `camera`, `film`.
 - **One table per fact**: `BOUNDS` (limits), `BEAD_WORD` (vertex packing), `LayerTable` (shading), `FILM_DEFAULTS` (render settings), `src/print/calibration.ts` (bead shape).
-- **Fresh worker per job**: one per slice, one per Cycles scene setup (a camera or film change renders again in it), one pool per BVH build and one per develop (started at the press). Cancel is terminate.
+- **Fresh worker per job**: one per slice, one per Cycles scene setup (a camera or film change renders again in it), one pool per BVH build, per hidden-face cover test (print/cover-parallel.ts) and per develop (started at the press). Cancel is terminate.
 - **Head start, same photo**: `PhotoDesk.prepare` builds a new part's BVH while the user is still setting up, and the press starts the develop tools. Neither may change a pixel; `bun tools/bench/photo.ts` checks every photo against a reference.
 - **Ports and fakes**: `BoothDeps`, `PhotoEngine`, `PhotoTools` are injected. Each module has a dev page under `dev/`.
 - **Ground truth by script**: numbers that must match Blender are dumped from Blender by `tools/blender/`.

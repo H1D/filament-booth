@@ -7,12 +7,12 @@ import { DEFAULT_SLICE } from "../document";
 import type { SliceSettings } from "../document";
 import type { BeadMesh, Centreline, PrintSource, SlicedPrint } from "../print";
 import { fromBin, thin } from "./centreline";
-import { parse, type Toolpath } from "./gcode";
+import { parse, type Run, type Toolpath } from "./gcode";
 import { readHeader } from "./header";
 import { sliceStl } from "./slicer";
 import { sweep } from "./sweep";
 import { gcodeFrom3mf, isZip } from "./threemf";
-import { coverOfToolpath, tablesOf, wallsToCentreline } from "./toolpath";
+import { coverOfToolpathParallel, shownRuns, tablesOf, wallsToCentreline } from "./toolpath";
 
 export type Stage = "reading" | "slicing" | "parsing" | "walls" | "sweeping";
 
@@ -30,6 +30,8 @@ interface Built {
   centreline: Centreline;
   /** Kept until hidden() has worked out the cover bits; none for a prebuilt centreline. */
   toolpath: Toolpath | null;
+  /** shownRuns(toolpath), kept from the centreline for the cover test; let go with the toolpath. */
+  shown?: Run[] | null;
   /** Per centreline point (cover.ts), until hidden() has swept them into the flags. */
   cover?: Uint8Array;
   hidden?: Uint8Array | null;
@@ -78,8 +80,9 @@ export class PrintSession {
     if (built.hidden !== undefined) return built.hidden;
     await job.checkpoint();
     if (built.toolpath) {
-      built.cover = coverOfToolpath(built.toolpath, built.sliced.layerHeightMm);
+      built.cover = await coverOfToolpathParallel(built.toolpath, built.sliced.layerHeightMm, job.signal, undefined, built.shown ?? undefined);
       built.toolpath = null; // before the sweep, which allocates a whole mesh again
+      built.shown = null;
       await job.checkpoint();
     }
     built.hidden = built.cover ? sweep({ ...built.centreline, cover: built.cover }).hidden ?? null : null;
@@ -145,7 +148,8 @@ export class PrintSession {
     const tp = parse(text, sliced.layerHeightMm);
     job.stage("walls");
     await job.checkpoint();
-    const centreline = wallsToCentreline(tp, sliced.layerHeightMm);
-    return { key, sliced: { ...sliced, ...tablesOf(tp) }, centreline, toolpath: tp };
+    const shown = shownRuns(tp);
+    const centreline = wallsToCentreline(tp, sliced.layerHeightMm, undefined, shown);
+    return { key, sliced: { ...sliced, ...tablesOf(tp) }, centreline, toolpath: tp, shown };
   }
 }

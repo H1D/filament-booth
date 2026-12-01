@@ -45,9 +45,10 @@ files[16]{path,purpose}:
 - AgX is Blender 5.2.3's own, baked by `tools/blender/bake_agx.py` into `public/lut/` (57³ base cube plus per-look 49³ warps). Worst error 0.68/255.
 - The scene attribute for the print direction is `path_tangent`. `tangent` would be read by Cycles as the UV tangent.
 
-- Speed (2026-12, `tools/bench/RESULTS.md`): the WebGPU engine keeps two samples queued and traces a 1600 px film in one dispatch per sample; the refining pass is read back while later samples run. A cancel returns at once and the GPU finishes what was queued. Finish now and the time limit can end with one more sample than before.
-- `connectPhotoPrepare` asks `PhotoDesk.prepare` once per part, as soon as it is ready: the BVH (workers), shading vertices (sliced on the page), studio and world are built before the press. Aborted when the part changes or a reslice starts; never during a photo; evicted after 2 min like a render's.
-- At the press the desk calls `PhotoTools.prepare`: AgX tables, denoiser weights and the develop workers load while the engine samples.
+- Speed (2026-12, `tools/bench/RESULTS.md`): the WebGPU engine keeps two samples queued. Dispatches start at 1024 px squares and then take the largest of 512, 1024 or 2048 px that the last sample's pace keeps under 400 ms, so a fast GPU traces a 1600 px film in one dispatch per sample and a slow one stays far from the driver's watchdog. The refining pass is read back while later samples run. A cancel returns at once and the GPU finishes what was queued. Finish now and the time limit can end with one more sample than before.
+- The part's BVH starts on the CPU as soon as its hidden faces are in (`fits` at the press, or the head start), while the device and pipelines come up; the render takes it over.
+- `connectPhotoPrepare` asks `PhotoDesk.prepare` as soon as a part is ready, and again 1 s after later edits: the BVH (workers), shading vertices (sliced on the page), studio and world are built before the press. A prepare that finds everything built does nothing and leaves the 2 min eviction clock alone, so edits do not hold the buffers; one after eviction builds again. Aborted when the part changes or a reslice starts; never during a photo. A device that only a head start used is released with the buffers.
+- At the press the desk calls `PhotoTools.prepare`: AgX tables, denoiser weights and the develop workers (for films of 512 Ki pixels and more) load while the engine samples; a photo that ends without developing calls `PhotoTools.release`, which closes them.
 
 ## Gotchas
 

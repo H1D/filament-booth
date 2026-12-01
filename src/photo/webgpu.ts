@@ -20,10 +20,14 @@ import { buildBlackmanHarrisCdf, buildHdrCdf, GGX_TABLE_FLOATS, packGgxTables, t
 const BASE = import.meta.env.BASE_URL;
 export const IDLE_MS = 120_000;
 /**
- * The largest square one dispatch traces. A 1600 px photo is one dispatch per sample, which keeps the
- * GPU busier than tiles do; bigger films are still cut so no single dispatch runs for long.
+ * The squares one dispatch may trace. Sampling starts at TILE_START and then takes the largest
+ * size whose dispatch the last sample's pace says stays within DISPATCH_BUDGET_MS, so a fast GPU
+ * traces a 1600 px photo in one dispatch per sample and a slow one stays far from the driver's
+ * watchdog (2 s on Windows). Tiles change which pixels a dispatch covers, never a pixel's value.
  */
-const TILE_SIZE = 2048;
+const TILE_SIZES = [512, 1024, 2048] as const;
+const TILE_START = 1024;
+const DISPATCH_BUDGET_MS = 400;
 const PASS_INTERVAL_MS = 450;
 /** Samples queued on the GPU ahead of the page. Two keep it busy while the page reads back a pass. */
 const SAMPLES_IN_FLIGHT = 2;
@@ -164,8 +168,17 @@ const PACK_SLICE_VERTS = 262_144;
 /** Lets the page handle input between slices of work done ahead of a photo. */
 const pageTurn = (): Promise<void> => {
   const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
-  return scheduler?.yield ? scheduler.yield() : new Promise((resolve) => { setTimeout(resolve, 0); });
+  if (scheduler?.yield) return scheduler.yield();
+  // A message is a task of its own without setTimeout's 4 ms clamp.
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => { channel.port1.close(); resolve(); };
+    channel.port2.postMessage(null);
+  });
 };
+
+/** The BVH's leaf size for a device's storage binding limit. A smaller binding needs bigger leaves, fewer nodes. */
+const maxLeafFor = (maxBindingBytes: number): number => (maxBindingBytes >= 512 * 1024 * 1024 ? 4 : maxBindingBytes >= 256 * 1024 * 1024 ? 6 : 8);
 
 /**
  * The part's shading vertices, packed in slices of PACK_SLICE_VERTS. Each slice is a view of
@@ -396,6 +409,11 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
   const cache: CacheState = { partBlas: null, partShading: null, studio: null, hdr: null, timer: null };
 
   const releasePart = () => {
+    if (!deviceUsed && runtime !== null && rendering === 0) {
+      const dropped = runtime;
+      runtime = null;
+      void dropped.then((rt) => { rt.device.destroy(); }, () => {});
+    }
     if (cache.partBlas) {
       cache.partBlas.posBuf.destroy();
       cache.partBlas.trisBuf.destroy();
@@ -440,12 +458,31 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
   };
 
-  const getRuntime = (): Promise<GpuRuntime> => {
-    runtime ??= (async () => {
+  let adapterPromise: Promise<GPUAdapter> | null = null;
+  const getAdapter = (): Promise<GPUAdapter> => {
+    adapterPromise ??= (async () => {
       const gpu = typeof navigator === "undefined" ? undefined : navigator.gpu;
       if (!gpu) throw new Error("no WebGPU in this browser");
       const adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
       if (!adapter) throw new Error("no WebGPU adapter");
+      return adapter;
+    })().catch((error: unknown) => {
+      adapterPromise = null;
+      throw error;
+    });
+    return adapterPromise;
+  };
+  /** Whether a photo has rendered on the current device. One the head start made and no photo used goes with the buffers. */
+  let deviceUsed = false;
+
+  const getRuntime = (): Promise<GpuRuntime> => {
+    runtime ??= (async () => {
+      deviceUsed = false;
+      const tRt = performance.now();
+      const adapter = await getAdapter();
+      measureStage("rt-adapter", tRt);
+      // An adapter gives one device; the next runtime asks for a fresh one.
+      adapterPromise = null;
       const maxBinding = adapter.limits.maxStorageBufferBindingSize;
       const maxBuf = adapter.limits.maxBufferSize;
       const device = await adapter.requestDevice({
@@ -455,6 +492,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
           maxStorageBuffersPerShaderStage: Math.min(16, adapter.limits.maxStorageBuffersPerShaderStage),
         },
       });
+      measureStage("rt-device", tRt);
       void device.lost.then(() => {
         releasePart();
         runtime = null;
@@ -472,10 +510,12 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         compileShader("path-trace", PATH_TRACE_WGSL),
         compileShader("resolve", RESOLVE_WGSL),
       ]);
+      measureStage("rt-modules", tRt);
       const [tracePipeline, resolvePipeline] = await Promise.all([
         device.createComputePipelineAsync({ layout: "auto", compute: { module: traceModule, entryPoint: "main" } }),
         device.createComputePipelineAsync({ layout: "auto", compute: { module: resolveModule, entryPoint: "main" } }),
       ]);
+      measureStage("rt-pipelines", tRt);
       return {
         device, tracePipeline, resolvePipeline, ggxData: packGgxTables(),
         maxBindingBytes: device.limits.maxStorageBufferBindingSize,
@@ -499,7 +539,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
     if (scene.part) await hiddenFacesSettled(scene.part.mesh);
     const hidden = scene.part?.mesh.hidden;
     const triCount = scene.part ? visibleTriangles(scene.part.mesh) : 0;
-    const maxLeaf = rt.maxBindingBytes >= 512 * 1024 * 1024 ? 4 : rt.maxBindingBytes >= 256 * 1024 * 1024 ? 6 : 8;
+    const maxLeaf = maxLeafFor(rt.maxBindingBytes);
     let bvhMs = 0;
     let bvhCached = false;
     // 1. Part BLAS and 2. part shading vertices. The BVH builds in workers while the page packs
@@ -525,13 +565,27 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
           cache.partBlas.nodesBuf.destroy();
           cache.partBlas = null;
         }
-        const v = await visible();
-        if (signal.aborted && signal.reason !== "finish") throw signal.reason;
-        const startedAt = performance.now();
-        const build = buildBvhParallel(v.position, v.index, { maxLeaf, signal, ...(background ? { pause: yieldToPage } : {}) });
-        // Awaited below; if packing throws first, the build's own failure is not the one to report.
-        build.catch(() => {});
-        pendingBvh = { vis: v, build, startedAt };
+        // An early build of this part may still be cutting out its visible faces; wait for it to start rather than build twice.
+        const run = earlyRun;
+        if (run !== null && run.mesh === part.mesh && !run.controller.signal.aborted) await untilCancelled(run.done, signal);
+        const early = earlyBvh !== null && earlyBvh.mesh === part.mesh && earlyBvh.hidden === hidden && earlyBvh.maxLeaf === maxLeaf ? earlyBvh : null;
+        earlyBvh = null;
+        if (early !== null) {
+          // The head start began this build before the device was up. Should it fail, build again here.
+          vis = early.vis;
+          const own = () => buildBvhParallel(early.vis.position, early.vis.index, { maxLeaf, signal, ...(background ? { pause: yieldToPage } : {}) });
+          const build = early.build.catch(() => own());
+          build.catch(() => {});
+          pendingBvh = { vis: early.vis, build, startedAt: early.startedAt };
+        } else {
+          const v = await visible();
+          if (signal.aborted && signal.reason !== "finish") throw signal.reason;
+          const startedAt = performance.now();
+          const build = buildBvhParallel(v.position, v.index, { maxLeaf, signal, ...(background ? { pause: yieldToPage } : {}) });
+          // Awaited below; if packing throws first, the build's own failure is not the one to report.
+          build.catch(() => {});
+          pendingBvh = { vis: v, build, startedAt };
+        }
       }
 
       const mat = part.material;
@@ -633,11 +687,59 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
   const serialized = <T>(work: () => Promise<T>): Promise<T> => {
     const run = resourceQueue.then(work, work);
     resourceQueue = run.catch(() => {});
+    // Work a cancelled render left running still fills the cache, which must still be let go of.
+    void run.finally(() => {
+      if (runtime !== null && rendering === 0 && preparing === null && (cache.partBlas || cache.partShading || cache.studio || cache.hdr)) scheduleEviction();
+    }).catch(() => {});
     return run;
   };
+  /**
+   * A part BVH the head start began on the CPU before the device was up (its leaf size comes from
+   * the adapter's limit, which the device asks for in full). ensureResources takes it over.
+   */
+  let earlyBvh: {
+    readonly mesh: PartSection["mesh"]; readonly hidden: Uint8Array | undefined; readonly maxLeaf: number;
+    readonly vis: PartSection["mesh"]; readonly build: Promise<BvhData>; readonly startedAt: number;
+  } | null = null;
+  const startEarlyBvh = async (mesh: PartSection["mesh"], signal: AbortSignal): Promise<void> => {
+    const adapter = await getAdapter();
+    await hiddenFacesSettled(mesh);
+    if (signal.aborted) return;
+    const hidden = mesh.hidden;
+    if (cache.partBlas?.mesh === mesh && cache.partBlas.hidden === hidden) return;
+    if (earlyBvh?.mesh === mesh && earlyBvh.hidden === hidden) return;
+    const tVis = performance.now();
+    const vis = await visiblePartInSlices(mesh, yieldToPage);
+    measureStage("visible", tVis);
+    if (signal.aborted) return;
+    if (cache.partBlas?.mesh === mesh && cache.partBlas.hidden === hidden) return;
+    const maxLeaf = maxLeafFor(adapter.limits.maxStorageBufferBindingSize);
+    const startedAt = performance.now();
+    const build = buildBvhParallel(vis.position, vis.index, { maxLeaf, signal, pause: yieldToPage });
+    const mine = { mesh, hidden, maxLeaf, vis, build, startedAt };
+    earlyBvh = mine;
+    build.catch(() => { if (earlyBvh === mine) earlyBvh = null; });
+  };
+  /** The early BVH run for one part, so the press and the head start share it; another part stops it. */
+  let earlyRun: { readonly mesh: PartSection["mesh"]; readonly controller: AbortController; readonly done: Promise<void> } | null = null;
+  const startEarly = (mesh: PartSection["mesh"]): Promise<void> => {
+    if (earlyRun?.mesh === mesh && !earlyRun.controller.signal.aborted) return earlyRun.done;
+    earlyRun?.controller.abort("another part");
+    const controller = new AbortController();
+    const done = startEarlyBvh(mesh, controller.signal).catch(() => {});
+    earlyRun = { mesh, controller, done };
+    return done;
+  };
+  const stopEarly = (unless: PartSection["mesh"] | undefined) => {
+    if (earlyRun !== null && earlyRun.mesh !== unless) {
+      earlyRun.controller.abort("another part");
+      earlyRun = null;
+    }
+    if (earlyBvh !== null && earlyBvh.mesh !== unless) earlyBvh = null;
+  };
   let rendering = 0;
-  /** A head start gives the page turns, unless a photo is already waiting for it. */
-  const yieldToPage = (): Promise<void> => (rendering > 0 ? Promise.resolve() : pageTurn());
+  /** Work ahead of a photo gives the page a turn between slices, even when a photo waits for it: a turn is cheap. */
+  const yieldToPage = pageTurn;
   let preparing: { readonly scene: Scene; readonly controller: AbortController } | null = null;
 
   return {
@@ -650,8 +752,13 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         return { reason: "no WebGPU in this browser" };
       }
       try {
-        const rt = await getRuntime();
-        if (scene.part) await hiddenFacesSettled(scene.part.mesh);
+        // The BVH needs only the CPU and the hidden faces: it starts now, while the device and pipelines come up.
+        if (scene.part) void startEarly(scene.part.mesh);
+        const tFits = performance.now();
+        const [rt] = await Promise.all([
+          getRuntime().finally(() => { measureStage("fits-device", tFits); }),
+          scene.part ? hiddenFacesSettled(scene.part.mesh).finally(() => { measureStage("fits-hidden", tFits); }) : null,
+        ]);
         const tris = scene.part ? visibleTriangles(scene.part.mesh) : 0;
         const verts = scene.part ? scene.part.mesh.position.length / 3 : 0;
         const posBytes = verts * 12;
@@ -670,7 +777,14 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       }
     },
     prepare: async (scene, signal) => {
-      if (rendering > 0 || scene.part === null || signal.aborted) return;
+      const part = scene.part;
+      if (rendering > 0 || part === null || signal.aborted) return;
+      // Already built: nothing to do, and the eviction clock keeps running, so edits do not hold the buffers.
+      const mat = part.material, hidden = part.mesh.hidden;
+      if (cache.partBlas?.mesh === part.mesh && cache.partBlas.hidden === hidden
+        && cache.partShading?.mesh === part.mesh && cache.partShading.hidden === hidden
+        && cache.partShading.layers === mat.layers && cache.partShading.speedGain === mat.speedGain
+        && cache.studio?.backdrop === scene.backdrop && cache.studio.props === scene.props && cache.hdr?.hdrId === scene.world.hdrId) return;
       if (preparing !== null) {
         if (samePreparedWork(preparing.scene, scene)) return;
         preparing.controller.abort("superseded");
@@ -681,7 +795,11 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       const mine = { scene, controller };
       preparing = mine;
       try {
+        // The BVH needs only the CPU: it starts as soon as the hidden faces are in, while the device comes up.
+        const early = startEarly(part.mesh);
+        controller.signal.addEventListener("abort", () => { if (earlyRun?.mesh === part.mesh && rendering === 0) stopEarly(undefined); });
         const rt = await getRuntime();
+        await early;
         await serialized(async () => {
           // A render that started since owns the cache; it builds what it needs itself.
           if (rendering > 0 || controller.signal.aborted) return;
@@ -709,8 +827,11 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
 
       const triCount = scene.part ? visibleTriangles(scene.part.mesh) : 0;
       // A prepare for another scene would only hold this render up, and none may change the cache under it.
-      if (preparing !== null && !samePreparedWork(preparing.scene, scene)) preparing.controller.abort("superseded");
+      // Only another part's head start is in the way; for this part its BVH is the long pole either way.
+      if (preparing !== null && preparing.scene.part?.mesh !== scene.part?.mesh) preparing.controller.abort("superseded");
+      stopEarly(scene.part?.mesh);
       rendering++;
+      deviceUsed = true;
 
       let bvhMs = 0;
       let bvhCached = false;
@@ -972,6 +1093,8 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
           }, () => {}).finally(() => { preview = null; });
         };
 
+        let tile: number = TILE_START;
+        let lastDoneAt: number | null = null;
         let finishing = signal.aborted && signal.reason === "finish";
         try {
           for (let s = 0; s < samples; s++) {
@@ -979,10 +1102,11 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
               if (signal.reason === "finish" && doneSamples > 0) { finishing = true; break; }
               if (signal.reason !== "finish") throw signal.reason;
             }
-            for (let ty = 0; ty < height; ty += TILE_SIZE) {
-              const th = Math.min(TILE_SIZE, height - ty);
-              for (let tx = 0; tx < width; tx += TILE_SIZE) {
-                const tw = Math.min(TILE_SIZE, width - tx);
+            const tileSize = tile;
+            for (let ty = 0; ty < height; ty += tileSize) {
+              const th = Math.min(tileSize, height - ty);
+              for (let tx = 0; tx < width; tx += tileSize) {
+                const tw = Math.min(tileSize, width - tx);
                 if (signal.aborted && signal.reason !== "finish") throw signal.reason;
                 pU32[2] = tx; pU32[3] = ty;
                 pU32[4] = tw; pU32[5] = th;
@@ -1000,7 +1124,17 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
             doneSamples = s + 1;
             inFlight.push(device.queue.onSubmittedWorkDone());
             // A cancel does not wait for the GPU: work already queued finishes on its own.
-            if (inFlight.length >= SAMPLES_IN_FLIGHT) await untilCancelled(inFlight.shift()!, signal);
+            if (inFlight.length >= SAMPLES_IN_FLIGHT) {
+              await untilCancelled(inFlight.shift()!, signal);
+              // With the queue full, samples finish one GPU sample apart: that pace sizes the next dispatches.
+              const now = performance.now();
+              if (lastDoneAt !== null) {
+                const msPerPixel = (now - lastDoneAt) / npix;
+                const fits = (size: number) => Math.min(size, width) * Math.min(size, height) * msPerPixel <= DISPATCH_BUDGET_MS;
+                tile = TILE_SIZES.filter(fits).at(-1) ?? TILE_SIZES[0];
+              }
+              lastDoneAt = now;
+            }
             if (signal.aborted && signal.reason !== "finish") throw signal.reason;
             const now = performance.now();
             if (doneSamples < samples && !finishing && preview === null && (doneSamples === 1 || now - lastPassAt >= PASS_INTERVAL_MS)) {

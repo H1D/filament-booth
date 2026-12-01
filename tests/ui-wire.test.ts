@@ -12,7 +12,7 @@ import type { BeadMesh, LoadedPrint, PrintSource, PrintState } from "../src/prin
 type LoadedPrintState = PrintState;
 import { Ui } from "../src/ui/store";
 import { PhotoSession } from "../src/ui/photo-session";
-import { agentControl, connectPhotoPrepare, connectViewport, photoDesk, type ViewportLike } from "../src/ui/wire";
+import { agentControl, connectPhotoPrepare, connectViewport, photoDesk, PREPARE_AFTER_MS, type ViewportLike } from "../src/ui/wire";
 import { boothWith } from "./ui-fixtures";
 
 const scene = compileScene(defaultDocument(), null, 1);
@@ -114,9 +114,16 @@ test("a lite mesh that arrives after another part opened is not shown", async ()
   await vi.waitFor(() => { expect(viewport.lites).toEqual([lite]); });
 });
 
-test("each part gets one head start as soon as it is ready, stopped when the part changes", () => {
+test("a new part gets its head start at once, later edits after the scene settles, and a part change stops it", () => {
   const listeners = new Set<() => void>();
   const changed = () => { for (const fn of listeners) fn(); };
+  const timers: { fn: () => void; ms: number; live: boolean }[] = [];
+  const schedule = (fn: () => void, ms: number) => {
+    const t = { fn: () => { t.live = false; fn(); }, ms, live: true };
+    timers.push(t);
+    return () => { t.live = false; };
+  };
+  const live = () => timers.filter((t) => t.live);
   const withPart = compileScene(defaultDocument(), null, 2);
   const part = (mesh: object) => ({ mesh } as unknown as NonNullable<typeof scene.part>);
   const first = {}, second = {};
@@ -126,26 +133,30 @@ test("each part gets one head start as soon as it is ready, stopped when the par
     subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
   };
   const calls: { scene: typeof scene; signal: AbortSignal }[] = [];
-  const stop = connectPhotoPrepare(booth, { prepare: (s, signal) => { calls.push({ scene: s, signal }); } });
+  const stop = connectPhotoPrepare(booth, { prepare: (s, signal) => { calls.push({ scene: s, signal }); } }, schedule);
   expect(calls.length).toBe(0);
   booth.scene = { ...withPart, part: part(first) };
   booth.print = { status: "ready", loaded: {} as LoadedPrint };
   changed();
   expect(calls.length).toBe(1);
-  expect(calls[0].scene).toBe(booth.scene);
-  // Edits of the same part start nothing new.
+  expect(live().length).toBe(0);
+  // Edits of the same part ask again once the scene has settled, under the same signal.
   booth.scene = { ...booth.scene, docRev: 3 };
   changed();
-  expect(calls.length).toBe(1);
-  // A reslice stops it; the part that comes back ready gets a new one.
+  changed();
+  expect(live().map((t) => t.ms)).toEqual([PREPARE_AFTER_MS]);
+  live()[0].fn();
+  expect(calls.length).toBe(2);
+  expect(calls[1].signal).toBe(calls[0].signal);
+  // A reslice stops it; the part that comes back ready gets a new one at once.
   booth.print = { status: "loading", stage: "slicing", source: {} as PrintSource };
   changed();
   expect(calls[0].signal.aborted).toBe(true);
   booth.scene = { ...booth.scene, part: part(second) };
   booth.print = { status: "ready", loaded: {} as LoadedPrint };
   changed();
-  expect(calls.length).toBe(2);
+  expect(calls.length).toBe(3);
   stop();
-  expect(calls[1].signal.aborted).toBe(true);
+  expect(calls[2].signal.aborted).toBe(true);
   expect(listeners.size).toBe(0);
 });

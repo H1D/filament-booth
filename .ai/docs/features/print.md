@@ -39,6 +39,8 @@ files[16]{path,purpose}:
 - After an open or a re-slice the worker sends three messages: the mesh, then the lite mesh unasked, then the hidden flags, which the pipeline sets on the mesh. The cover test takes a few seconds on a large part, so it runs after the part is on show. A Cycles photo started before the flags arrive waits for them in `cyclesEngine.fits` (`hiddenFacesSettled`): they save it more than they take. Only when they never come (a newer print, a worker error) does it render every face.
 - The test runs on a centreline built with jitter 0, whose points are the shown one's index for index. The wobble's few-micrometre slits sit inside dark grooves; a real lean of more than 5 um keeps the flat. Coverage is exact along the test lines, not across a whole face: on BSCH-04 a few hundred of the 700,000 culled faces have a sliver of open groove beside them.
 
+- The hidden faces' cover test (print/cover.ts) runs on a pool of workers in bands of heights (print/cover-parallel.ts, `coverOfToolpathParallel`); the bits equal the single pass's (tests/cover-parallel.test.ts). The visible extrusions (`shownRuns`) are kept from the open, so the test does not work them out again.
+
 ## Gotchas
 
 - The mesher matches the Python reference to 1.3 µm over 5.8M vertices. `tests/print-parity.test.ts` needs `$BOOTH_REF` and skips without it.

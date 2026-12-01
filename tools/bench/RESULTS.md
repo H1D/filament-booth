@@ -17,6 +17,7 @@ Machine: brick, RTX 3060 12 GB, 16 threads, Chromium with Vulkan in headless gam
 | baseline 1bddd43 (`base-v2`, today's bench) | 21.94 | 23.33 | 12.20 | 2.4 s cold, 1.3 s warm | none |
 | round 1 (cece42e, `r1c`, old bench: no fresh shader cache) | 10.44 | 16.55 | 8.03 | not measured | 0.7 to 2.7 s (judges' measurements) |
 | round 2 (`r2c`, `r2d` clean shots) | 9.06 to 9.29 | 14.95 to 16.61 | 7.61 to 7.81 | 0.2 to 0.4 s | 0.13 to 0.17 s |
+| round 3 (`r3c`, 2 cold, 2 cold-now, 6 warm, all clean) | 7.86 (7.72 to 8.00) | 15.08 (15.00 to 15.16) | 7.83 (7.75 to 7.89) | 0.2 s, 0.64 s cold-now | 0.07 s |
 
 The first baseline run with the round-0 bench (`baseline`, 3 cold and 9 warm, no fresh shader cache) gave cold 26.08 (19.69 to 27.52) and warm 12.25 (12.14 to 20.64).
 
@@ -35,7 +36,7 @@ From the app's `photo:<stage>` User Timing measures. The baseline had none, so i
 | cold only: BVH build | 4.0 to 4.4, after the press | 2.8 to 3.1, before the press |
 | cold only: pack shading vertices | 2.24, after the press | 0.38, before the press, sliced |
 
-Cold-now still waits about 3.3 s for the part's hidden faces (print/cover.ts in the print worker) before the BVH can start, then about 3 s of BVH.
+In round 3 a cold press 6 s after ready is as fast as a warm one: the head start has built everything. A press the moment the part is ready (cold-now) waits about 6.5 s before sampling: the hidden faces now take about 1 s (cover test on workers), the BVH about 3 s beside them, but the device takes about 2.4 s and the path tracer's pipeline about 4.4 s more to compile with an empty driver cache while the page is starting the preview (`rt-device`, `rt-pipelines`). With a warm driver cache that compile is much shorter; a browser that has run the app before keeps it.
 
 ## Round 1
 
@@ -53,7 +54,17 @@ Cold-now still waits about 3.3 s for the part's hidden faces (print/cover.ts in 
 - Denoiser tiles are pipelined: the next tile is cropped while the GPU runs the current one. Frames live in shared memory, so developing copies nothing.
 - Kernel experiments that did not help: 8x4 workgroups (no change), 16x8 (0.35 s slower), 16-byte vertex positions (0.2 s slower).
 
+## Round 3
+
+- The part's BVH starts on the CPU as soon as the hidden faces are in, from `fits` at the press or from the head start, while the device and pipeline come up. `fits` waits for the device and the hidden faces together.
+- The hidden faces' cover test runs on workers in bands of heights (`src/print/cover-parallel.ts`), byte for byte the single pass (`tests/cover-parallel.test.ts`, BSCH-04 included); the visible extrusions are kept from the open instead of worked out again (1.3 s).
+- Dispatch size adapts: 1024 px squares first, then the largest of 512, 1024, 2048 px that the measured pace keeps under 400 ms per dispatch, so a slow GPU never runs one long dispatch.
+- The head start is asked again 1 s after edits; it does nothing while the buffers are built (and does not extend their 2 min), and rebuilds after eviction. A device only a head start used is released with the buffers. Work a cancelled render left running is evicted too.
+- The develop pool starts only for films that use it and is closed when a photo ends without developing.
+- Bench: a pixel difference fails the run; warm presses never wait past the engine's 2 min cache; clean means no other GPU process above 5 % and no CPU load at the press; head-start stages that began before the press are labelled `ahead:`.
+- Tried and dropped: three samples queued (no gain); the develop pool on every thread and the denoiser's clamp on the pool (develop got slower on this shared machine).
+
 ## Known behaviour differences
 
 - Finish now and the time limit can end with one more sample than before, because two samples are queued on the GPU.
-- After a part is ready, the WebGPU device, the BVH and the part's buffers exist before any photo, and are released 2 min later like a render's.
+- After a part is ready, the WebGPU device, the BVH and the part's buffers exist before any photo; the buffers (and the device, if no photo used it) are released 2 min later like a render's.

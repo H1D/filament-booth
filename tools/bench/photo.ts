@@ -33,7 +33,7 @@
  */
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -157,10 +157,14 @@ async function photo(page: Page): Promise<{ marks: { state: string; t: number }[
   const { t0, stages } = await page.evaluate(() => {
     (Reflect.get(window, "benchObserver") as MutationObserver).disconnect();
     const stages: Record<string, number> = {};
+    const t0 = Reflect.get(window, "benchT0") as number;
     for (const m of performance.getEntriesByType("measure")) {
-      if (m.name.startsWith("photo:")) stages[m.name.slice(6)] = (stages[m.name.slice(6)] ?? 0) + m.duration;
+      if (!m.name.startsWith("photo:")) continue;
+      // Head-start work that began before the press is labelled so: it did not run inside the photo.
+      const name = m.startTime < t0 ? `ahead:${m.name.slice(6)}` : m.name.slice(6);
+      stages[name] = (stages[name] ?? 0) + m.duration;
     }
-    return { t0: Reflect.get(window, "benchT0") as number, stages };
+    return { t0, stages };
   });
   return { marks, t0, stages };
 }
@@ -185,8 +189,37 @@ function gpuBusy(): number | null {
   return r.status === 0 && Number.isFinite(v) ? v : null;
 }
 
-/** The highest GPU share (SM %) any process other than the bench's browser took in one nvidia-smi sample, or null. */
-function otherGpuUse(): Promise<number | null> {
+/** Parent pid of `pid` from /proc, or null. */
+function parentOf(pid: number): number | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+  } catch {
+    return null;
+  }
+}
+
+/** This process, the processes it runs under (gamescope), and every process below it (the browser it launched). */
+function ownPids(): Set<number> {
+  // Below this process: the browser and its GPU process. Above it, only the direct line (gamescope), not its other children.
+  const below = new Set<number>([process.pid]);
+  let all: number[] = [];
+  try { all = readdirSync("/proc").filter((d) => /^\d+$/.test(d)).map(Number); } catch { /* no /proc */ }
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const p of all) {
+      if (below.has(p)) continue;
+      const parent = parentOf(p);
+      if (parent !== null && below.has(parent)) { below.add(p); grew = true; }
+    }
+  }
+  const own = new Set(below);
+  for (let p = parentOf(process.pid); p !== null && p > 1 && !own.has(p); p = parentOf(p)) own.add(p);
+  return own;
+}
+
+/** The highest GPU share (SM %) any process outside `own` took in one nvidia-smi sample, or null. */
+function otherGpuUse(own: ReadonlySet<number>): Promise<number | null> {
   return new Promise((resolve) => {
     execFile("nvidia-smi", ["pmon", "-c", "1", "-s", "u"], { encoding: "utf8", timeout: 5000 }, (error, stdout) => {
       if (error) { resolve(null); return; }
@@ -194,8 +227,7 @@ function otherGpuUse(): Promise<number | null> {
       for (const line of stdout.split("\n")) {
         const f = line.trim().split(/\s+/);
         if (f.length < 5 || f[0].startsWith("#")) continue;
-        const name = f.slice(9).join(" ");
-        if (/chrom|gamescope/i.test(name)) continue;
+        if (own.has(Number(f[1]))) continue;
         const sm = Number.parseFloat(f[3]);
         if (Number.isFinite(sm)) worst = Math.max(worst, sm);
       }
@@ -205,12 +237,12 @@ function otherGpuUse(): Promise<number | null> {
 }
 
 /** Samples otherGpuUse until stopped; resolves with the highest share seen. */
-function watchOtherGpu(): { stop: () => Promise<number | null> } {
+function watchOtherGpu(own: ReadonlySet<number>): { stop: () => Promise<number | null> } {
   let running = true;
   let worst: number | null = null;
   const loop = (async () => {
     while (running) {
-      const v = await otherGpuUse();
+      const v = await otherGpuUse(own);
       if (v === null) return;
       worst = Math.max(worst ?? 0, v);
     }
@@ -222,8 +254,8 @@ function watchOtherGpu(): { stop: () => Promise<number | null> } {
  * Waits (up to 10 min) for the 1-minute load average to drop below --quiet-load and the GPU to be
  * idle, since other work on the machine moves every stage. Says so when it gives up.
  */
-async function quiet(): Promise<void> {
-  const by = Date.now() + 600_000;
+async function quiet(maxMs = 600_000): Promise<void> {
+  const by = Date.now() + maxMs;
   const busy = () => loadavg()[0] >= QUIET_LOAD || (gpuBusy() ?? 0) > 15;
   while (busy() && Date.now() < by) await sleep(3000);
   if (busy()) say(`warning: the machine is still busy (load ${loadavg()[0].toFixed(1)}, GPU ${gpuBusy() ?? "?"} %); these numbers are not clean`);
@@ -300,9 +332,10 @@ try {
 
       for (let k = 0; k < plan.photos; k++) {
         // The first press's timing from ready is the measurement, so only later presses wait here.
-        if (k > 0) await quiet();
+        // Warm presses wait at most 60 s: the engine lets its cache go 2 min after a photo, and then the shot is not warm.
+        if (k > 0) await quiet(60_000);
         const loadAtPress = loadavg()[0];
-        const gpuWatch = watchOtherGpu();
+        const gpuWatch = watchOtherGpu(ownPids());
         const { marks, t0, stages } = await photo(page);
         const loadAtDone = loadavg()[0];
         const otherGpuPct = await gpuWatch.stop();
@@ -335,7 +368,8 @@ try {
           idleLongTasksMs: k === 0 ? sumIn(tasks, readyAt, t0) : null,
           photoLongestTaskMs: longestIn(tasks, t0, done),
           load: [loadAtPress, loadAtDone],
-          otherGpuPct, clean: (otherGpuPct ?? 0) <= 5,
+          // Clean: no other process above 5 % of the GPU, and the CPU was not loaded at the press.
+          otherGpuPct, clean: (otherGpuPct ?? 0) <= 5 && loadAtPress < QUIET_LOAD + 2,
         };
         shots.push(shot);
         const stageLine = Object.entries(stages).map(([k, v]) => `${k} ${s2(v)}`).join(", ");
@@ -382,4 +416,5 @@ for (const kind of ["cold", "cold-now", "warm"] as const) {
 }
 say(`pixels: ${allIdentical ? "every photo identical to the reference" : "SOME PHOTOS DIFFER from the reference"}`);
 say(`wrote ${join(OUT, `${LABEL}.json`)}`);
-if (ok && shots.length > 0) say("ok");
+if (!allIdentical) say("FAIL: a photo's pixels differ from the reference");
+if (ok && shots.length > 0 && allIdentical) say("ok");

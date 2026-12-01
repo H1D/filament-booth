@@ -3,6 +3,7 @@ import type { Centreline } from "../print";
 import { INNER_WALL_MIN_WIDTH, JITTER, KEEP } from "./calibration";
 import { centreline } from "./centreline";
 import { coverFaces } from "./cover";
+import { coverFacesParallel } from "./cover-parallel";
 import { exposedInner } from "./exposed";
 import { parse } from "./gcode";
 import type { Run, Toolpath } from "./gcode";
@@ -24,8 +25,8 @@ export function tablesOf(tp: Toolpath): PrintTables {
  * shell layer alike: its walls are told apart by width, its skins by what lies
  * above them. A tagged one needs neither.
  */
-export function wallsToCentreline(tp: Toolpath, H: number, jitter: number = JITTER): Centreline {
-  const cl = centreline(shownRuns(tp), H, jitter);
+export function wallsToCentreline(tp: Toolpath, H: number, jitter: number = JITTER, shown: Run[] = shownRuns(tp)): Centreline {
+  const cl = centreline(shown, H, jitter);
   if (!cl.n) throw new Error("no Bambu / Orca extrusions (; FEATURE: walls, skins) found in this G-code");
   return cl;
 }
@@ -39,8 +40,16 @@ export function coverOfToolpath(tp: Toolpath, H: number): Uint8Array {
   return coverFaces(centreline(shownRuns(tp), H, 0), tp.runs, H);
 }
 
-/** The extrusions the mesh shows. Relabelling an untagged slicer's wide outer walls is idempotent. */
-function shownRuns(tp: Toolpath): Run[] {
+/**
+ * coverOfToolpath on workers, a band of heights each (cover-parallel.ts). The same bits. `shown` is
+ * shownRuns(tp) when the caller kept it from wallsToCentreline: it is a second's work on a large part.
+ */
+export function coverOfToolpathParallel(tp: Toolpath, H: number, signal?: AbortSignal, make?: Parameters<typeof coverFacesParallel>[4], shown: Run[] = shownRuns(tp)): Promise<Uint8Array> {
+  return coverFacesParallel(centreline(shown, H, 0), tp.runs, H, signal, make);
+}
+
+/** The extrusions the mesh shows. Relabelling an untagged slicer's wide outer walls is idempotent, and the result depends only on the toolpath. */
+export function shownRuns(tp: Toolpath): Run[] {
   const { runs } = tp, untagged = !tp.widthTagged;
   if (untagged) for (const r of runs) if (r.feat === "Outer wall" && r.w[0] > INNER_WALL_MIN_WIDTH) r.feat = "Inner wall";
   return runs.filter((r) => r.feat !== null && KEEP.has(r.feat)).concat(exposedInner(runs, 0.1, untagged));

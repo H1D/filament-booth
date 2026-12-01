@@ -95,8 +95,8 @@ class Pool {
 /** The pool startDevelopWorkers made for the next develop, if any, and the timer that closes it unused. */
 let waiting: Pool | null = null;
 let waitingTimer: ReturnType<typeof setTimeout> | null = null;
-/** A photo that is cancelled never develops; its workers go after this long. */
-const UNUSED_POOL_MS = 60_000;
+/** A safety net only: a photo that ends without developing closes its workers (closeDevelopWorkers). */
+const UNUSED_POOL_MS = 15 * 60_000;
 
 function takeWaiting(): Pool | null {
   const pool = waiting;
@@ -106,9 +106,14 @@ function takeWaiting(): Pool | null {
   return pool;
 }
 
-/** Starts the next develop's workers now, so the develop does not wait for them to load. */
-export function startDevelopWorkers(make: MakeBandWorker = browserWorker): void {
-  if (waiting !== null || !canShare() || workerCount() < 2) return;
+/** Closes the workers startDevelopWorkers started, for a photo that ended without developing. */
+export function closeDevelopWorkers(): void {
+  takeWaiting()?.close();
+}
+
+/** Starts the next develop's workers now, for a film of `pixels`, so the develop does not wait for them to load. */
+export function startDevelopWorkers(pixels: number, make: MakeBandWorker = browserWorker): void {
+  if (waiting !== null || !canShare() || workerCount() < 2 || pixels < MIN_PARALLEL_PIXELS) return;
   try {
     waiting = new Pool(make, workerCount());
     waitingTimer = setTimeout(() => { takeWaiting()?.close(); }, UNUSED_POOL_MS);

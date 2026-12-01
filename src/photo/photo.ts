@@ -9,7 +9,7 @@
  * A Scene is immutable, so edits made after the press cannot reach a run.
  */
 import type { AgxLook, FilmOptics } from "../document";
-import { develop, startDevelopWorkers } from "../develop";
+import { closeDevelopWorkers, develop, startDevelopWorkers } from "../develop";
 import { loadAgx, quickLook, type AgxData, type RadianceFrame } from "../film";
 import type { FilmSection, Scene } from "../scene";
 import { setTimer, type Schedule } from "../schedule";
@@ -106,6 +106,8 @@ export interface PhotoTools {
   readonly schedule: Schedule;
   /** Optional head start, at the press, on developing a photo of this film: tables, weights, workers. Never throws. */
   readonly prepare?: (film: FilmSection) => void;
+  /** Lets go of what prepare started, for a photo that ended without developing. Never throws. */
+  readonly release?: () => void;
 }
 
 const BROWSER_TOOLS: PhotoTools = {
@@ -113,8 +115,9 @@ const BROWSER_TOOLS: PhotoTools = {
   prepare: (film) => {
     loadAgx(film.look).catch(() => {});
     if (film.denoise) prepareDenoiser().catch(() => {});
-    startDevelopWorkers();
+    startDevelopWorkers(film.width * film.height);
   },
+  release: closeDevelopWorkers,
 };
 
 const QUICK_LOOK_INTERVAL_MS = 500;
@@ -439,6 +442,13 @@ class Run implements PhotoRun {
     if (this.#settled) return;
     this.#settled = true;
     this.#stopClock();
+    if (final.state !== "done") {
+      try {
+        this.#tools.release?.();
+      } catch (error) {
+        console.error("photo release failed", error);
+      }
+    }
     this.#deliver(final);
     if (final.state === "done") this.#resolve(final.photo);
     else this.#reject(final.state === "cancelled" ? new PhotoCancelled("The photo was cancelled") : new Error(final.message));
