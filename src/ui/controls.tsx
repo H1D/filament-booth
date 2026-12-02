@@ -65,25 +65,32 @@ export function Feedback({ id, text }: { id: string; text: string | null }) {
  */
 export function NumberField({ name, value, onChange, mapping, unit, prefix, disabled, describedBy, onFeedback, className }: {
   name: string; value: number; onChange: (value: number) => void; mapping: Mapping; unit?: string; prefix?: string;
-  disabled?: boolean; describedBy?: string; onFeedback: (text: string | null) => void; className?: string;
+  disabled?: boolean; describedBy?: string; onFeedback: (text: string | null, sticky?: boolean) => void; className?: string;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState(false);
   const { range, limits } = mapping;
-  const withUnit = (n: number) => `${formatValue(n, mapping.digits)}${unit === undefined ? "" : ` ${unit}`}`;
+  // The slider's ends as values (a log or stepped slider's range is in positions, not values).
+  const sliderLow = Math.min(mapping.fromRange(range.min), mapping.fromRange(range.max));
+  const sliderHigh = Math.max(mapping.fromRange(range.min), mapping.fromRange(range.max));
+  const withUnit = (n: number) => `${prefix ?? ""}${formatValue(n, mapping.digits)}${unit === undefined ? "" : ` ${unit}`}`;
 
   const commit = () => {
     if (draft === null) return;
+    if (draft.trim() === "") { setDraft(null); setInvalid(false); return; }
     const parsed = parseTyped(draft);
-    setDraft(null);
-    if (draft.trim() === "") return;
     if (!Number.isFinite(parsed)) {
-      onFeedback(`"${draft.trim()}" is not a number. Type one like ${withUnit(value)}.`);
+      // The text stays in the box, marked, until it is fixed or Escape drops it.
+      setInvalid(true);
+      onFeedback(`"${draft.trim()}" is not a number. Type one like ${withUnit(value)}, or press Escape.`, true);
       return;
     }
+    setDraft(null);
+    setInvalid(false);
     const next = clamp(mapping.int ? Math.round(parsed) : parsed, limits.min, limits.max);
     if (parsed > limits.max) onFeedback(`The most is ${withUnit(limits.max)}, so it is set to that.`);
     else if (parsed < limits.min) onFeedback(`The least is ${withUnit(limits.min)}, so it is set to that.`);
-    else if (next > range.max) onFeedback(`Set to ${withUnit(next)}, past the slider's ${withUnit(range.max)}.`);
+    else if (next > sliderHigh || next < sliderLow) onFeedback(`Set to ${withUnit(next)}. The slider only goes from ${withUnit(sliderLow)} to ${withUnit(sliderHigh)}.`);
     else onFeedback(null);
     if (next !== value) onChange(next);
   };
@@ -92,10 +99,15 @@ export function NumberField({ name, value, onChange, mapping, unit, prefix, disa
     if (e.key === "Enter") {
       commit();
     } else if (e.key === "Escape") {
+      // The Escape drops the typing; nothing further out (the photo card) should also take it.
+      if (draft !== null) e.preventDefault();
       setDraft(null);
+      setInvalid(false);
+      onFeedback(null);
     } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       e.preventDefault();
       setDraft(null);
+      setInvalid(false);
       const next = mapping.nudge(value, e.key === "ArrowUp" ? 1 : -1, e.shiftKey);
       if (next !== value) onChange(next);
     }
@@ -107,7 +119,7 @@ export function NumberField({ name, value, onChange, mapping, unit, prefix, disa
       <input
         type="text" inputMode="decimal" autoComplete="off" spellCheck={false} disabled={disabled}
         aria-label={`${name}${unit === undefined ? "" : `, ${unit}`}`} aria-describedby={describedBy}
-        aria-keyshortcuts="ArrowUp ArrowDown"
+        aria-keyshortcuts="ArrowUp ArrowDown" aria-invalid={invalid}
         data-editing={draft === null ? undefined : ""} data-app-undo=""
         value={draft ?? formatValue(value, mapping.digits)}
         onFocus={(e) => { e.currentTarget.select(); }}
@@ -285,14 +297,24 @@ export function ColorField({ label, value, onChange, hint }: {
     <div className="row">
       <label className="row-label" htmlFor={id}>{label}</label>
       <span className="color">
-        <input id={id} type="color" aria-label={name} aria-describedby={described} value={value} onChange={(e) => { const hex = e.target.value; continuous(() => { onChange(hex); }); }} />
+        <input id={id} type="color" aria-label={name} aria-describedby={described} value={value}
+          onChange={(e) => {
+            // A colour picked here replaces any refused text in the box beside it.
+            const hex = e.target.value;
+            setDraft(null);
+            setFeedback(null);
+            continuous(() => { onChange(hex); });
+          }} />
         <input type="text" className="hex" spellCheck={false} autoComplete="off" aria-label={`${name} hex`} aria-describedby={described}
           data-editing={draft === null ? undefined : ""} data-app-undo="" aria-invalid={feedback !== null && draft !== null}
           value={draft ?? value}
           onFocus={(e) => { e.currentTarget.select(); }}
           onChange={(e) => { setDraft(e.target.value); }}
           onBlur={commit}
-          onKeyDown={(e) => { if (e.key === "Enter") commit(); else if (e.key === "Escape") { setDraft(null); setFeedback(null); } }} />
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commit();
+            else if (e.key === "Escape") { if (draft !== null) e.preventDefault(); setDraft(null); setFeedback(null); }
+          }} />
       </span>
       <Hint id={`${id}-hint`} text={hint} />
       <Feedback id={`${id}-feedback`} text={feedback} />

@@ -104,7 +104,10 @@ const THOUSANDS = /^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/;
  * comma is a decimal point ("0,5").
  */
 export function parseTyped(text: string): number {
-  const stripped = text.replace(NUMBER_JUNK, "");
+  // A number, then at most a unit ("25 W", "1600px", "45°"). Anything else ("12abc34", "12 34") is not a number.
+  const m = /^\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(?:[a-zA-Z°%/]{0,4})\s*$/.exec(text);
+  if (m === null) return Number.NaN;
+  const stripped = m[1]!.replace(NUMBER_JUNK, "");
   const cleaned = THOUSANDS.test(stripped) ? stripped.replaceAll(",", "") : stripped.replace(",", ".");
   return /\d/.test(cleaned) ? Number(cleaned) : Number.NaN;
 }

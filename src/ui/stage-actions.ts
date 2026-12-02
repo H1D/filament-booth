@@ -8,3 +8,11 @@ export const TURN_STEP = 45;
 export function turnedBy(degrees: number, step: number): number {
   return ((((degrees + step + 180) % 360) + 360) % 360) - 180;
 }
+
+/** Whether the person last used a pointer or the keyboard, for deciding where focus may move on its own. */
+let input: "pointer" | "keyboard" = "pointer";
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", () => { input = "pointer"; }, true);
+  window.addEventListener("keydown", () => { input = "keyboard"; }, true);
+}
+export const lastInput = (): "pointer" | "keyboard" => input;

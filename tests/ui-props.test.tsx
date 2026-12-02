@@ -97,8 +97,8 @@ describe("adding props", () => {
     expect(booth.doc.props.map((p) => p.name)).toEqual(["Cube", "Cylinder", "Sphere", "Plane"]);
     // A plane stands up behind the part as a wall: lying at z = 0 it would sit in the floor.
     expect(booth.doc.props[3]).toMatchObject({ rotationDeg: [90, 0, 0], location: [0, 0.1, 0.1] });
-    const last = container.querySelector('details[data-prop="prop-4"]');
-    expect(last?.hasAttribute("open")).toBe(true);
+    const last = container.querySelector('[data-prop="prop-4"]');
+    expect(last?.hasAttribute("data-open")).toBe(true);
     expect(container.querySelectorAll("ul[aria-label='Props'] > li")).toHaveLength(4);
     expect(hidden).toEqual([menu, menu, menu, menu]);
   });
@@ -107,11 +107,11 @@ describe("adding props", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <PropsPanel />);
     act(() => { booth.update(addProp("cube", { name: "Wall" })); });
-    expect(container.querySelector('details[data-prop="prop-1"] .light-name')?.textContent).toBe("Wall");
+    expect(container.querySelector('[data-prop="prop-1"] .light-name')?.textContent).toBe("Wall");
     act(() => { booth.update((d) => { d.props[0].name = "Back wall"; }); });
-    expect(container.querySelector('details[data-prop="prop-1"] .light-name')?.textContent).toBe("Back wall");
+    expect(container.querySelector('[data-prop="prop-1"] .light-name')?.textContent).toBe("Back wall");
     act(() => { booth.update((d) => { d.props = []; }); });
-    expect(container.querySelector('details[data-prop="prop-1"]')).toBeNull();
+    expect(container.querySelector('[data-prop="prop-1"]')).toBeNull();
   });
 });
 
@@ -178,15 +178,15 @@ describe("a prop's controls", () => {
     expect(booth.scene.props).toHaveLength(2);
     act(() => { input(container, "Cube: On").click(); });
     expect(booth.doc.props[0].on).toBe(false);
-    expect(container.querySelector('details[data-prop="prop-1"]')?.hasAttribute("data-off")).toBe(true);
+    expect(container.querySelector('[data-prop="prop-1"]')?.hasAttribute("data-off")).toBe(true);
     expect(booth.scene.props).toHaveLength(1);
 
-    const del = container.querySelector<HTMLButtonElement>('button[aria-label="Plane: Delete"]');
+    const del = container.querySelector<HTMLButtonElement>('button[aria-label="Remove prop: Plane"]');
     act(() => { del?.click(); });
     expect(booth.doc.props.map((p) => p.id)).toEqual(["prop-1"]);
-    // Delete sits beside the summary, not in it, so it is not a control inside a control.
-    expect(del?.closest("summary")).toBeNull();
-    expect(container.querySelector('details[data-prop="prop-2"]')).toBeNull();
+    // Delete sits in the open row's body: never a control inside the row's toggle.
+    expect(del?.closest(".disclosure-toggle")).toBeNull();
+    expect(container.querySelector('[data-prop="prop-2"]')).toBeNull();
   });
 
   test("two props of one shape keep their controls apart", () => {
@@ -203,7 +203,7 @@ describe("a prop's controls", () => {
   test("the section is in the rail and starts closed", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <Section id="props"><PropsPanel /></Section>);
-    const section = container.querySelector('details[data-section="props"]');
+    const section = container.querySelector('[data-section="props"]');
     expect(section?.querySelector("h2")?.textContent).toBe("Props");
     expect(section?.hasAttribute("open")).toBe(false);
   });

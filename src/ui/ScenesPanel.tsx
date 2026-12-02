@@ -17,6 +17,9 @@ export function ScenesPanel() {
   const print = usePrint();
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
+  // An error belongs to the box it was about: a different scene starts clean.
+  const [errorScene, setErrorScene] = useState(activeId);
+  if (errorScene !== activeId) { setErrorScene(activeId); setNameError(null); }
   const hasPart = print.status === "ready" || (print.status === "error" && print.loaded !== null);
   const running = run.phase === "running";
   const active = scenes.find((s) => s.id === activeId);
@@ -94,7 +97,10 @@ export function ScenesPanel() {
                   setNameError(describeError(err));
                 }
               }}
-              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                else if (e.key === "Escape") { e.preventDefault(); e.currentTarget.value = active.name; setNameError(null); }
+              }} />
             {nameError === null ? null : <p className="field-feedback" id="scene-name-error" role="alert">{nameError}</p>}
           </div>
           <div className="actions">
@@ -103,7 +109,7 @@ export function ScenesPanel() {
                 attempt(() => {
                   const copy = booth.sceneCopy(activeId);
                   booth.removeScene(activeId);
-                  ui.toast(`Removed ${active.name}.`, () => { booth.restoreScene(copy); });
+                  ui.toast(`Removed ${active.name}.`, () => { booth.restoreScene(copy); }, { anchor: ".remove-scene", take: true });
                 });
               }}>
               <Icon name="remove" />Remove

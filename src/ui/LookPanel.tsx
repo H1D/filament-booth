@@ -49,7 +49,7 @@ export function LookPanel() {
           edit(applyLook(id));
           if (modified || custom) ui.toast(`Switched to ${LOOK_PRESETS[id].label}. It replaced your ${custom ? "own" : "changed"} lights and background.`, () => { edit(undo); });
         }} />
-      <Segmented label="Background" value={background} options={options}
+      <Segmented label="Backdrop" value={background} options={options}
         hint={doc.output.transparentBackground
           ? "Transparent background is on (Photo settings), so the photo leaves this out."
           : background === null ? `Your own colour, ${backdrop}. Pick any colour under Backdrop and environment.` : "The paper behind and under the part."}

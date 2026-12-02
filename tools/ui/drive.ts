@@ -44,8 +44,8 @@ async function until<T>(what: string, probe: () => Promise<T | null | false>, ms
 
 const text = (page: Page, selector: string): Promise<string> => page.locator(selector).first().innerText();
 
-/** A section's reset sits beside its summary, in the section's wrapper. */
-const sectionReset = (page: Page, id: string, title: string) => page.locator(`[data-section-wrap="${id}"] > button.reset`).and(page.getByRole("button", { name: `Reset ${title}` }));
+/** A section's reset sits in its header row, beside the toggle. */
+const sectionReset = (page: Page, id: string, title: string) => page.locator(`[data-section="${id}"] > .disclosure-head > button.reset`).and(page.getByRole("button", { name: `Reset ${title}` }));
 
 /** The look picked in the Photo section. */
 const pickedLook = (page: Page): Promise<string> => page.locator('fieldset[aria-label="Look"] input:checked').inputValue().catch(() => "");
@@ -68,8 +68,8 @@ async function lightPower(page: Page, id: string): Promise<number | null> {
 
 async function expandLight(page: Page, id: string): Promise<void> {
   await openSection(page, "lights");
-  const row = page.locator(`details.light[data-light="${id}"]`);
-  if ((await row.getAttribute("open")) === null) await row.locator("> summary").click();
+  const row = page.locator(`.light[data-light="${id}"]`);
+  if ((await row.getAttribute("data-open")) === null) await row.locator(":scope > .disclosure-head .disclosure-toggle").click();
 }
 
 async function ready(page: Page, file: string): Promise<void> {
@@ -397,7 +397,8 @@ try {
   await check("every control in the rail is reachable with the Tab key", async () => {
     for (const id of ["look", "photo", "filament", "lights", "camera", "world", "props", "part", "setup", "agent"]) await openSection(page, id);
     await page.evaluate(() => {
-      for (const d of document.querySelectorAll("details.light, details.fold")) d.setAttribute("open", "");
+      for (const d of document.querySelectorAll("details.fold")) d.setAttribute("open", "");
+      for (const b of document.querySelectorAll<HTMLButtonElement>(".light button[aria-expanded='false']")) b.click();
     });
     const expected = await page.evaluate(() => {
       const visible = (el: Element): boolean => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
@@ -476,16 +477,16 @@ try {
     };
     await addFromMenu("Cylinder");
     await addFromMenu("Cube");
-    await until("two props", async () => ((await props.locator("details.light").count()) === 2 ? true : null));
+    await until("two props", async () => ((await props.locator(".light").count()) === 2 ? true : null));
     await setNumber(page, "Cube: Location: X", "0.3");
     await setNumber(page, "Cube: Rotation: Z", "30");
     expect(await inputValue(page, "Cube: Location: X") === "0.3", "the location did not stick");
     expect(await props.locator('input[aria-label="Cube: Segments"]').count() === 0, "a cube offers segments");
-    await props.locator('details[data-prop="prop-1"] > summary').click();
+    await props.locator('[data-prop="prop-1"] .disclosure-toggle').click();
     expect(await props.locator('input[aria-label="Cylinder: Segments"]').count() === 1, "a cylinder offers no segments");
-    await props.locator('details[data-prop="prop-1"] > summary').click();
+    await props.locator('[data-prop="prop-1"] .disclosure-toggle').click();
     await props.locator('label.switch:has(input[aria-label="Cylinder: On"])').click();
-    expect(await props.locator('details[data-prop="prop-1"][data-off]').count() === 1, "the row does not show the prop is off");
+    expect(await props.locator('[data-prop="prop-1"][data-off]').count() === 1, "the row does not show the prop is off");
     await props.locator('label.switch:has(input[aria-label="Cylinder: On"])').click();
     await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
     await props.screenshot({ path: join(OUT, "props-section.png") });
@@ -495,13 +496,13 @@ try {
     [0, 0, 0, 10, 0, 0, 0, 10, 5].forEach((v, k) => { stl.writeFloatLE(v, 84 + 12 + k * 4); });
     const picker = page.locator('input[aria-label="Choose an STL for a prop"]');
     await picker.setInputFiles({ name: "battery.stl", mimeType: "model/stl", buffer: stl });
-    await until("the mesh prop", async () => ((await props.locator('details[data-prop="prop-3"] .light-name').innerText().catch(() => "")) === "battery" ? true : null));
+    await until("the mesh prop", async () => ((await props.locator('[data-prop="prop-3"] .light-name').innerText().catch(() => "")) === "battery" ? true : null));
     expect(await props.locator(".note", { hasText: "again to show it" }).count() === 0, "a fresh import says to import again");
 
     await page.reload();
     await page.waitForSelector(".app");
     const reopened = await openSection(page, "props");
-    await reopened.locator('details[data-prop="prop-3"] > summary').click();
+    await reopened.locator('[data-prop="prop-3"] .disclosure-toggle').click();
     const missing = await reopened.locator(".note", { hasText: "again to show it" }).innerText();
     expect(missing === "Import battery again to show it", `the note reads "${missing}"`);
     await picker.setInputFiles({ name: "battery.stl", mimeType: "model/stl", buffer: stl });

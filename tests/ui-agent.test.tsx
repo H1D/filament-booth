@@ -214,16 +214,16 @@ describe("the Agent section", () => {
 describe("the rail", () => {
   test("the Agent section comes after Setup, closed until a pairing link asks for it", () => {
     const first = mount(<Rail />);
-    const ids = [...first.container.querySelectorAll("details.section")].map((d) => d.getAttribute("data-section"));
+    const ids = [...first.container.querySelectorAll(".section[data-section]")].map((d) => d.getAttribute("data-section"));
     expect(ids.slice(-2)).toEqual(["setup", "agent"]);
-    expect(first.container.querySelector('details[data-section="agent"]')?.hasAttribute("open")).toBe(false);
-    expect(first.container.querySelector('details[data-section="agent"] h2')?.textContent).toBe("Agent");
+    expect(first.container.querySelector('[data-section="agent"]')?.hasAttribute("data-open")).toBe(false);
+    expect(first.container.querySelector('[data-section="agent"] h2')?.textContent).toBe("Agent");
   });
 
   test("a pairing link opens it", () => {
     const first = mount(<Rail />);
     act(() => { first.ui.revealAgent(); });
-    expect(first.container.querySelector('details[data-section="agent"]')?.hasAttribute("open")).toBe(true);
+    expect(first.container.querySelector('[data-section="agent"]')?.hasAttribute("data-open")).toBe(true);
   });
 });
 

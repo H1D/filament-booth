@@ -69,7 +69,7 @@ describe("the lights section", () => {
   test("editing one light's power changes the document, marks the section and the look, and Reset undoes it", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <Section id="lights" open><LightsPanel /></Section>);
-    const section = container.querySelector('details[data-section="lights"]');
+    const section = container.querySelector('[data-section="lights"]');
     expect(section?.hasAttribute("data-modified")).toBe(false);
 
     typeInto(input(container, "Top softbox: Power value, W"), "20");
@@ -101,7 +101,7 @@ describe("the lights section", () => {
     const sw = input(container, "Top softbox: On");
     act(() => { sw.click(); });
     expect(booth.doc.studio.lights.find((l) => l.id === "top")?.on).toBe(false);
-    expect(container.querySelector('details[data-light="top"]')?.hasAttribute("data-off")).toBe(true);
+    expect(container.querySelector('[data-light="top"]')?.hasAttribute("data-off")).toBe(true);
   });
 
   test("Add softbox adds a light, opens it, and Remove takes it away again", () => {
@@ -113,8 +113,8 @@ describe("the lights section", () => {
     act(() => { add.click(); });
     expect(booth.doc.studio.lights).toHaveLength(before + 1);
     const fresh = booth.doc.studio.lights[before];
-    const row = container.querySelector(`details[data-light="${fresh.id}"]`);
-    expect(row?.hasAttribute("open")).toBe(true);
+    const row = container.querySelector(`[data-light="${fresh.id}"]`);
+    expect(row?.hasAttribute("data-open")).toBe(true);
     const remove = [...(row?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Remove light");
     if (remove === undefined) throw new Error("no Remove light button");
     act(() => { remove.click(); });
@@ -124,7 +124,7 @@ describe("the lights section", () => {
   test("switching a light to a colour picker and back keeps its tint", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <LightsPanel />);
-    const radios = [...container.querySelectorAll('details[data-light="top"] fieldset[aria-label="Top softbox: Colour by"] input[type="radio"]')];
+    const radios = [...container.querySelectorAll('[data-light="top"] fieldset[aria-label="Top softbox: Colour by"] input[type="radio"]')];
     const colour = radios.find((r) => r instanceof HTMLInputElement && r.value === "rgb");
     if (!(colour instanceof HTMLInputElement)) throw new Error("no colour radio");
     act(() => { colour.click(); });
@@ -359,7 +359,7 @@ describe("choices that replace other settings", () => {
   test("the background chips set the backdrop, and the look's own colour is one of them", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <LookPanel />);
-    const chips = [...container.querySelectorAll<HTMLInputElement>('fieldset[aria-label="Background"] input')];
+    const chips = [...container.querySelectorAll<HTMLInputElement>('fieldset[aria-label="Backdrop"] input')];
     expect(chips.find((c) => c.checked)?.parentElement?.textContent).toBe("The look's");
     act(() => { chips.find((c) => c.parentElement?.textContent === "White")?.click(); });
     expect(booth.doc.studio.backdrop.color).toEqual([1, 1, 1]);

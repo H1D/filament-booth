@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useId, useReducer, useRef, useState } from "react";
 import { BOUNDS, deg, m, type PropShape, type StudioProp } from "../document";
 import { PROP_DEFAULTS, addProp, patchProp, removeProp } from "../edits";
 import { hexToLinear, linearToHex } from "./color";
@@ -6,7 +6,7 @@ import { ColorField, Fold, Group, Note, Scope, Slider, Switch } from "./controls
 import { describeError, useDoc, useEdit, useHost } from "./hooks";
 import { Icon } from "./icons";
 import { linear, type Mapping } from "./mappings";
-import { revealOnClick } from "./reveal";
+import { Disclosure } from "./disclosure";
 
 const LOCATION = linear(BOUNDS.propLocation);
 const ROTATION = linear(BOUNDS.propRotationDeg);
@@ -44,7 +44,12 @@ export function PropsPanel() {
 
   const add = (shape: PropShape, fields: Parameters<typeof addProp>[1] = {}) => {
     const before = new Set(booth.doc.props.map((p) => p.id));
-    edit(addProp(shape, fields));
+    // "Cube", then "Cube 2": two props never share a name, so their rows and controls stay apart.
+    const taken = booth.doc.props.map((p) => p.name);
+    const base = fields.name ?? SHAPE_LABELS[shape];
+    let name = base;
+    for (let n = 2; taken.includes(name); n++) name = `${base} ${n}`;
+    edit(addProp(shape, { ...fields, name }));
     setFresh(booth.doc.props.find((p) => !before.has(p.id))?.id ?? null);
   };
 
@@ -110,8 +115,6 @@ export function PropsPanel() {
 function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: boolean; onImport: () => void }) {
   const edit = useEdit();
   const { booth, ui } = useHost();
-  const ref = useRef<HTMLDetailsElement>(null);
-  const reveal = useMemo(() => revealOnClick(), []);
   const patch = (p: PropPatch) => { edit(patchProp(prop.id, p)); };
   const label = prop.name || "Unnamed prop";
   const scope = prop.name || "Prop";
@@ -122,31 +125,21 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
   const uniform = prop.scale[0] === prop.scale[1] && prop.scale[1] === prop.scale[2];
 
   useEffect(() => {
-    if (startOpen) ref.current?.scrollIntoView({ block: "nearest" });
-  }, [startOpen]);
+    if (startOpen) document.querySelector(`[data-prop="${prop.id}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [startOpen, prop.id]);
 
   return (
-    <div className="light-wrap prop-wrap">
-    <div className="light-quick">
-      <Scope name={scope}>
-        <Switch label="On" bare checked={prop.on} onChange={(on) => { patch({ on }); }} />
-      </Scope>
-      <button type="button" className="icon-btn" aria-label={`${scope}: Delete`}
-        onClick={() => {
-          const at = booth.doc.props.findIndex((p) => p.id === prop.id);
-          const copy = structuredClone(prop);
-          edit(removeProp(prop.id));
-          ui.toast(`Removed ${label}.`, () => { edit((d) => { if (!d.props.some((p) => p.id === copy.id)) d.props.splice(at, 0, copy); }); });
-        }}>
-        <Icon name="remove" />
-      </button>
-    </div>
-    <details className="light" ref={ref} open={startOpen} data-off={!prop.on || undefined} data-prop={prop.id} {...reveal.details}>
-      <summary {...reveal.summary}>
-        <Icon name="chevron" />
+    <Disclosure className="light" open={startOpen} bodyClassName="light-body-wrap"
+      attrs={{ "data-prop": prop.id, "data-off": !prop.on || undefined }}
+      head={<>
         <span className="light-name">{label}</span>
         <span className="light-meta">{loaded ? SHAPE_LABELS[prop.shape] : "not loaded"}</span>
-      </summary>
+      </>}
+      tools={<div className="light-quick">
+        <Scope name={scope}>
+          <Switch label="On" bare checked={prop.on} onChange={(on) => { patch({ on }); }} />
+        </Scope>
+      </div>}>
       <Scope name={scope}>
         <div className="light-body">
           {loaded ? null : (
@@ -157,7 +150,7 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
           )}
           <div className="row">
             <label className="row-label" htmlFor={`name-${prop.id}`}>Name</label>
-            <input id={`name-${prop.id}`} type="text" className="text" value={prop.name} spellCheck={false} data-app-undo=""
+            <input id={`name-${prop.id}`} type="text" className="text" value={prop.name} spellCheck={false}
               aria-label={`${scope}: name`} onChange={(e) => { const name = e.target.value; booth.continuous(() => { patch({ name }); }); }} />
           </div>
           <Axes title="Location" scope={scope} values={prop.location} mapping={LOCATION} unit="m" cast={m}
@@ -191,10 +184,19 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
             }} />
           <Slider label="Roughness" mapping={ROUGHNESS} value={prop.roughness} defaultValue={PROP_DEFAULTS.roughness}
             onChange={(v) => { patch({ roughness: v }); }} />
+          <button type="button" className="btn quiet danger" aria-label={`Remove prop: ${label}`}
+            onClick={() => {
+              const at = booth.doc.props.findIndex((p) => p.id === prop.id);
+              const copy = structuredClone(prop);
+              edit(removeProp(prop.id));
+              ui.toast(`Removed ${label}.`, () => { edit((d) => { if (!d.props.some((p) => p.id === copy.id)) d.props.splice(at, 0, copy); }); },
+                { anchor: `[data-prop="${prop.id}"] .disclosure-toggle`, take: true });
+            }}>
+            <Icon name="remove" />Remove prop
+          </button>
         </div>
       </Scope>
-    </details>
-    </div>
+    </Disclosure>
   );
 }
 

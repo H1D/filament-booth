@@ -123,13 +123,18 @@ describe("Slider", () => {
     expect(onChange.mock.calls.map((x) => x[0])).toEqual([500, 0, 1e6]);
   });
 
-  test("text that is not a number is dropped, and Escape drops what was typed", () => {
+  test("text that is not a number stays in the box, marked and explained, and Escape drops it", () => {
     const onChange = vi.fn();
     const c = mount(<Slider {...props} onChange={onChange} />);
     const input = field(c, "Power value");
-    typeInto(input, "abc");
+    typeInto(input, "12abc34");
     press(input, "Enter");
+    expect(input.value).toBe("12abc34");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(c.querySelector("[role=alert]")?.textContent).toMatch(/not a number/);
+    press(input, "Escape");
     expect(input.value).toBe("12.5");
+    expect(input.getAttribute("aria-invalid")).toBe("false");
     typeInto(input, "33");
     press(input, "Escape");
     expect(input.value).toBe("12.5");

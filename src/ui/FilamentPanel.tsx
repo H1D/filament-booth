@@ -49,8 +49,8 @@ export function FilamentPanel() {
     <Scope name="Filament">
       <Select label="Material" value={f.presetId ?? ""} options={PRESETS}
         hint={f.presetId !== null && !FILAMENT_PRESETS[f.presetId].calibrated
-          ? "Colour, finish and gloss of a real filament. This one is an estimate, not yet matched to a photo."
-          : "Colour, finish and gloss of a real filament."}
+          ? "The finish of a real filament; a colour or gloss you set stays. This one is an estimate, not yet matched to a photo."
+          : "The finish of a real filament, and its colour unless you set your own. A gloss you set stays."}
         onChange={(id) => {
           // The colour and gloss picked by hand are the user's, not the material's: they stay when the material changes.
           const old = f.presetId === null ? null : FILAMENT_PRESETS[f.presetId].recipe;
@@ -58,7 +58,8 @@ export function FilamentPanel() {
           const gloss = f.gloss;
           // Anything else edited by hand (the Advanced sliders) is replaced, and the toast says so.
           const tuned = old === null || !isSame({ ...f.recipe, colorHex: "" }, { ...old, colorHex: "" });
-          const undo = restoreOf(booth.doc, ["filament"]);
+          // Undo puts back the material and the settings it replaced, never the colour or gloss, which it kept.
+          const undo = restoreOf(booth.doc, ["filament.presetId", ...Object.keys(f.recipe).filter((k) => k !== "colorHex").map((k) => `filament.recipe.${k}`)]);
           edit((d) => {
             applyFilamentPreset(id)(d);
             if (own !== null) d.filament.recipe.colorHex = own;

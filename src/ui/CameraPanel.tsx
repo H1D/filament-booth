@@ -88,7 +88,7 @@ export function CameraPanel() {
           onChange={(v) => { edit((d) => { d.camera.distance = m(v); }); }} />
         <button type="button" className="btn" disabled={mesh === null}
           onClick={() => { if (mesh !== null) edit((d) => { Object.assign(d.camera, framePart(mesh, d.camera, d.output.aspect)); }); }}>
-          <Icon name="focus" />Frame the part
+          <Icon name="frame" />Frame the part
         </button>
       </Fold>
     </>

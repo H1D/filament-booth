@@ -73,6 +73,13 @@
  *     an error that lasts as long as the bad text), overwrite-wide (gloss, a custom setup, a lens
  *     profile, a section Reset), phone-popups (the full-size photo and Reset everything at 360 px)
  *     and tab-order (Tab never jumps back up the rail).
+ *
+ * VERSION 4 (after the round 3 council, before any round 4 change; round 3 was scored again with it):
+ *   - five more checks: keyboard-landing (Enter where focus lands after a keyboard photo saves it,
+ *     Escape in a field keeps the photo card, focus after a toast's Undo, a confirmation takes
+ *     focus), row-order (Tab goes left to right along a row), parsing (no false slider note on a
+ *     log slider, "12abc34" refused, the swatch clears a refused hex), undo-keeps (a toast's Undo
+ *     keeps an edit made since) and phone-cover (nothing unseen covers the status line).
  * Writes report.json, report.md and screenshots to tools/ui/out/usability/<label>/.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -361,7 +368,8 @@ function locate(page: Page, t: Target): Locator {
   if ("role" in t) return page.getByRole(t.role, { name: t.name, exact: t.exact });
   if ("text" in t) return page.getByText(t.text, { exact: typeof t.text === "string" });
   if ("label" in t) return page.getByLabel(t.label);
-  return page.locator("summary").filter({ hasText: t.summary });
+  // A section's header: a <summary> or a disclosure button (aria-expanded), found by its words.
+  return page.locator("summary, button[aria-expanded]").filter({ hasText: t.summary });
 }
 
 /** The first match a person could see now: rendered, not inside a closed section. Scrolling may still be needed. */
@@ -387,6 +395,9 @@ async function visibleOne(page: Page, t: Target): Promise<Locator | null> {
 }
 
 const INTERACTIVE = `button, input:not([type=hidden]), select, textarea, summary, a[href], [role=button], [role=switch], [role=radio], [role=tab], [role=menuitem]`;
+
+/** The headers that open something in the rail and are closed now: <summary> of a closed <details>, or a disclosure button. */
+const CLOSED_EXPANDERS = `.rail details:not([open]) > summary, .rail button[aria-expanded="false"]`;
 
 /** Interactive controls rendered and on screen now. */
 async function visibleControls(page: Page): Promise<number> {
@@ -429,7 +440,8 @@ async function scentText(el: Locator): Promise<{ text: string; icon: boolean }> 
     const parts = [seen(e)];
     const labelled = e.getAttribute("aria-labelledby");
     if (labelled) for (const id of labelled.split(/\s+/)) parts.push(seen(document.getElementById(id)));
-    const wrap = e.closest("label, .row, .slider, .segmented, .switch, .chip, .light-wrap");
+    // The words around a control on screen: its label, its row, or the header row it sits in.
+    const wrap = e.closest("label, .row, .slider, .segmented, .switch, .chip, .light-wrap, .disclosure-head");
     if (wrap !== null && wrap !== e) parts.push(seen(wrap));
     if (e instanceof HTMLInputElement && e.labels) for (const l of e.labels) parts.push(seen(l));
     if (e instanceof HTMLInputElement && (e.type === "text" || e.type === "range")) parts.push(e.value);
@@ -603,7 +615,10 @@ interface Check { readonly id: string; readonly score: number; readonly detail: 
 /** Opens every section, light, fold and prop row, so a check sees every control there is. */
 async function openEverything(page: Page): Promise<void> {
   for (let pass = 0; pass < 3; pass++) {
-    await page.evaluate(() => { for (const d of document.querySelectorAll("details")) d.open = true; });
+    await page.evaluate(() => {
+      for (const d of document.querySelectorAll("details")) d.open = true;
+      for (const b of document.querySelectorAll<HTMLButtonElement>(".rail button[aria-expanded='false']")) b.click();
+    });
     await page.waitForTimeout(80);
   }
 }
@@ -706,25 +721,33 @@ async function checkJargon(page: Page): Promise<Check> {
 
 /** Opens a rail section by its heading when it is closed. */
 async function ensureOpen(page: Page, title: string): Promise<void> {
-  const details = page.locator("details.section").filter({ has: page.locator("summary h2", { hasText: new RegExp(`^${title}$`) }) });
-  if ((await details.count()) > 0 && (await details.first().getAttribute("open")) === null) await details.first().locator("> summary").click();
+  const header = page.locator(CLOSED_EXPANDERS).filter({ has: page.locator("h2, .section-title", { hasText: new RegExp(`^${title}$`) }) });
+  const alsoH2 = page.locator(".rail h2").filter({ hasText: new RegExp(`^${title}(changed)?$`) }).locator("button[aria-expanded='false']");
+  for (const h of [header, alsoH2]) if (await h.count() > 0) { await h.first().click(); return; }
 }
 
 /** Opens rail sections one at a time until the target shows, for checks that must not depend on where a control lives. */
 async function openUntilVisible(page: Page, t: Target): Promise<Locator | null> {
   const found = await visibleOne(page, t);
   if (found !== null) return found;
-  // Sections first, then the folds inside open sections.
-  for (const kind of ["details.section", ".section[open] details.fold"]) {
-    const all = page.locator(kind);
-    for (let i = 0; i < await all.count(); i++) {
-      const d = all.nth(i);
-      if ((await d.getAttribute("open")) !== null || !(await d.isVisible())) continue;
-      await d.locator("> summary").click();
+  // Each closed header in turn, outer ones first since inner ones are hidden until their outer one opens.
+  const tried = new Set<string>();
+  for (let round = 0; round < 3; round++) {
+    const headers = page.locator(CLOSED_EXPANDERS);
+    for (let i = 0; i < await headers.count(); i++) {
+      const h = headers.nth(i);
+      if (!(await h.isVisible())) continue;
+      const key = await h.evaluate((e) => e.textContent ?? "");
+      if (tried.has(key)) continue;
+      tried.add(key);
+      await h.click();
       const hit = await visibleOne(page, t);
       if (hit !== null) return hit;
-      await d.locator("> summary").click();
+      await h.click();
     }
+    // Open the outer headers for good so the next round reaches what is inside them.
+    const outer = page.locator(".rail .section button[aria-expanded='false'], .rail details.section:not([open]) > summary");
+    for (let i = 0; i < await outer.count(); i++) await outer.nth(i).click();
   }
   return null;
 }
@@ -1553,6 +1576,211 @@ async function checkTabOrder(page: Page): Promise<Check> {
   return { id: "tab-order", score: r.total === 0 ? 1 : Math.max(0, 1 - (5 * r.back.length) / r.total), detail: `${r.back.length} jumps back up in ${r.total} rail stops${r.back.length ? `: ${r.back.slice(0, 4).join("; ")}` : ""}`, data: r.back };
 }
 
+
+// ---- version 4 checks ------------------------------------------------------------------
+
+/** Where keyboard focus is, as a short readable name, or "the page". */
+const focusName = (page: Page): Promise<string> => page.evaluate(() => {
+  const el = document.activeElement;
+  return el === null || el === document.body ? "the page" : (el.getAttribute("aria-label") ?? el.textContent ?? el.tagName).trim().slice(0, 40);
+});
+
+/** Keyboard work done by pressing Enter where focus lands, not by counting Tabs to the right button. */
+async function checkKeyboardLanding(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let score = 0;
+  try {
+    await loadPart(page);
+    // A photo by keyboard: Enter, wait, Enter again saves it.
+    const take = page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO });
+    await take.focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: /^Save/ }).first().waitFor({ timeout: 15000 });
+    await page.waitForTimeout(300);
+    const before = tab.downloads.length;
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(400);
+    if (tab.downloads.length > before) { score += 0.3; notes.push("Enter after a keyboard photo saves it"); } else notes.push(`Enter after a keyboard photo hit ${await focusName(page)}, nothing saved`);
+    // Escape in a field drops the typing, not the photo card.
+    await page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO }).click();
+    await page.getByRole("button", { name: /^Save/ }).first().waitFor({ timeout: 15000 });
+    const field = await openUntilVisible(page, { role: "textbox", name: /^Long edge value/ });
+    if (field !== null) {
+      await field.click();
+      await field.fill("123");
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(200);
+      const cardShown = await page.locator(".photo-card").evaluate((e) => e.checkVisibility() && e.getBoundingClientRect().height > 60).catch(() => false);
+      if (cardShown) { score += 0.2; notes.push("Escape in a field leaves the photo card"); } else notes.push("Escape in a field also closed the photo card");
+    }
+    // After a toast's Undo, focus stays somewhere useful.
+    await ensureOpen(page, "Lights");
+    await page.getByText("Top softbox", { exact: true }).first().click();
+    const remove = page.getByRole("button", { name: /^Remove (light|Top softbox)/ }).first();
+    await remove.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(250);
+    const onUndo = /^undo/i.test(await focusName(page));
+    if (onUndo) await page.keyboard.press("Enter");
+    await page.waitForTimeout(250);
+    const after = await focusName(page);
+    if (onUndo && after !== "the page") { score += 0.25; notes.push(`after Undo, focus is on ${after}`); } else notes.push(onUndo ? "after Undo, focus falls to the page" : "focus was not on Undo after a removal");
+    // A confirmation takes focus when it opens.
+    const resetAll = await openUntilVisible(page, { role: "button", name: /^Reset everything/ });
+    if (resetAll !== null) {
+      await resetAll.focus();
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(250);
+      const inside = await page.evaluate(() => document.activeElement?.closest("[popover]") !== null && document.activeElement?.closest("[popover]")?.matches(":popover-open") === true);
+      if (inside) { score += 0.25; notes.push(`the Reset everything confirmation takes focus (${await focusName(page)})`); } else notes.push("the Reset everything confirmation leaves focus behind it");
+      await page.keyboard.press("Escape");
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "keyboard-landing", score, detail: notes.join("; ") };
+}
+
+/** Within one row, Tab goes left to right: a row's name comes before the controls to its right. */
+async function checkRowOrder(page: Page): Promise<Check> {
+  const r = await page.evaluate(() => {
+    const rail = document.querySelector(".rail");
+    if (rail === null) return { total: 0, back: [] as string[] };
+    const stops = [...rail.querySelectorAll<HTMLElement>("button, input, select, textarea, summary, [tabindex]")]
+      .filter((el) => el.tabIndex >= 0 && !(el as HTMLButtonElement).disabled && el.checkVisibility())
+      .filter((el) => !(el instanceof HTMLInputElement && (el.type === "hidden" || el.type === "file" || el.type === "radio")))
+      .map((el) => {
+        const host = el instanceof HTMLInputElement && el.type === "checkbox" ? el.closest("label") ?? el : el;
+        const b = host.getBoundingClientRect();
+        return { top: b.top, mid: b.top + b.height / 2, left: b.left, name: (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 24) };
+      });
+    const back: string[] = [];
+    let rows = 0;
+    for (let i = 1; i < stops.length; i++) {
+      const a = stops[i - 1]!, b = stops[i]!;
+      if (Math.abs(a.mid - b.mid) > 8) continue;
+      rows++;
+      if (b.left < a.left - 4) back.push(`${a.name} → ${b.name}`);
+    }
+    return { total: rows, back };
+  });
+  return { id: "row-order", score: r.total === 0 ? 1 : 1 - r.back.length / r.total, detail: `${r.back.length} of ${r.total} steps along a row go right to left${r.back.length ? `: ${r.back.slice(0, 4).join("; ")}` : ""}`, data: r.back };
+}
+
+async function checkParsing(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  try {
+    await loadPart(page);
+    // A value inside the limits says nothing false about the slider.
+    const samples = await openUntilVisible(page, { role: "textbox", name: /^Samples value/ });
+    if (samples !== null) {
+      of++;
+      const before = await visibleLines(page);
+      await samples.fill("2048");
+      await samples.press("Enter");
+      await page.waitForTimeout(200);
+      const wrong = (await newLines(page, before)).filter((l) => /past the slider'?s? 1000\b|\b1000\b/.test(l));
+      if (wrong.length === 0) { got++; notes.push("2048 samples: no false slider note"); } else notes.push(`2048 samples: "${wrong[0]}"`);
+    }
+    // Text that is not a number is refused, not read as the digits in it.
+    const edge = await openUntilVisible(page, { role: "textbox", name: /^Long edge value/ });
+    if (edge !== null) {
+      of++;
+      const was = await page.evaluate(() => window.booth.doc.output.longEdgePx);
+      const before = await visibleLines(page);
+      await edge.fill("12abc34");
+      await edge.press("Enter");
+      await page.waitForTimeout(200);
+      const now = await page.evaluate(() => window.booth.doc.output.longEdgePx);
+      const said = (await newLines(page, before)).some((l) => /number/i.test(l));
+      if (now === was && said) { got++; notes.push("12abc34 is refused and said so"); } else notes.push(`12abc34 became ${now} px${said ? "" : " without a word"}`);
+      await edge.press("Escape");
+    }
+    // Picking a colour with the swatch clears a refused hex.
+    const hex = await openUntilVisible(page, { role: "textbox", name: /colou?r hex$/i });
+    if (hex !== null) {
+      of++;
+      await hex.fill("banana");
+      await hex.press("Enter");
+      await page.waitForTimeout(150);
+      const swatchId = await hex.evaluate((e) => e.parentElement?.querySelector("input[type=color]")?.id ?? "");
+      await page.evaluate((id) => {
+        const s = document.getElementById(id) as HTMLInputElement | null;
+        if (s === null) return;
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        set?.call(s, "#00ff00");
+        s.dispatchEvent(new Event("input", { bubbles: true }));
+        s.dispatchEvent(new Event("change", { bubbles: true }));
+      }, swatchId);
+      await page.waitForTimeout(200);
+      const box = await hex.inputValue();
+      if (box.toLowerCase() === "#00ff00" && (await hex.getAttribute("aria-invalid")) !== "true") { got++; notes.push("the swatch clears a refused hex"); } else notes.push(`after the swatch the box still reads "${box}"`);
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "parsing", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** A toast's Undo puts back what it announced and keeps what was done since. */
+async function checkUndoKeeps(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let score = 0;
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { window.booth.update((d) => { d.filament.recipe.ior = 1.6; }); });
+    await page.waitForTimeout(100);
+    const material = await openUntilVisible(page, { role: "combobox", name: /material|preset/i });
+    await material?.selectOption("pla-matte");
+    await page.waitForTimeout(200);
+    await page.evaluate(() => { window.booth.update((d) => { d.filament.recipe.colorHex = "#123456"; }); });
+    await page.waitForTimeout(100);
+    const undo = page.locator(".toast").getByRole("button", { name: /^Undo/ }).first();
+    if (await undo.count() > 0) {
+      await undo.click();
+      await page.waitForTimeout(200);
+      const f = await page.evaluate(() => ({ preset: window.booth.doc.filament.presetId, ior: window.booth.doc.filament.recipe.ior, colour: window.booth.doc.filament.recipe.colorHex }));
+      if (f.ior === 1.6 && f.preset !== "pla-matte") { score += 0.5; notes.push("material Undo brings the material back"); } else notes.push(`material Undo left ${f.preset}, IOR ${f.ior}`);
+      if (f.colour === "#123456") { score += 0.5; notes.push("and keeps the colour set since"); } else notes.push(`and lost the colour set since (now ${f.colour})`);
+    } else notes.push("no toast with Undo after replacing Advanced material settings");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "undo-keeps", score, detail: notes.join("; ") };
+}
+
+/** Nothing sits unseen over the status line or the preview on a phone. */
+async function checkPhoneCover(): Promise<Check> {
+  const tab = await openTab({ name: "phone", width: 360, height: 640, touch: true });
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    const r = await page.evaluate(() => {
+      const status = document.querySelector(".status-main");
+      if (status === null) return { ok: false, what: "no status line" };
+      const b = status.getBoundingClientRect();
+      const hit = document.elementFromPoint(b.left + Math.min(20, b.width / 2), b.top + b.height / 2);
+      return { ok: hit !== null && (hit === status || status.contains(hit) || hit.closest(".statusline") !== null), what: hit?.className.toString() ?? "nothing" };
+    });
+    return { id: "phone-cover", score: r.ok ? 1 : 0, detail: r.ok ? "the status line is not covered" : `the status line is covered by ${r.what}` };
+  } finally {
+    await tab.context.close();
+  }
+}
+
 // ---- run --------------------------------------------------------------------------
 
 const started = Date.now();
@@ -1578,6 +1806,7 @@ if (ONLY === null) {
   checks.push(await checkNames(tab.page));
   checks.push(await checkLabelInName(tab.page));
   checks.push(await checkTabOrder(tab.page));
+  checks.push(await checkRowOrder(tab.page));
   await tab.context.close();
   const ptab = await openTab(PHONE);
   await loadPart(ptab.page);
@@ -1610,6 +1839,10 @@ if (ONLY === null) {
   checks.push(await checkFeedbackWide());
   checks.push(await checkOverwriteWide());
   checks.push(await checkPhonePopups());
+  checks.push(await checkKeyboardLanding());
+  checks.push(await checkParsing());
+  checks.push(await checkUndoKeeps());
+  checks.push(await checkPhoneCover());
 }
 
 for (const c of checks) console.log(`${c.id.padEnd(14)} ${(c.score * 10).toFixed(1)}  ${c.detail}`);

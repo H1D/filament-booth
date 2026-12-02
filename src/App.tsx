@@ -19,7 +19,7 @@ function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
   useEffect(() => {
     if (!focusTool && missingPart === null) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       if (focusTool) ui.setFocusTool(false);
       else if (missingPart !== null) ui.setMissingPart(null);
     };

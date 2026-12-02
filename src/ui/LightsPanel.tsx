@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { BOUNDS, deg, kelvin, m, watts, type LightColor, type LookId, type StudioLight } from "../document";
 import { addLight, patchLight, removeLight, type LightPatch } from "../edits";
 import { kelvinToRgb } from "../scene";
@@ -9,7 +9,7 @@ import { linear } from "./mappings";
 import { useDoc, useEdit, useHost } from "./hooks";
 import { Icon } from "./icons";
 import { lookLight } from "./model";
-import { revealOnClick } from "./reveal";
+import { Disclosure } from "./disclosure";
 
 const AZIMUTH = linear(BOUNDS.azimuth);
 const ELEVATION = linear(BOUNDS.elevation);
@@ -45,7 +45,7 @@ export function LightsPanel() {
       <ul className="lights" aria-label="Lights">
         {doc.studio.lights.map((light) => (
           <li key={light.id}>
-            <LightRow light={light} base={doc.lookBase} startOpen={light.id === fresh} />
+            <LightRow light={light} base={doc.lookBase} startOpen={light.id === fresh} kindHint={addHint} />
           </li>
         ))}
       </ul>
@@ -65,42 +65,41 @@ function colorKindChange(light: StudioLight, kind: LightColor["kind"]): LightCol
     : { kind, rgb: kelvinToRgb(light.color.kind === "kelvin" ? light.color.kelvin : 5600) };
 }
 
-function LightRow({ light, base, startOpen }: { light: StudioLight; base: LookId | null; startOpen: boolean }) {
+function LightRow({ light, base, startOpen, kindHint }: { light: StudioLight; base: LookId | null; startOpen: boolean; kindHint: string }) {
   const edit = useEdit();
   const { booth, ui } = useHost();
-  const reveal = useMemo(() => revealOnClick(), []);
   const [feedback, setFeedback] = useFeedback();
-  const ref = useRef<HTMLDetailsElement>(null);
   const baseline = lookLight(base, light.id, light.kind);
   const patch = (p: LightPatch) => { edit(patchLight(light.id, p)); };
 
   useEffect(() => {
-    if (startOpen) ref.current?.scrollIntoView({ block: "nearest" });
-  }, [startOpen]);
+    if (startOpen) document.querySelector(`[data-light="${light.id}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [startOpen, light.id]);
 
   // The baseline is the same kind of light, so a shared field reads the same on both.
   const was = <K extends keyof StudioLight>(key: K): StudioLight[K] | undefined => baseline?.[key];
   const summary = light.kind === "area" ? `${formatWatts(light.powerW)} W` : "scrim";
 
   return (
-    <div className="light-wrap">
-    <div className="light-quick">
-      {light.kind === "area" ? <PowerField light={light} onChange={(w) => { patch({ powerW: watts(w) }); }} onFeedback={setFeedback} /> : null}
-      <Scope name={light.name || "Unnamed light"}>
-        <Switch label="On" bare checked={light.on} onChange={(on) => { patch({ on }); }} />
-      </Scope>
-    </div>
-    <details className="light" ref={ref} open={startOpen} data-off={!light.on || undefined} data-light={light.id} {...reveal.details}>
-      <summary {...reveal.summary}>
-        <Icon name="chevron" />
+    <Disclosure className="light" open={startOpen} bodyClassName="light-body-wrap" describedBy={light.kind === "scrim" ? kindHint : undefined}
+      attrs={{ "data-light": light.id, "data-off": !light.on || undefined }}
+      head={<>
         <span className="light-name">{light.name || "Unnamed light"}</span>
-        <span className="light-meta">{!light.on ? "off" : light.kind === "area" ? "" : summary}</span>
-      </summary>
+        <span className="light-meta"><span className="sr-only">, </span>{!light.on ? "off" : light.kind === "area" ? "" : summary}</span>
+        {feedback === null ? null : <Feedback id={`power-${light.id}-feedback`} text={feedback} />}
+      </>}
+      tools={<div className="light-quick">
+        {light.kind === "area" ? <PowerField light={light} onChange={(w) => { patch({ powerW: watts(w) }); }} onFeedback={setFeedback}
+          describedBy={feedback === null ? undefined : `power-${light.id}-feedback`} /> : null}
+        <Scope name={light.name || "Unnamed light"}>
+          <Switch label="On" bare checked={light.on} onChange={(on) => { patch({ on }); }} />
+        </Scope>
+      </div>}>
       <Scope name={light.name || "Unnamed light"}>
         <div className="light-body">
           <div className="row">
             <label className="row-label" htmlFor={`name-${light.id}`}>Name</label>
-            <input id={`name-${light.id}`} type="text" className="text" value={light.name} spellCheck={false} data-app-undo=""
+            <input id={`name-${light.id}`} type="text" className="text" value={light.name} spellCheck={false}
               aria-label={`${light.name || "Unnamed light"}: name`} onChange={(e) => { const name = e.target.value; booth.continuous(() => { patch({ name }); }); }} />
           </div>
           {light.kind === "area" ? (
@@ -151,15 +150,13 @@ function LightRow({ light, base, startOpen }: { light: StudioLight; base: LookId
               edit(removeLight(light.id));
               ui.toast(`Removed ${light.name || "the light"}.`, () => {
                 edit((d) => { if (!d.studio.lights.some((l) => l.id === copy.id)) d.studio.lights.splice(at, 0, copy); });
-              });
+              }, { anchor: `[data-light="${copy.id}"] .disclosure-toggle`, take: true });
             }}>
             <Icon name="remove" />Remove light
           </button>
         </div>
       </Scope>
-    </details>
-    {feedback === null ? null : <Feedback id={`power-${light.id}-feedback`} text={feedback} />}
-    </div>
+    </Disclosure>
   );
 }
 
@@ -186,12 +183,12 @@ function LightColorControls({ light, onColor }: { light: StudioLight; onColor: (
 }
 
 /** A softbox's power, typed straight into its row: the one number people change most. */
-function PowerField({ light, onChange, onFeedback }: {
-  light: Extract<StudioLight, { kind: "area" }>; onChange: (w: number) => void; onFeedback: (text: string | null) => void;
+function PowerField({ light, onChange, onFeedback, describedBy }: {
+  light: Extract<StudioLight, { kind: "area" }>; onChange: (w: number) => void; onFeedback: (text: string | null) => void; describedBy?: string;
 }) {
   return (
     <NumberField name={`${light.name || "Unnamed light"}: power in watts`} value={light.powerW} mapping={POWER} unit="W"
-      className="light-power" onChange={onChange} onFeedback={onFeedback} />
+      className="light-power" onChange={onChange} onFeedback={onFeedback} describedBy={describedBy} />
   );
 }
 

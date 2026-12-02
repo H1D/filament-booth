@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { deg, m } from "../document";
 import { framePart } from "../scene";
 import { describeError, useDoc, useEdit, useHost, usePhotoSession, usePrint, useScene, useUi } from "./hooks";
 import { Icon } from "./icons";
 import { sourceName, stageLabel } from "./model";
-import { SAMPLE, TURN_STEP, turnedBy } from "./stage-actions";
+import { SAMPLE, TURN_STEP, lastInput, turnedBy } from "./stage-actions";
 import { ACCEPTED_FILES } from "./TopBar";
 
 const TOAST_MS = 10000;
@@ -54,7 +54,22 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
       ui.setNotice(`Could not open the sample. ${describeError(e)}`);
     }
   };
-  const turn = (step: number) => { edit((d) => { d.pose.turntableDeg = deg(turnedBy(d.pose.turntableDeg, step)); }); };
+  const turn = (step: number) => {
+    const to = turnedBy(doc.pose.turntableDeg, step);
+    edit((d) => { d.pose.turntableDeg = deg(to); });
+    setSaid(`Turned to ${Math.round(to)}°.`);
+  };
+
+  // One quiet place that says what just happened: a part opened, a turn.
+  const [said, setSaid] = useState("");
+  const readyName = print.status === "ready" ? sourceName(print.loaded.source) : null;
+  useEffect(() => {
+    if (readyName === null) return;
+    setSaid(`${readyName} is open.`);
+    // The empty card that had focus is gone. Someone on the keyboard goes on from the preview, where
+    // the part now is; after a click, focus is left alone so the mouse hints stay.
+    if ((document.activeElement === null || document.activeElement === document.body) && lastInput() === "keyboard") slot.current?.focus();
+  }, [readyName]);
   const frame = () => {
     const mesh = scene.part?.mesh;
     if (mesh !== undefined) edit((d) => { Object.assign(d.camera, framePart(mesh, d.camera, d.output.aspect)); });
@@ -93,8 +108,11 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
   return (
     <main className="stage" aria-label="Preview" data-focus-tool={state.focusTool || undefined}>
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the preview is operated with the arrow keys, as its description says. */}
+      {/* data-pointer marks focus that came from a click, so the keyboard hint and ring show only for the keyboard. */}
       <div className="canvas-slot" ref={slot} tabIndex={hasPart ? 0 : -1} role="group" aria-roledescription="3D preview"
-        aria-label="Preview. Arrow keys orbit, plus and minus zoom, F frames the part." onKeyDown={onPreviewKey} />
+        aria-label="Preview. Arrow keys orbit, plus and minus zoom, F frames the part." onKeyDown={(e) => { delete e.currentTarget.dataset.pointer; onPreviewKey(e); }}
+        onPointerDown={(e) => { e.currentTarget.dataset.pointer = ""; }} />
+      <p className="sr-only" role="status">{said}</p>
 
       <input ref={picker} type="file" accept={ACCEPTED_FILES} hidden aria-label="Choose an STL or G-code file"
         onChange={(e) => {
@@ -186,11 +204,11 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
             <span id="frame-why" className="sr-only">Fits the part in the view again.</span>
             <div className="turn-group" role="group" aria-label="Turn the part">
               <button type="button" className="btn" aria-label={`Turn left ${TURN_STEP}°`} onClick={() => { turn(-TURN_STEP); }}>
-                <Icon name="turnLeft" /><span className="label">Turn<span className="long"> left {TURN_STEP}°</span></span>
+                <Icon name="turnLeft" /><span className="label">Turn left<span className="long"> {TURN_STEP}°</span></span>
               </button>
-              <span className="turn-angle" aria-live="polite"><span className="sr-only">Turned </span>{Math.round(doc.pose.turntableDeg)}°</span>
+              <span className="turn-angle"><span className="sr-only">Turned </span>{Math.round(doc.pose.turntableDeg)}°</span>
               <button type="button" className="btn" aria-label={`Turn right ${TURN_STEP}°`} onClick={() => { turn(TURN_STEP); }}>
-                <span className="label">Turn<span className="long"> right {TURN_STEP}°</span></span><Icon name="turnRight" />
+                <Icon name="turnRight" /><span className="label">Turn right<span className="long"> {TURN_STEP}°</span></span>
               </button>
             </div>
           </div>
@@ -214,32 +232,62 @@ function sentence(text: string): string {
  * toast waits while it is pointed at or focused.
  */
 function Toast() {
-  const { ui } = useHost();
+  const { ui, booth } = useHost();
   const { toast } = useUi();
   const box = useRef<HTMLDivElement>(null);
   const undo = useRef<HTMLButtonElement>(null);
+  const message = useId();
   const [held, setHeld] = useState(false);
+  /** Where focus was before it came into the toast, to go back to. */
+  const cameFrom = useRef<Element | null>(null);
+  // A note that only informs ("Open a part first") goes once the part it asked for is open.
+  useEffect(() => {
+    if (toast === null || toast.restore !== null) return;
+    let had = booth.scene.part !== null;
+    return booth.subscribe(() => {
+      const has = booth.scene.part !== null;
+      if (has && !had) ui.dismissToast();
+      had = has;
+    });
+  }, [toast, booth, ui]);
   useEffect(() => {
     if (toast === null || held) return;
     const timer = setTimeout(() => { ui.dismissToast(); }, TOAST_MS);
     return () => { clearTimeout(timer); };
   }, [toast, ui, held]);
   useEffect(() => {
-    if (toast?.restore && (document.activeElement === null || document.activeElement === document.body)) undo.current?.focus();
+    if (toast?.restore && (toast.take || document.activeElement === null || document.activeElement === document.body)) undo.current?.focus();
   }, [toast]);
   if (toast === null) return null;
   const restore = toast.restore;
+  const anchor = toast.anchor;
+
+  /** Closes the toast; if focus was in it, sends focus to its anchor, or back where it came from. */
+  const done = () => {
+    const inside = box.current?.contains(document.activeElement) ?? false;
+    const back = cameFrom.current;
+    ui.dismissToast();
+    if (!inside) return;
+    requestAnimationFrame(() => {
+      const to = (anchor === null ? null : document.querySelector<HTMLElement>(anchor))
+        ?? (back instanceof HTMLElement && back.isConnected ? back : null)
+        ?? document.querySelector<HTMLElement>(".topbar .photo");
+      to?.focus();
+    });
+  };
+
   return (
-    <div ref={box} className="pill toast" role="status"
+    <div ref={box} className="pill toast"
       onPointerEnter={() => { setHeld(true); }} onPointerLeave={() => { setHeld(false); }}
-      onFocus={() => { setHeld(true); }} onBlur={(e) => { if (!box.current?.contains(e.relatedTarget)) setHeld(false); }}>
-      <span>{toast.text}</span>
+      onFocus={(e) => { setHeld(true); if (!box.current?.contains(e.relatedTarget)) cameFrom.current = e.relatedTarget; }}
+      onBlur={(e) => { if (!box.current?.contains(e.relatedTarget)) setHeld(false); }}>
+      <span id={message} role="status">{toast.text}</span>
       {restore !== null ? (
-        <button ref={undo} type="button" className="btn quiet" onClick={() => { restore(); ui.dismissToast(); }}>
-          <Icon name="undo" />Undo<span className="sr-only">: {toast.text}</span>
+        <button ref={undo} type="button" className="btn quiet" aria-describedby={message} onClick={() => { restore(); done(); }}>
+          <Icon name="undo" />Undo
         </button>
       ) : null}
-      <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => { ui.dismissToast(); }}>
+      <button type="button" className="icon-btn" aria-label="Dismiss" onClick={done}>
         <Icon name="close" />
       </button>
     </div>

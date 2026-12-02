@@ -54,7 +54,7 @@ export function TopBar() {
       <button type="button" className="photo" aria-disabled={!hasPart || rendering} aria-describedby="photo-why"
         onClick={() => {
           if (!hasPart) ui.toast("Open a part first: drop an STL or G-code, or try the sample.");
-          else if (rendering) ui.toast("A photo is already rendering. Its card has Finish now and Cancel.");
+          else if (rendering) photos.reopen();
           else photos.take();
         }}>
         <Icon name="camera" />Take photo

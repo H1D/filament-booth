@@ -25,7 +25,7 @@ export function WorldPanel() {
 
   return (
     <>
-      <Scope name="Background">
+      <Scope name="Backdrop">
         <Group title="Backdrop paper">
           <ColorField label="Colour" value={linearToHex(backdrop.color)}
             hint="The paper sweep behind and under the part."
