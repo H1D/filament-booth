@@ -6,8 +6,8 @@ import { applyFilamentPreset } from "../edits";
 import { FILAMENT_PRESETS } from "../presets";
 import { ColorField, Fold, Group, Scope, Select, Slider, type Option } from "./controls";
 import { linear } from "./mappings";
-import { useDoc, useEdit } from "./hooks";
-import { titleCase } from "./model";
+import { useDoc, useEdit, useHost } from "./hooks";
+import { isSame, restoreOf, titleCase } from "./model";
 
 const GLOSS = linear(BOUNDS.gloss);
 const IOR = linear(BOUNDS.ior);
@@ -38,6 +38,7 @@ const FEATURES: readonly { code: FeatureCode; label: string; hint: string }[] = 
 
 export function FilamentPanel() {
   const { filament: f } = useDoc();
+  const { booth, ui } = useHost();
   const edit = useEdit();
   const preset = f.presetId === null ? null : FILAMENT_PRESETS[f.presetId].recipe;
   const setRecipe = (change: (r: FilamentRecipe) => void) => { edit((d) => { change(d.filament.recipe); }); };
@@ -51,12 +52,19 @@ export function FilamentPanel() {
           ? "Colour, finish and gloss of a real filament. This one is an estimate, not yet matched to a photo."
           : "Colour, finish and gloss of a real filament."}
         onChange={(id) => {
-          // A colour picked by hand is the user's, not the material's: it stays when the material changes.
-          const own = f.presetId === null || f.recipe.colorHex !== FILAMENT_PRESETS[f.presetId].recipe.colorHex ? f.recipe.colorHex : null;
+          // The colour and gloss picked by hand are the user's, not the material's: they stay when the material changes.
+          const old = f.presetId === null ? null : FILAMENT_PRESETS[f.presetId].recipe;
+          const own = old === null || f.recipe.colorHex !== old.colorHex ? f.recipe.colorHex : null;
+          const gloss = f.gloss;
+          // Anything else edited by hand (the Advanced sliders) is replaced, and the toast says so.
+          const tuned = old === null || !isSame({ ...f.recipe, colorHex: "" }, { ...old, colorHex: "" });
+          const undo = restoreOf(booth.doc, ["filament"]);
           edit((d) => {
             applyFilamentPreset(id)(d);
             if (own !== null) d.filament.recipe.colorHex = own;
+            d.filament.gloss = gloss;
           });
+          if (tuned) ui.toast(`Switched to ${FILAMENT_PRESETS[id].label}. It replaced your Advanced material settings.`, () => { edit(undo); });
         }} />
       <ColorField label="Colour" value={f.recipe.colorHex} onChange={(hex) => { setRecipe((r) => { r.colorHex = hex; }); }} />
       <Slider label="Gloss" mapping={GLOSS} value={f.gloss} defaultValue={DEFAULT_GLOSS}

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Photo, StoppedBy } from "../photo/photo";
 import { downloadAs } from "./download";
 import { useHost, usePhotoSession, useScene } from "./hooks";
@@ -35,6 +35,18 @@ export function PhotoCard() {
   const shown = shots.find((s) => s.id === shownId) ?? null;
   const running = run.phase === "running";
 
+  // Someone working by keyboard follows the photo: to Cancel while it renders, to Save when it is done.
+  // A mouse click leaves focus where it is; so does focus already somewhere else on purpose.
+  useEffect(() => {
+    if (!open) return;
+    const a = document.activeElement;
+    const followed = a === null || a === document.body
+      || (a.matches(":focus-visible") && (a.matches(".topbar .photo") || a.closest(".stage-dock") !== null));
+    if (!followed) return;
+    const target = card.current?.querySelector<HTMLButtonElement>(running ? "[data-focus=cancel]" : "[data-focus=save], [data-focus=close]");
+    target?.focus();
+  }, [open, running, shownId]);
+
   /** Puts the card away and, if focus was in it, gives focus back to the button that takes photos. */
   const close = () => {
     const inside = card.current?.contains(document.activeElement) ?? false;
@@ -42,9 +54,9 @@ export function PhotoCard() {
     if (inside) document.querySelector<HTMLButtonElement>(".topbar .photo")?.focus();
   };
 
-  // Escape puts the card away, unless a photo is running (Cancel is a choice, not a key).
+  // Escape puts the card away; a running photo carries on and the preview's Photo button brings it back.
   useEffect(() => {
-    if (!open || running) return;
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]") !== null) return;
       close();
@@ -53,13 +65,21 @@ export function PhotoCard() {
     return () => { window.removeEventListener("keydown", onKey); };
   });
 
+  // The card is a manual popover: the top layer paints it over the preview without a z-index,
+  // while its place in the DOM, right after the top bar, keeps it near in Tab order.
+  useEffect(() => {
+    const el = card.current;
+    if (el === null) return;
+    if (open && !el.matches(":popover-open")) el.showPopover();
+    if (!open && el.matches(":popover-open")) el.hidePopover();
+  });
 
-  if (!open && !running) return null;
+  if (!open) return <section ref={card} className="photo-card" popover="manual" aria-label="Your photo" hidden />;
   const progress = run.phase === "running" ? run.progress : null;
   const fraction = progress?.state === "rendering" ? progress.fraction : null;
 
   return (
-    <section ref={card} className="photo-card" aria-label="Your photo" data-phase={run.phase}>
+    <section ref={card} className="photo-card" popover="manual" aria-label="Your photo" data-phase={run.phase}>
       <header>
         <h2>Your photo</h2>
         <span className="state" role="status">
@@ -68,11 +88,9 @@ export function PhotoCard() {
               : run.phase === "failed" ? "Failed"
                 : shown !== null ? "Done" : ""}
         </span>
-        {!running ? (
-          <button type="button" className="icon-btn" aria-label="Close the photo" onClick={close}>
-            <Icon name="close" />
-          </button>
-        ) : null}
+        <button type="button" className="icon-btn" data-focus="close" aria-label={running ? "Close the photo; it keeps rendering" : "Close the photo"} onClick={close}>
+          <Icon name="close" />
+        </button>
       </header>
 
       {progress !== null ? (
@@ -89,7 +107,7 @@ export function PhotoCard() {
               onClick={() => { photos.finishNow(); }}>
               Finish now
             </button>
-            <button type="button" className="btn quiet" onClick={() => { photos.cancel(); }}>Cancel</button>
+            <button type="button" className="btn quiet" data-focus="cancel" onClick={() => { photos.cancel(); }}>Cancel</button>
           </div>
           <p className="hint" id="finish-now-hint">Finish now keeps the photo as far as it has got. Cancel keeps nothing.</p>
         </div>
@@ -127,6 +145,8 @@ function stopText(stoppedBy: Exclude<StoppedBy, { kind: "samples" }>): string {
 function Result({ shot, stale }: { shot: Shot; stale: boolean }) {
   const { photo } = shot;
   const full = useRef<HTMLDialogElement>(null);
+  const [saved, setSaved] = useState(false);
+  const [actual, setActual] = useState(false);
   return (
     <div className="photo-body">
       <button type="button" className="photo-zoom" aria-label="View the photo full size" onClick={() => { full.current?.showModal(); }}>
@@ -137,15 +157,23 @@ function Result({ shot, stale }: { shot: Shot; stale: boolean }) {
       {photo.denoising.kind === "failed" ? <p className="readout" data-denoising="failed">Not denoised: {photo.denoising.reason}.</p> : null}
       {stale ? <p className="readout" data-tone="accent">Settings changed since this photo. Take another to see them.</p> : null}
       <div className="actions photo-actions">
-        <button type="button" className="btn primary" onClick={() => { downloadAs(photo.fileName, photo.png); }}>
+        <button type="button" className="btn primary" data-focus="save" onClick={() => { downloadAs(photo.fileName, photo.png); setSaved(true); }}>
           <Icon name="save" />Save
         </button>
+        <span className="readout" role="status">{saved ? `Saved to your downloads as ${photo.fileName}.` : ""}</span>
       </div>
       <p className="hint">{samplesText(photo)}, {ENGINE_NAMES[photo.engine]}{photo.denoising.kind === "denoised" ? ", denoised" : ""}. Saves as {photo.fileName}.</p>
-      <dialog ref={full} className="photo-full" aria-label="Photo at full size"
+      <dialog ref={full} className="photo-full" aria-label="Photo at full size" data-actual={actual || undefined}
         onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
-        <img src={shot.url} alt={`Finished photo at full size, ${photo.fileName}`} width={photo.width} height={photo.height} />
-        <form method="dialog"><button type="submit" className="btn">Close</button></form>
+        <div className="photo-full-frame">
+          <img src={shot.url} alt={`Finished photo at full size, ${photo.fileName}`} width={photo.width} height={photo.height} />
+        </div>
+        <form method="dialog" className="actions">
+          <button type="button" className="btn" aria-pressed={actual} onClick={() => { setActual(!actual); }}>
+            {actual ? "Fit to screen" : "Actual pixels"}
+          </button>
+          <button type="submit" className="btn">Close</button>
+        </form>
       </dialog>
     </div>
   );

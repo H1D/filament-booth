@@ -504,6 +504,21 @@ export class Booth {
     this.#setScenes(scenes, next, reuseUnchanged(this.#doc, doc));
   }
 
+  /** A copy of a scene, its entry and document, to put back after a removal. */
+  sceneCopy(id: string): { readonly entry: SceneEntry; readonly doc: BoothDocument; readonly at: number } {
+    return { entry: this.#entry(id), doc: id === this.#activeId ? this.#doc : this.#storedDoc(id), at: this.#scenes.findIndex((s) => s.id === id) };
+  }
+
+  /** Puts back a removed scene where it was, as an edit of its own. Shows it. Does nothing if it is still there. */
+  restoreScene(copy: { readonly entry: SceneEntry; readonly doc: BoothDocument; readonly at: number }): void {
+    if (this.#scenes.some((s) => s.id === copy.entry.id)) return;
+    this.#remember("scenes");
+    const scenes = [...this.#scenes];
+    scenes.splice(Math.min(copy.at, scenes.length), 0, copy.entry.name === "" || scenes.some((s) => s.name === copy.entry.name) ? { ...copy.entry, name: freeName(scenes) } : copy.entry);
+    this.#stored.set(this.#activeId, this.#doc);
+    this.#setScenes(scenes, copy.entry.id, reuseUnchanged(this.#doc, { ...copy.doc, slicing: this.#doc.slicing }));
+  }
+
   #entry(id: string): SceneEntry {
     const entry = this.#scenes.find((s) => s.id === id);
     if (entry === undefined) throw new Error(`there is no scene ${id}`);

@@ -1,9 +1,8 @@
-import { useHost, usePrint, useScene, useUi } from "./hooks";
+import { usePrint, useScene, useUi } from "./hooks";
 import { sourceName, stageLabel } from "./model";
 
 /** One line at the foot of the window: what the booth is doing, then what the viewport says, then the film size. */
 export function StatusLine() {
-  const { ui } = useHost();
   const print = usePrint();
   const scene = useScene();
   const state = useUi();
@@ -21,13 +20,7 @@ export function StatusLine() {
 
   return (
     <footer className="statusline">
-      <span className="status-main" role="status" data-tone={showError ? "warn" : undefined}>{what}</span>
-      {state.notice === null ? null : (
-        <span className="status-notice" role="status" data-tone="warn">
-          {state.notice}
-          <button type="button" className="btn quiet" onClick={() => { ui.setNotice(null); }}>Dismiss</button>
-        </span>
-      )}
+      <span className="status-main" data-tone={showError ? "warn" : undefined}>{what}</span>
       <span className="spacer" />
       {state.viewportStatus === "" ? null : <span className="status-viewport">{state.viewportStatus}</span>}
       <span className="status-film">{scene.film.width} by {scene.film.height} px, {scene.film.samples} samples</span>

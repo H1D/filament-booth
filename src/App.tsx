@@ -30,10 +30,10 @@ function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
   return (
     <div className="app">
       <TopBar />
+      <PhotoCard />
       <Stage canvas={canvas} />
       <Rail />
       <StatusLine />
-      <PhotoCard />
       {dragging ? (
         <div className="drop-overlay" aria-hidden="true">
           <p>Drop to open</p>

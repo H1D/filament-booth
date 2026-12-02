@@ -1217,3 +1217,23 @@ describe("the last part", () => {
     expect(await again.lastPartFile()).toBeNull();
   });
 });
+
+describe("putting a removed scene back", () => {
+  test("restoreScene puts it back where it was with its own settings, as an undoable edit", () => {
+    const { booth } = setup();
+    const first = booth.activeSceneId;
+    const second = booth.addScene();
+    booth.update((d) => { d.camera.fStop = 11; });
+    const copy = booth.sceneCopy(second);
+    booth.removeScene(second);
+    booth.update((d) => { d.camera.fStop = 5.6; });
+    booth.restoreScene(copy);
+    expect(booth.scenes.map((s) => s.id)).toEqual([first, second]);
+    expect(booth.activeSceneId).toBe(second);
+    expect(booth.doc.camera.fStop).toBe(11);
+    booth.switchScene(first);
+    expect(booth.doc.camera.fStop).toBe(5.6);
+    booth.restoreScene(copy);
+    expect(booth.scenes).toHaveLength(2);
+  });
+});

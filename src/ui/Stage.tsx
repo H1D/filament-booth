@@ -7,7 +7,7 @@ import { sourceName, stageLabel } from "./model";
 import { SAMPLE, TURN_STEP, turnedBy } from "./stage-actions";
 import { ACCEPTED_FILES } from "./TopBar";
 
-const TOAST_MS = 8000;
+const TOAST_MS = 10000;
 /**
  * The preview and everything laid over it. The canvas belongs to whoever
  * made it (the viewport, or a stand-in): this only gives it a place.
@@ -72,7 +72,9 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
         });
       });
     };
-    const zoom = (k: number) => { booth.continuous(() => { edit((d) => { d.camera.distance = m(d.camera.distance * k); }); }); };
+    const zoom = (k: number) => {
+      booth.continuous(() => { edit((d) => { d.camera.distance = m(Math.min(Math.max(d.camera.distance * k, 0.02), 20)); }); });
+    };
     switch (e.key) {
       case "ArrowLeft": orbit(step, 0); break;
       case "ArrowRight": orbit(-step, 0); break;
@@ -127,7 +129,7 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
             <span>{sourceName(loading.source)}: {scene.part !== null && loading.stage === "slicing" ? "re-slicing" : stageLabel(loading.stage).toLowerCase()}</span>
           </div>
         ) : null}
-        {missing !== null ? (
+        {missing !== null && !noPart ? (
           <div className="banner share-prompt" role="status" aria-live="polite">
             <p>
               <b>{missing.name ? `Please drop ${missing.name}` : "Please drop the model file"}</b>
@@ -151,6 +153,14 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
           </div>
         ) : null}
         {state.focusTool ? <div className="pill" role="status">Click the part to focus on a point. Escape cancels.</div> : null}
+        {state.notice === null ? null : (
+          <div className="banner notice" role="status">
+            <p>{state.notice}</p>
+            <button type="button" className="icon-btn" aria-label="Dismiss the notice" onClick={() => { ui.setNotice(null); }}>
+              <Icon name="close" />
+            </button>
+          </div>
+        )}
         <Toast />
       </div>
 
@@ -159,23 +169,28 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
           <p className="view-hint" aria-hidden="true">
             <span className="for-mouse">Drag to orbit · Scroll to zoom · Right-drag to pan</span>
             <span className="for-touch">Drag to orbit · Pinch to zoom · Two fingers to pan</span>
+            <span className="for-keys">Arrow keys orbit · + and − zoom · F frames the part</span>
           </p>
           <div className="turn">
-            {shots.length > 0 && !cardOpen && run.phase !== "running" ? (
+            {!cardOpen && (run.phase === "running" || shots.length > 0) ? (
               <button type="button" className="btn" onClick={() => { photos.reopen(); }}>
-                <Icon name="camera" />Photos ({shots.length})
+                <Icon name="camera" />
+                {run.phase === "running"
+                  ? `Photo ${run.progress.state === "rendering" ? `${Math.round(run.progress.fraction * 100)}%` : "starting"}`
+                  : `Photos (${shots.length})`}
               </button>
             ) : null}
-            <button type="button" className="btn" aria-label="Frame the part: fit it in the view again" onClick={frame}>
-              <Icon name="focus" /><span className="label" aria-hidden="true">Frame</span>
+            <button type="button" className="btn" aria-describedby="frame-why" onClick={frame}>
+              <Icon name="frame" /><span className="label">Frame</span>
             </button>
+            <span id="frame-why" className="sr-only">Fits the part in the view again.</span>
             <div className="turn-group" role="group" aria-label="Turn the part">
-              <button type="button" className="btn" aria-label={`Turn the part left ${TURN_STEP}°`} onClick={() => { turn(-TURN_STEP); }}>
-                <Icon name="turnLeft" /><span className="label" aria-hidden="true">Left</span>
+              <button type="button" className="btn" aria-label={`Turn left ${TURN_STEP}°`} onClick={() => { turn(-TURN_STEP); }}>
+                <Icon name="turnLeft" /><span className="label">Turn<span className="long"> left {TURN_STEP}°</span></span>
               </button>
               <span className="turn-angle" aria-live="polite"><span className="sr-only">Turned </span>{Math.round(doc.pose.turntableDeg)}°</span>
-              <button type="button" className="btn" aria-label={`Turn the part right ${TURN_STEP}°`} onClick={() => { turn(TURN_STEP); }}>
-                <span className="label" aria-hidden="true">Right</span><Icon name="turnRight" />
+              <button type="button" className="btn" aria-label={`Turn right ${TURN_STEP}°`} onClick={() => { turn(TURN_STEP); }}>
+                <span className="label">Turn<span className="long"> right {TURN_STEP}°</span></span><Icon name="turnRight" />
               </button>
             </div>
           </div>
@@ -192,26 +207,36 @@ function sentence(text: string): string {
 }
 
 /**
- * "Removed Top softbox. Undo": a change that threw something away can be taken
- * back right where it was announced. The toast goes as soon as anything else
- * changes, so its Undo can never take back a later edit.
+ * "Removed Top softbox. Undo": a change that threw something away can be put
+ * back right where it was announced. Its Undo restores exactly that, as a new
+ * edit, so edits made since cannot get in the way. When the button that did it
+ * has gone (a removed row), focus moves to Undo rather than to the page. The
+ * toast waits while it is pointed at or focused.
  */
 function Toast() {
-  const { booth, ui } = useHost();
+  const { ui } = useHost();
   const { toast } = useUi();
+  const box = useRef<HTMLDivElement>(null);
+  const undo = useRef<HTMLButtonElement>(null);
+  const [held, setHeld] = useState(false);
   useEffect(() => {
-    if (toast === null) return;
+    if (toast === null || held) return;
     const timer = setTimeout(() => { ui.dismissToast(); }, TOAST_MS);
-    const stop = booth.subscribe(() => { ui.dismissToast(); });
-    return () => { clearTimeout(timer); stop(); };
-  }, [toast, ui, booth]);
+    return () => { clearTimeout(timer); };
+  }, [toast, ui, held]);
+  useEffect(() => {
+    if (toast?.restore && (document.activeElement === null || document.activeElement === document.body)) undo.current?.focus();
+  }, [toast]);
   if (toast === null) return null;
+  const restore = toast.restore;
   return (
-    <div className="pill toast" role="status">
+    <div ref={box} className="pill toast" role="status"
+      onPointerEnter={() => { setHeld(true); }} onPointerLeave={() => { setHeld(false); }}
+      onFocus={() => { setHeld(true); }} onBlur={(e) => { if (!box.current?.contains(e.relatedTarget)) setHeld(false); }}>
       <span>{toast.text}</span>
-      {toast.undo ? (
-        <button type="button" className="btn quiet" aria-label={`Undo: ${toast.text}`} onClick={() => { booth.undo(); ui.dismissToast(); }}>
-          <Icon name="undo" />Undo
+      {restore !== null ? (
+        <button ref={undo} type="button" className="btn quiet" onClick={() => { restore(); ui.dismissToast(); }}>
+          <Icon name="undo" />Undo<span className="sr-only">: {toast.text}</span>
         </button>
       ) : null}
       <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => { ui.dismissToast(); }}>

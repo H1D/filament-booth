@@ -59,14 +59,20 @@ const PATHS = {
   ),
   turnLeft: (
     <>
-      <path d="M3 8a5 5 0 1 0 1.6-3.7" />
-      <path d="M3 2.5v3h3" />
+      <ellipse cx="8" cy="11" rx="5.5" ry="2" />
+      <path d="M8 9V3.5M5.5 5.5 3 8M3 8h3.2" />
     </>
   ),
   turnRight: (
     <>
-      <path d="M13 8a5 5 0 1 1-1.6-3.7" />
-      <path d="M13 2.5v3h-3" />
+      <ellipse cx="8" cy="11" rx="5.5" ry="2" />
+      <path d="M8 9V3.5M10.5 5.5 13 8M13 8H9.8" />
+    </>
+  ),
+  frame: (
+    <>
+      <path d="M2.5 5.5v-3h3M10.5 2.5h3v3M13.5 10.5v3h-3M5.5 13.5h-3v-3" />
+      <rect x="6" y="6" width="4" height="4" rx=".5" />
     </>
   ),
   sample: (

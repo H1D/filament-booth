@@ -14,10 +14,11 @@
  * screen has no hover and a keyboard user never sees one. It is the control's
  * accessible description too.
  */
-import { createContext, use, useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, use, useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { HostContext } from "./hooks";
 import { Icon } from "./icons";
 import { colourHex } from "./color";
+import { useFeedback } from "./feedback";
 import { clamp, formatValue, parseTyped, type Mapping } from "./mappings";
 
 // ---- scope ---------------------------------------------------------------------
@@ -49,25 +50,73 @@ function Hint({ id, text }: { id: string; text: string | undefined }) {
   return text === undefined ? null : <p className="hint" id={id}>{text}</p>;
 }
 
-const FEEDBACK_MS = 5000;
-
-/**
- * Why a typed value was refused or changed ("Up to 16384 px"), shown under
- * the field for a few seconds and announced. Null shows nothing.
- */
-function useFeedback(): [string | null, (text: string | null) => void] {
-  const [text, setText] = useState<string | null>(null);
-  useEffect(() => {
-    if (text === null) return;
-    const timer = setTimeout(() => { setText(null); }, FEEDBACK_MS);
-    return () => { clearTimeout(timer); };
-  }, [text]);
-  return [text, setText];
+/** An alert is announced when it appears, so it is rendered only while there is something to say. */
+export function Feedback({ id, text }: { id: string; text: string | null }) {
+  return text === null ? null : <p className="field-feedback" id={id} role="alert">{text}</p>;
 }
 
-/** An alert is announced when it appears, so it is rendered only while there is something to say. */
-function Feedback({ id, text }: { id: string; text: string | null }) {
-  return text === null ? null : <p className="field-feedback" id={id} role="alert">{text}</p>;
+// ---- number field ---------------------------------------------------------------
+
+/**
+ * A typed number with its unit: Enter or leaving the field applies it, Escape
+ * drops it, the arrow keys nudge (Shift for bigger steps). What it could not
+ * take as typed it says through `onFeedback`: not a number, past the limits,
+ * or past the slider's range (taken, but worth knowing).
+ */
+export function NumberField({ name, value, onChange, mapping, unit, prefix, disabled, describedBy, onFeedback, className }: {
+  name: string; value: number; onChange: (value: number) => void; mapping: Mapping; unit?: string; prefix?: string;
+  disabled?: boolean; describedBy?: string; onFeedback: (text: string | null) => void; className?: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const { range, limits } = mapping;
+  const withUnit = (n: number) => `${formatValue(n, mapping.digits)}${unit === undefined ? "" : ` ${unit}`}`;
+
+  const commit = () => {
+    if (draft === null) return;
+    const parsed = parseTyped(draft);
+    setDraft(null);
+    if (draft.trim() === "") return;
+    if (!Number.isFinite(parsed)) {
+      onFeedback(`"${draft.trim()}" is not a number. Type one like ${withUnit(value)}.`);
+      return;
+    }
+    const next = clamp(mapping.int ? Math.round(parsed) : parsed, limits.min, limits.max);
+    if (parsed > limits.max) onFeedback(`The most is ${withUnit(limits.max)}, so it is set to that.`);
+    else if (parsed < limits.min) onFeedback(`The least is ${withUnit(limits.min)}, so it is set to that.`);
+    else if (next > range.max) onFeedback(`Set to ${withUnit(next)}, past the slider's ${withUnit(range.max)}.`);
+    else onFeedback(null);
+    if (next !== value) onChange(next);
+  };
+
+  const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      commit();
+    } else if (e.key === "Escape") {
+      setDraft(null);
+    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      setDraft(null);
+      const next = mapping.nudge(value, e.key === "ArrowUp" ? 1 : -1, e.shiftKey);
+      if (next !== value) onChange(next);
+    }
+  };
+
+  return (
+    <span className={className === undefined ? "num" : `num ${className}`}>
+      {prefix === undefined ? null : <span className="num-affix" aria-hidden="true">{prefix}</span>}
+      <input
+        type="text" inputMode="decimal" autoComplete="off" spellCheck={false} disabled={disabled}
+        aria-label={`${name}${unit === undefined ? "" : `, ${unit}`}`} aria-describedby={describedBy}
+        aria-keyshortcuts="ArrowUp ArrowDown"
+        data-editing={draft === null ? undefined : ""} data-app-undo=""
+        value={draft ?? formatValue(value, mapping.digits)}
+        onFocus={(e) => { e.currentTarget.select(); }}
+        onChange={(e) => { setDraft(e.target.value); }}
+        onBlur={commit} onKeyDown={onKey}
+      />
+      {unit === undefined ? null : <span className="num-affix" aria-hidden="true">{unit}</span>}
+    </span>
+  );
 }
 
 // ---- slider -------------------------------------------------------------------
@@ -93,8 +142,7 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
   const hintId = `${id}-hint`;
   const name = useName(label);
   const continuous = useContinuous();
-  const [draft, setDraft] = useState<string | null>(null);
-  const { range, limits } = mapping;
+  const { range } = mapping;
   const changed = defaultValue !== undefined && Math.abs(value - defaultValue) > 1e-9;
   const [feedback, setFeedback] = useFeedback();
   const feedbackId = `${id}-feedback`;
@@ -104,35 +152,6 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
   const percent = ((pos - range.min) / (range.max - range.min)) * 100;
   const text = formatValue(value, mapping.digits);
   const spoken = `${prefix ?? ""}${text}${unit === undefined ? "" : ` ${unit}`}`;
-
-  const commit = () => {
-    if (draft === null) return;
-    const parsed = parseTyped(draft);
-    setDraft(null);
-    if (draft.trim() === "") return;
-    if (!Number.isFinite(parsed)) {
-      setFeedback(`Type a number, like ${withUnit(defaultValue ?? value)}.`);
-      return;
-    }
-    const next = clamp(mapping.int ? Math.round(parsed) : parsed, limits.min, limits.max);
-    if (parsed > limits.max) setFeedback(`The most is ${withUnit(limits.max)}, so it is set to that.`);
-    else if (parsed < limits.min) setFeedback(`The least is ${withUnit(limits.min)}, so it is set to that.`);
-    else setFeedback(null);
-    if (next !== value) onChange(next);
-  };
-
-  const onNumberKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      commit();
-    } else if (e.key === "Escape") {
-      setDraft(null);
-    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-      e.preventDefault();
-      setDraft(null);
-      const next = mapping.nudge(value, e.key === "ArrowUp" ? 1 : -1, e.shiftKey);
-      if (next !== value) onChange(next);
-    }
-  };
 
   const restore = () => {
     if (defaultValue !== undefined && !disabled) onChange(defaultValue);
@@ -153,20 +172,8 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
         onDoubleClick={restore}
         onKeyDown={(e) => { if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); restore(); } }}
       />
-      <span className="num">
-        {prefix === undefined ? null : <span className="num-affix" aria-hidden="true">{prefix}</span>}
-        <input
-          type="text" inputMode="decimal" autoComplete="off" spellCheck={false} disabled={disabled}
-          aria-label={`${name} value${unit === undefined ? "" : `, ${unit}`}`} aria-describedby={described}
-          aria-keyshortcuts="ArrowUp ArrowDown"
-          data-editing={draft === null ? undefined : ""} data-app-undo=""
-          value={draft ?? text}
-          onFocus={(e) => { e.currentTarget.select(); }}
-          onChange={(e) => { setDraft(e.target.value); }}
-          onBlur={commit} onKeyDown={onNumberKey}
-        />
-        {unit === undefined ? null : <span className="num-affix" aria-hidden="true">{unit}</span>}
-      </span>
+      <NumberField name={`${name} value`} value={value} onChange={onChange} mapping={mapping} unit={unit} prefix={prefix}
+        disabled={disabled} describedBy={described} onFeedback={setFeedback} />
       {changed && !disabled ? (
         <button type="button" className="icon-btn slider-reset" aria-label={`Reset ${name} to ${withUnit(defaultValue)}`}
           onClick={restore}>
@@ -265,7 +272,7 @@ export function ColorField({ label, value, onChange, hint }: {
     const hex = colourHex(draft);
     if (hex === null) {
       // The words stay in the box, marked, with what would work.
-      if (draft.trim() !== "") setFeedback(`"${draft.trim()}" is not a colour. Use a hex like #d32f2f, or a name like red.`);
+      if (draft.trim() !== "") setFeedback(`"${draft.trim()}" is not a colour. Use a hex like #d32f2f, or a name like red.`, true);
       else setDraft(null);
       return;
     }

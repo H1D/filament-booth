@@ -95,9 +95,17 @@ export function ladder(rungs: readonly number[], b: Bounds): Mapping {
 
 const NUMBER_JUNK = /[^0-9eE+\-.,]/g;
 
-/** NaN when there is no digit to read: Number("") is 0, and "abc" must not become a zero. */
+/** Commas that group thousands, as English writes 1,600 or 12,000.5. */
+const THOUSANDS = /^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/;
+
+/**
+ * NaN when there is no digit to read: Number("") is 0, and "abc" must not
+ * become a zero. A comma that groups thousands ("1,600") is dropped; any other
+ * comma is a decimal point ("0,5").
+ */
 export function parseTyped(text: string): number {
-  const cleaned = text.replace(NUMBER_JUNK, "").replace(",", ".");
+  const stripped = text.replace(NUMBER_JUNK, "");
+  const cleaned = THOUSANDS.test(stripped) ? stripped.replaceAll(",", "") : stripped.replace(",", ".");
   return /\d/.test(cleaned) ? Number(cleaned) : Number.NaN;
 }
 

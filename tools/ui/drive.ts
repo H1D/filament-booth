@@ -372,12 +372,12 @@ try {
     writeFileSync(path, JSON.stringify({ version: 1, slicing: {} }));
     await page.locator('input[aria-label="Import a setup file"]').setInputFiles(path);
     const notice = await until("the notice", async () => {
-      const t = await text(page, ".status-notice").catch(() => "");
+      const t = await text(page, ".banner.notice").catch(() => "");
       return t === "" ? null : t;
     });
     expect(await inputValue(page, "Samples") === "777", "the setup changed after a refused import");
-    await page.getByRole("button", { name: "Dismiss", exact: true }).click();
-    return `status line: "${notice.replace(/\n/g, " ")}"; samples still 777`;
+    await page.getByRole("button", { name: "Dismiss the notice", exact: true }).click();
+    return `notice banner: "${notice.replace(/\n/g, " ")}"; samples still 777`;
   });
 
   await check("a reload restores the saved setup", async () => {

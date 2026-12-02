@@ -4,6 +4,7 @@ import { LOOK_PRESETS } from "../presets";
 import { hexToLinear, linearToHex } from "./color";
 import { Segmented, type Option } from "./controls";
 import { useDoc, useEdit, useHost, useLookModified } from "./hooks";
+import { restoreOf } from "./model";
 
 const LOOKS: Option<LookId>[] = LOOK_IDS.map((id) => ({ value: id, label: LOOK_PRESETS[id].label }));
 
@@ -18,7 +19,7 @@ const LOOK_NOTES: Record<LookId, string> = {
 
 /** Backdrop colours a listing usually wants, after the look's own. Any other colour is picked under Background. */
 const BACKGROUNDS = [
-  { value: "#ffffff", label: "White" }, { value: "#808080", label: "Grey" }, { value: "#0a0a0a", label: "Black" },
+  { value: "#ffffff", label: "White" }, { value: "#808080", label: "Grey" }, { value: "#000000", label: "Black" },
 ] as const satisfies readonly Option<string>[];
 const LOOKS_OWN = "look";
 
@@ -29,7 +30,7 @@ const LOOKS_OWN = "look";
  */
 export function LookPanel() {
   const doc = useDoc();
-  const { ui } = useHost();
+  const { booth, ui } = useHost();
   const edit = useEdit();
   const modified = useLookModified();
   const backdrop = linearToHex(doc.studio.backdrop.color);
@@ -40,14 +41,18 @@ export function LookPanel() {
 
   return (
     <>
-      <Segmented label="Look" value={doc.lookBase} options={LOOKS} marked={modified ? doc.lookBase : null}
+      <Segmented label="Look" hideLabel value={doc.lookBase} options={LOOKS} marked={modified ? doc.lookBase : null}
         hint={modified ? `${note} You have changed its lights or background since.` : note}
         onChange={(id) => {
+          const undo = restoreOf(booth.doc, ["studio", "lookBase"]);
+          const custom = doc.lookBase === null;
           edit(applyLook(id));
-          if (modified) ui.toast(`Switched to ${LOOK_PRESETS[id].label}. It replaced your changed lights and background.`);
+          if (modified || custom) ui.toast(`Switched to ${LOOK_PRESETS[id].label}. It replaced your ${custom ? "own" : "changed"} lights and background.`, () => { edit(undo); });
         }} />
       <Segmented label="Background" value={background} options={options}
-        hint={background === null ? `Your own colour, ${backdrop}. Any colour can be picked under Background below.` : "The paper behind and under the part."}
+        hint={doc.output.transparentBackground
+          ? "Transparent background is on (Photo settings), so the photo leaves this out."
+          : background === null ? `Your own colour, ${backdrop}. Pick any colour under Backdrop and environment.` : "The paper behind and under the part."}
         onChange={(v) => {
           const rgb = hexToLinear(v === LOOKS_OWN ? lookBackdrop ?? backdrop : v);
           if (rgb !== null) edit((d) => { d.studio.backdrop.color = rgb; });

@@ -75,7 +75,7 @@ test("add, rename, switch and remove scenes from the panel", () => {
   expect(container.querySelector("button.remove-scene")).toBeNull();
 });
 
-test("a refused name lands in the notice", () => {
+test("a refused name stays in the box, marked and explained under it", () => {
   const { booth } = boothWith();
   const { container, ui } = mount(booth);
   act(() => { button(container, "add-scene").click(); });
@@ -84,7 +84,9 @@ test("a refused name lands in the notice", () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, "Scene 1");
     field.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
   });
-  expect(ui.state.get().notice).toMatch(/another scene is called Scene 1/i);
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  expect(container.querySelector("#scene-name-error")?.textContent).toMatch(/another scene is called Scene 1/i);
+  expect(ui.state.get().notice).toBeNull();
   expect(booth.scenes[1].name).toBe("Scene 2");
 });
 

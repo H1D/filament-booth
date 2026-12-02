@@ -9,7 +9,7 @@
  * is on screen while the preview's GPU device is still starting. That is why it
  * takes Booth as a prop instead of reading the host context.
  */
-import { useCallback, useEffect, useRef, type MouseEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import type { Booth } from "../booth";
 import { useFileDrop } from "./file-drop";
 import { SAMPLE } from "./stage-actions";
@@ -33,6 +33,7 @@ export function Welcome({ booth, onClose }: { booth: Booth; onClose: () => void 
   const dialog = useRef<HTMLDialogElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const backdropDown = useRef(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const close = useCallback(() => { dialog.current?.close(); }, []);
   const open = useCallback((file: File) => { void booth.open(file); close(); }, [booth, close]);
   // While the splash is up it owns file drops: the shell may not be mounted yet, and its
@@ -74,16 +75,20 @@ export function Welcome({ booth, onClose }: { booth: Booth; onClose: () => void 
         <p className="welcome-kicker"><Mark />{COPY.kicker}</p>
         <h1 id="welcome-title">{COPY.title}</h1>
         <p id="welcome-body">{COPY.body}</p>
+        {failed === null ? null : <p className="note" data-tone="warn" role="alert">{failed}</p>}
         <div className="welcome-actions">
           <button type="button" className="btn primary welcome-cta" onClick={close}>{COPY.enter}</button>
           <button type="button" className="btn welcome-file" onClick={() => { picker.current?.click(); }}>
             <Icon name="open" />{COPY.open}
           </button>
           <button type="button" className="btn quiet welcome-sample" onClick={() => {
-            close();
+            // The splash waits for the file, so a failure is said here rather than lost behind it.
             void fetch(SAMPLE.url).then(async (res) => {
-              if (res.ok) await booth.open(new File([await res.blob()], SAMPLE.name));
-            }, () => {});
+              if (!res.ok) throw new Error(`the server said ${res.status}`);
+              const file = new File([await res.blob()], SAMPLE.name);
+              close();
+              await booth.open(file);
+            }).catch((e: unknown) => { setFailed(`Could not load the sample: ${e instanceof Error ? e.message : String(e)}. Open a file of your own instead.`); });
           }}>
             <Icon name="sample" />{COPY.sample}
           </button>

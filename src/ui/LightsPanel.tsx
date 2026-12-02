@@ -3,8 +3,9 @@ import { BOUNDS, deg, kelvin, m, watts, type LightColor, type LookId, type Studi
 import { addLight, patchLight, removeLight, type LightPatch } from "../edits";
 import { kelvinToRgb } from "../scene";
 import { kelvinTrack, hexToLinear, linearToHex, nearestKelvin } from "./color";
-import { ColorField, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
-import { clamp, linear, parseTyped } from "./mappings";
+import { ColorField, Feedback, NumberField, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
+import { useFeedback } from "./feedback";
+import { linear } from "./mappings";
 import { useDoc, useEdit, useHost } from "./hooks";
 import { Icon } from "./icons";
 import { lookLight } from "./model";
@@ -68,6 +69,7 @@ function LightRow({ light, base, startOpen }: { light: StudioLight; base: LookId
   const edit = useEdit();
   const { booth, ui } = useHost();
   const reveal = useMemo(() => revealOnClick(), []);
+  const [feedback, setFeedback] = useFeedback();
   const ref = useRef<HTMLDetailsElement>(null);
   const baseline = lookLight(base, light.id, light.kind);
   const patch = (p: LightPatch) => { edit(patchLight(light.id, p)); };
@@ -82,18 +84,24 @@ function LightRow({ light, base, startOpen }: { light: StudioLight; base: LookId
 
   return (
     <div className="light-wrap">
+    <div className="light-quick">
+      {light.kind === "area" ? <PowerField light={light} onChange={(w) => { patch({ powerW: watts(w) }); }} onFeedback={setFeedback} /> : null}
+      <Scope name={light.name || "Unnamed light"}>
+        <Switch label="On" bare checked={light.on} onChange={(on) => { patch({ on }); }} />
+      </Scope>
+    </div>
     <details className="light" ref={ref} open={startOpen} data-off={!light.on || undefined} data-light={light.id} {...reveal.details}>
       <summary {...reveal.summary}>
         <Icon name="chevron" />
         <span className="light-name">{light.name || "Unnamed light"}</span>
         <span className="light-meta">{!light.on ? "off" : light.kind === "area" ? "" : summary}</span>
       </summary>
-      <Scope name={light.name || "Light"}>
+      <Scope name={light.name || "Unnamed light"}>
         <div className="light-body">
           <div className="row">
             <label className="row-label" htmlFor={`name-${light.id}`}>Name</label>
             <input id={`name-${light.id}`} type="text" className="text" value={light.name} spellCheck={false} data-app-undo=""
-              aria-label={`${light.name}: name`} onChange={(e) => { const name = e.target.value; booth.continuous(() => { patch({ name }); }); }} />
+              aria-label={`${light.name || "Unnamed light"}: name`} onChange={(e) => { const name = e.target.value; booth.continuous(() => { patch({ name }); }); }} />
           </div>
           {light.kind === "area" ? (
             <Slider label="Power" unit="W" mapping={POWER} value={light.powerW}
@@ -136,19 +144,21 @@ function LightRow({ light, base, startOpen }: { light: StudioLight; base: LookId
           <LightColorControls light={light} onColor={(color) => { patch({ color }); }} />
           <Switch label="Part only" checked={light.partOnly} onChange={(partOnly) => { patch({ partOnly }); }}
             hint="Lights the part but not the backdrop. For rim strips that should not wash the sweep." />
-          <button type="button" className="btn quiet danger" aria-label={`Remove ${light.name || "this light"}`}
-            onClick={() => { edit(removeLight(light.id)); ui.toast(`Removed ${light.name || "the light"}.`); }}>
+          <button type="button" className="btn quiet danger" aria-label={`Remove light: ${light.name || "Unnamed light"}`}
+            onClick={() => {
+              const at = booth.doc.studio.lights.findIndex((l) => l.id === light.id);
+              const copy = structuredClone(light);
+              edit(removeLight(light.id));
+              ui.toast(`Removed ${light.name || "the light"}.`, () => {
+                edit((d) => { if (!d.studio.lights.some((l) => l.id === copy.id)) d.studio.lights.splice(at, 0, copy); });
+              });
+            }}>
             <Icon name="remove" />Remove light
           </button>
         </div>
       </Scope>
     </details>
-    <div className="light-quick">
-      {light.kind === "area" ? <PowerField light={light} onChange={(w) => { patch({ powerW: watts(w) }); }} /> : null}
-      <Scope name={light.name || "Light"}>
-        <Switch label="On" bare checked={light.on} onChange={(on) => { patch({ on }); }} />
-      </Scope>
-    </div>
+    {feedback === null ? null : <Feedback id={`power-${light.id}-feedback`} text={feedback} />}
     </div>
   );
 }
@@ -176,24 +186,12 @@ function LightColorControls({ light, onColor }: { light: StudioLight; onColor: (
 }
 
 /** A softbox's power, typed straight into its row: the one number people change most. */
-function PowerField({ light, onChange }: { light: Extract<StudioLight, { kind: "area" }>; onChange: (w: number) => void }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const commit = () => {
-    if (draft === null) return;
-    const n = parseTyped(draft);
-    setDraft(null);
-    if (Number.isFinite(n) && draft.trim() !== "") onChange(clamp(n, POWER.limits.min, POWER.limits.max));
-  };
+function PowerField({ light, onChange, onFeedback }: {
+  light: Extract<StudioLight, { kind: "area" }>; onChange: (w: number) => void; onFeedback: (text: string | null) => void;
+}) {
   return (
-    <span className="num light-power">
-      <input type="text" inputMode="decimal" autoComplete="off" spellCheck={false} data-app-undo=""
-        data-editing={draft === null ? undefined : ""}
-        aria-label={`${light.name || "Light"}: power in watts`} value={draft ?? formatWatts(light.powerW)}
-        onFocus={(e) => { e.currentTarget.select(); }}
-        onChange={(e) => { setDraft(e.target.value); }} onBlur={commit}
-        onKeyDown={(e) => { if (e.key === "Enter") commit(); else if (e.key === "Escape") setDraft(null); }} />
-      <span className="num-affix" aria-hidden="true">W</span>
-    </span>
+    <NumberField name={`${light.name || "Unnamed light"}: power in watts`} value={light.powerW} mapping={POWER} unit="W"
+      className="light-power" onChange={onChange} onFeedback={onFeedback} />
   );
 }
 

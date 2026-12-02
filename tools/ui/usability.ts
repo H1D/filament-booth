@@ -62,6 +62,17 @@
  *   - axe also runs with the dynamic UI up: a prop row, a toast, an error banner.
  *   - a phone has no shortcut keys (such a step fails), and typing on it costs 0.45 s a key.
  *   - the stand-in viewport now orbits like OrbitControls: dragging down raises the camera.
+ *
+ * VERSION 3 (after the round 2 council, before any round 3 change; round 2 was scored again with it):
+ *   - fixed: the decision-time count and the target sizes skipped every chip and switch (a
+ *     visually hidden input failed the visibility test before its label was looked at).
+ *   - scent reads only words on screen; a control with none (an icon) is half a guess even when
+ *     its hidden name fits.
+ *   - six more checks: keyboard-flow (Save, Undo after a removal and a reopened photo within reach
+ *     by Tab), label-in-name (WCAG 2.5.3), feedback-wide (the light power field, a thousands comma,
+ *     an error that lasts as long as the bad text), overwrite-wide (gloss, a custom setup, a lens
+ *     profile, a section Reset), phone-popups (the full-size photo and Reset everything at 360 px)
+ *     and tab-order (Tab never jumps back up the rail).
  * Writes report.json, report.md and screenshots to tools/ui/out/usability/<label>/.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -188,8 +199,8 @@ export const TASKS: readonly Task[] = [
     done: `return booth.doc.pose.turntableDeg === 90;`,
     essential: { points: 1, chars: 3 },
     path: [
-      { do: "click", by: { role: "button", name: "Turn the part right 45°" } },
-      { do: "click", by: { role: "button", name: "Turn the part right 45°" } },
+      { do: "click", by: { role: "button", name: "Turn right 45°" } },
+      { do: "click", by: { role: "button", name: "Turn right 45°" } },
     ],
   },
   {
@@ -237,7 +248,7 @@ export const TASKS: readonly Task[] = [
     essential: { points: 1, chars: 3 },
     path: [
       { do: "click", by: { summary: "Lights" } },
-      { do: "type", by: { role: "textbox", name: "Top softbox: power in watts", exact: true }, text: "25", enter: true },
+      { do: "type", by: { role: "textbox", name: /^Top softbox: power in watts/ }, text: "25", enter: true },
     ],
   },
   {
@@ -279,7 +290,7 @@ export const TASKS: readonly Task[] = [
     words: ["share", "link", "url", "copy", "send"],
     done: `return (extra.clipboard ?? "").includes("#");`,
     essential: { points: 1 },
-    path: [{ do: "click", by: { role: "button", name: /^Share/ } }],
+    path: [{ do: "click", by: { role: "button", name: /^Copy link/ } }],
   },
   {
     id: "view-higher", goal: "Look at the part from higher up.", start: "loaded",
@@ -381,32 +392,51 @@ const INTERACTIVE = `button, input:not([type=hidden]), select, textarea, summary
 async function visibleControls(page: Page): Promise<number> {
   return page.evaluate((sel) => {
     let n = 0;
-    for (const el of document.querySelectorAll(sel)) {
+    for (const raw of document.querySelectorAll(sel)) {
+      // A visually hidden radio or switch is seen, and counted, as its label.
+      const hidden = raw instanceof HTMLInputElement && (raw.type === "radio" || raw.type === "checkbox");
+      const el = hidden ? raw.closest("label") ?? raw : raw;
       if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) continue;
       if (r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) continue;
-      // Count what a person sees as one control: a radio's label, a visually hidden input under a chip.
-      if (el instanceof HTMLInputElement && (el.type === "radio" || el.type === "checkbox") && r.width < 4) continue;
       n++;
     }
     return n;
   }, INTERACTIVE);
 }
 
-/** What a person reads on a control: its visible text, its accessible name and the text of the label around it. */
-async function scentText(el: Locator): Promise<string> {
+/**
+ * What a person reads on a control: the words on it and on the label around it that are
+ * actually on screen. A control with no visible words at all (an icon) is read by its
+ * accessible name, as a guess: `icon` is true then.
+ */
+async function scentText(el: Locator): Promise<{ text: string; icon: boolean }> {
   return el.evaluate((e) => {
-    const parts = [e.textContent ?? "", e.getAttribute("aria-label") ?? ""];
-    // A visually hidden input operated through its label is named by its own aria-label.
-    for (const inner of e.querySelectorAll("input[aria-label]")) parts.push(inner.getAttribute("aria-label") ?? "");
+    const seen = (root: Element | null): string => {
+      if (root === null) return "";
+      const out: string[] = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+        const host = n.parentElement;
+        if (host === null || !host.checkVisibility({ visibilityProperty: true })) continue;
+        const r = host.getBoundingClientRect();
+        if (r.width <= 1 || r.height <= 1) continue;
+        out.push(n.textContent ?? "");
+      }
+      return out.join(" ");
+    };
+    const parts = [seen(e)];
     const labelled = e.getAttribute("aria-labelledby");
-    if (labelled) for (const id of labelled.split(/\s+/)) parts.push(document.getElementById(id)?.textContent ?? "");
-    const wrap = e.closest("label, .row, .slider, .segmented, .switch, .chip");
-    if (wrap !== null) parts.push(wrap.textContent ?? "");
-    if (e instanceof HTMLInputElement && e.labels) for (const l of e.labels) parts.push(l.textContent ?? "");
+    if (labelled) for (const id of labelled.split(/\s+/)) parts.push(seen(document.getElementById(id)));
+    const wrap = e.closest("label, .row, .slider, .segmented, .switch, .chip, .light-wrap");
+    if (wrap !== null && wrap !== e) parts.push(seen(wrap));
+    if (e instanceof HTMLInputElement && e.labels) for (const l of e.labels) parts.push(seen(l));
     if (e instanceof HTMLInputElement && (e.type === "text" || e.type === "range")) parts.push(e.value);
-    return parts.join(" ").toLowerCase();
+    const text = parts.join(" ").trim();
+    if (text.replace(/[^a-z0-9]/gi, "") !== "") return { text: text.toLowerCase(), icon: false };
+    const names = [e.getAttribute("aria-label") ?? "", ...[...e.querySelectorAll("input[aria-label]")].map((i) => i.getAttribute("aria-label") ?? "")];
+    return { text: names.join(" ").toLowerCase(), icon: true };
   });
 }
 
@@ -478,8 +508,10 @@ async function runTask(view: View, task: Task): Promise<TaskResult> {
         if (el === null) throw new Error(`${step.do} ${describe(step.by)}: nothing a person can see matches`);
         visible = await visibleControls(page);
         parts.hick = KLM.hickB * Math.log2(visible + 1);
-        scent = hasScent(await scentText(el), task.words);
-        if (!scent) parts.noScent = KLM.noScent;
+        const read = await scentText(el);
+        scent = hasScent(read.text, task.words) && !read.icon;
+        // An icon whose name fits is a half guess; anything else that fits nothing is a full one.
+        if (!scent) parts.noScent = read.icon && hasScent(read.text, task.words) ? KLM.noScent / 2 : KLM.noScent;
         const before = await el.boundingBox();
         await el.scrollIntoViewIfNeeded();
         const box = await el.boundingBox();
@@ -601,13 +633,11 @@ async function targetSizes(page: Page, min: number): Promise<{ share: number; sm
     let total = 0;
     const small: string[] = [];
     for (const el of document.querySelectorAll(sel)) {
-      if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
-      let r = el.getBoundingClientRect();
-      // A visually hidden radio or checkbox is operated through its label.
-      if (el instanceof HTMLInputElement && (el.type === "radio" || el.type === "checkbox")) {
-        const host = el.closest("label");
-        if (host !== null) r = host.getBoundingClientRect();
-      }
+      // A visually hidden radio or checkbox is seen and operated through its label.
+      const hidden = el instanceof HTMLInputElement && (el.type === "radio" || el.type === "checkbox");
+      const shown = hidden ? el.closest("label") ?? el : el;
+      if (!shown.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+      const r = shown.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) continue;
       total++;
       if (Math.min(r.width, r.height) < min) {
@@ -684,14 +714,17 @@ async function ensureOpen(page: Page, title: string): Promise<void> {
 async function openUntilVisible(page: Page, t: Target): Promise<Locator | null> {
   const found = await visibleOne(page, t);
   if (found !== null) return found;
-  const sections = page.locator("details.section");
-  for (let i = 0; i < await sections.count(); i++) {
-    const d = sections.nth(i);
-    if ((await d.getAttribute("open")) !== null) continue;
-    await d.locator("> summary").click();
-    const hit = await visibleOne(page, t);
-    if (hit !== null) return hit;
-    await d.locator("> summary").click();
+  // Sections first, then the folds inside open sections.
+  for (const kind of ["details.section", ".section[open] details.fold"]) {
+    const all = page.locator(kind);
+    for (let i = 0; i < await all.count(); i++) {
+      const d = all.nth(i);
+      if ((await d.getAttribute("open")) !== null || !(await d.isVisible())) continue;
+      await d.locator("> summary").click();
+      const hit = await visibleOne(page, t);
+      if (hit !== null) return hit;
+      await d.locator("> summary").click();
+    }
   }
   return null;
 }
@@ -1247,6 +1280,279 @@ async function checkDynamicAxe(): Promise<Check> {
   }
 }
 
+
+// ---- version 3 checks ------------------------------------------------------------------
+
+/** Presses Tab until `match` has focus, up to `limit` presses. Returns the presses, or null if never. */
+async function tabsTo(page: Page, match: (el: Element) => boolean, limit = 60): Promise<number | null> {
+  const fn = match.toString();
+  for (let i = 1; i <= limit; i++) {
+    await page.keyboard.press("Tab");
+    const hit = await page.evaluate((src) => {
+      const el = document.activeElement;
+      // eslint-disable-next-line no-new-func
+      return el !== null && (new Function(`return (${src})`)() as (e: Element) => boolean)(el);
+    }, fn);
+    if (hit) return i;
+  }
+  return null;
+}
+
+const tabScore = (n: number | null): number => (n === null ? 0 : n <= 3 ? 1 : n >= 30 ? 0 : 1 - (n - 3) / 27);
+
+async function checkKeyboardFlow(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let score = 0;
+  try {
+    await loadPart(page);
+    // Take a photo by keyboard, then reach Save.
+    const take = page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO });
+    await take.focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: /^Save/ }).first().waitFor({ timeout: 15000 });
+    await page.waitForTimeout(200);
+    const onSave = await page.evaluate(() => /^Save/.test(document.activeElement?.textContent?.trim() ?? ""));
+    const toSave = onSave ? 0 : await tabsTo(page, (el) => /^Save/.test(el.textContent?.trim() ?? ""));
+    score += 0.4 * (onSave ? 1 : tabScore(toSave));
+    notes.push(onSave ? "focus lands on Save when the photo is done" : `Save is ${toSave ?? "60+"} Tab presses from where focus is`);
+    await page.keyboard.press("Escape");
+    // Remove a light by keyboard: focus must not fall to the page, and Undo must be near.
+    await ensureOpen(page, "Lights");
+    await page.getByText("Top softbox", { exact: true }).first().click();
+    const remove = page.getByRole("button", { name: /^Remove (light|Top softbox)/ }).first();
+    await remove.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+    const where = await page.evaluate(() => {
+      const el = document.activeElement;
+      return el === null || el === document.body ? "the page" : (el.getAttribute("aria-label") ?? el.textContent?.trim() ?? el.tagName).slice(0, 40);
+    });
+    const onUndo = /undo|put back|restore/i.test(where);
+    const toUndo = onUndo ? 0 : await tabsTo(page, (el) => /undo|put back|restore/i.test((el.getAttribute("aria-label") ?? "") + (el.textContent ?? "")));
+    score += 0.2 * (where === "the page" ? 0 : 1) + 0.2 * (onUndo ? 1 : tabScore(toUndo));
+    notes.push(`after Remove, focus is on ${where}; an undo is ${onUndo ? "right there" : `${toUndo ?? "60+"} Tab presses away`}`);
+    // Put the photo card away and bring it back by keyboard: focus must land in the card.
+    const reopen = page.locator("main").getByRole("button", { name: /photos?\b/i }).first();
+    if (await reopen.count() > 0 && await reopen.isVisible()) {
+      await reopen.focus();
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(200);
+      const inCard = await page.evaluate(() => document.activeElement?.closest(".photo-card") !== null);
+      if (inCard) score += 0.2;
+      notes.push(inCard ? "reopening the photo puts focus in its card" : "reopening the photo leaves focus outside its card");
+    } else notes.push("no way back to the photo once it is put away");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "keyboard-flow", score, detail: notes.join("; ") };
+}
+
+/** WCAG 2.5.3: a control's accessible name contains the words it shows, so speech control can say them. */
+async function checkLabelInName(page: Page): Promise<Check> {
+  const r = await page.evaluate(() => {
+    const seen = (root: Element): string => {
+      const out: string[] = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+        const host = n.parentElement;
+        if (host === null || !host.checkVisibility()) continue;
+        const b = host.getBoundingClientRect();
+        if (b.width <= 1 || b.height <= 1) continue;
+        out.push(n.textContent ?? "");
+      }
+      // Text nodes side by side in one element ("45" and "°") read as one word, so they join without a space.
+      return out.join("").replace(/\s+/g, " ").trim();
+    };
+    let total = 0;
+    const bad: string[] = [];
+    for (const el of document.querySelectorAll("button[aria-label], a[aria-label], [role=button][aria-label]")) {
+      if (!el.checkVisibility()) continue;
+      const shown = seen(el);
+      if (shown.replace(/[^a-z0-9]/gi, "") === "") continue;
+      total++;
+      const name = (el.getAttribute("aria-label") ?? "").toLowerCase();
+      if (!name.includes(shown.toLowerCase())) bad.push(`"${shown}" named "${el.getAttribute("aria-label")}"`);
+    }
+    return { total, bad };
+  });
+  return { id: "label-in-name", score: r.total === 0 ? 1 : 1 - r.bad.length / r.total, detail: `${r.bad.length} of ${r.total} labelled controls are named without their visible words${r.bad.length ? `: ${r.bad.slice(0, 5).join(", ")}` : ""}`, data: r.bad };
+}
+
+async function checkFeedbackWide(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  const probe = async (what: string, field: Locator | null, typed: string, says: RegExp) => {
+    of++;
+    if (field === null) { notes.push(`${what}: not found`); return; }
+    const before = await visibleLines(page);
+    await field.fill(typed);
+    await field.press("Enter");
+    await page.waitForTimeout(250);
+    const said = (await newLines(page, before)).filter((l) => says.test(l));
+    if (said.length > 0) { got++; notes.push(`${what}: "${said[0]}"`); } else notes.push(`${what}: said nothing`);
+    await field.press("Escape").catch(() => {});
+  };
+  try {
+    await loadPart(page);
+    await ensureOpen(page, "Lights");
+    const power = await openUntilVisible(page, { role: "textbox", name: /^Top softbox: power/i });
+    await probe("light power abc", power, "abc", /number/i);
+    await probe("light power 99999", power, "99999", /\b(max|most|far|brighter|slider|up to|limit)\b/i);
+    // A thousands comma, as English writes it, is not a decimal point.
+    const edgeField = await visibleOne(page, { role: "textbox", name: /^Long edge value/ });
+    await edgeField?.fill("1,600");
+    await edgeField?.press("Enter");
+    await page.waitForTimeout(150);
+    const edge = await page.evaluate(() => window.booth.doc.output.longEdgePx);
+    of++;
+    if (edge === 1600) { got++; notes.push("1,600 reads as 1600 px"); } else notes.push(`1,600 became ${edge} px`);
+    // An error stays while the bad value does.
+    const hex = await visibleOne(page, { role: "textbox", name: /colou?r hex$/i });
+    if (hex !== null) {
+      await hex.fill("banana");
+      await hex.press("Enter");
+      await page.waitForTimeout(6500);
+      of++;
+      const still = (await hex.inputValue()) === "banana" ? await hex.getAttribute("aria-invalid") === "true" && (await visibleLines(page)).some((l) => /not a colou?r/i.test(l)) : true;
+      if (still) { got++; notes.push("a refused colour stays explained while it is in the box"); } else notes.push("the explanation of a refused colour vanishes while the bad text stays");
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "feedback-wide", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+async function checkOverwriteWide(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let score = 0;
+  const saidSince = async (before: readonly string[]) => (await newLines(page, before)).filter((l) => /replac|lost|reset|overwr|changes|undo/i.test(l));
+  try {
+    await loadPart(page);
+    // Material over a hand-set gloss.
+    await page.evaluate(() => { window.booth.update((d) => { d.filament.gloss = 0.9; }); });
+    await page.waitForTimeout(100);
+    let before = await visibleLines(page);
+    const material = await openUntilVisible(page, { role: "combobox", name: /material|preset/i });
+    await material?.selectOption("pla-matte");
+    await page.waitForTimeout(250);
+    const gloss = await page.evaluate(() => window.booth.doc.filament.gloss);
+    if (gloss === 0.9 || (await saidSince(before)).length > 0) { score += 0.25; notes.push(gloss === 0.9 ? "material keeps a set gloss" : "material says it replaced the gloss"); } else notes.push("material reset the gloss without a word");
+    // A look over a setup that came from no look.
+    await page.evaluate(() => { window.booth.update((d) => { d.lookBase = null; const t = d.studio.lights[0]; if (t !== undefined) t.on = false; }); });
+    await page.waitForTimeout(100);
+    before = await visibleLines(page);
+    await (await visibleOne(page, { role: "radio", name: "Dark", exact: true }))?.click();
+    await page.waitForTimeout(250);
+    if ((await saidSince(before)).length > 0) { score += 0.25; notes.push("a look over a custom setup says so"); } else notes.push("a look replaced a custom setup without a word");
+    // A lens and film profile over hand-set sliders.
+    await page.evaluate(() => { window.booth.update((d) => { d.output.optics.grain = 0.77; }); });
+    await page.waitForTimeout(100);
+    before = await visibleLines(page);
+    const profile = await openUntilVisible(page, { role: "combobox", name: /profile/i });
+    if (profile !== null) {
+      const first = await profile.evaluate((el) => (el instanceof HTMLSelectElement ? [...el.options].find((o) => !o.disabled)?.value ?? "" : ""));
+      await profile.selectOption(first);
+      await page.waitForTimeout(250);
+      const grain = await page.evaluate(() => window.booth.doc.output.optics.grain);
+      if (grain === 0.77 || (await saidSince(before)).length > 0) { score += 0.25; notes.push("a profile over set sliders says so"); } else notes.push("a profile replaced set sliders without a word");
+    } else notes.push("no profile picker");
+    // A section's Reset.
+    await page.evaluate(() => { window.booth.update((d) => { const t = d.studio.lights.find((l) => l.kind === "area"); if (t !== undefined && t.kind === "area") t.powerW = 33 as never; }); });
+    await page.waitForTimeout(150);
+    before = await visibleLines(page);
+    const reset = await visibleOne(page, { role: "button", name: /^Reset Lights/ });
+    if (reset !== null) {
+      await reset.click();
+      await page.waitForTimeout(250);
+      if ((await saidSince(before)).length > 0) { score += 0.25; notes.push("a section reset says what it reset, with undo"); } else notes.push("a section reset wiped edits without a word");
+    } else notes.push("no Reset Lights");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "overwrite-wide", score, detail: notes.join("; ") };
+}
+
+async function checkPhonePopups(): Promise<Check> {
+  const tab = await openTab({ name: "phone", width: 360, height: 640, touch: true });
+  const { page } = tab;
+  const notes: string[] = [];
+  let score = 0;
+  try {
+    await loadPart(page);
+    // The full-size photo fits the screen.
+    await page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO }).click();
+    await page.getByRole("button", { name: /^Save/ }).first().waitFor({ timeout: 15000 });
+    const zoom = await visibleOne(page, { role: "button", name: /full size/i });
+    if (zoom !== null) {
+      await zoom.click();
+      await page.waitForTimeout(300);
+      const fit = await page.evaluate(() => {
+        const img = document.querySelector("dialog[open] img");
+        if (img === null) return 0;
+        const r = img.getBoundingClientRect();
+        const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
+        const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+        return (w * h) / Math.max(1, r.width * r.height);
+      });
+      await page.screenshot({ path: join(OUT, "phone-full-size.png") });
+      score += 0.5 * fit;
+      notes.push(`${Math.round(fit * 100)} percent of the full-size photo is on screen`);
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+    } else notes.push("no full-size view");
+    await page.keyboard.press("Escape");
+    // A confirmation opened near the foot of the rail stays on screen.
+    const resetAll = await openUntilVisible(page, { role: "button", name: /^Reset everything/ });
+    if (resetAll !== null) {
+      await resetAll.scrollIntoViewIfNeeded();
+      await resetAll.click();
+      await page.waitForTimeout(250);
+      const keep = page.getByRole("button", { name: /keep/i }).first();
+      const ok = await keep.count() > 0 && await reachable(keep);
+      if (ok) score += 0.5;
+      notes.push(ok ? "the Reset everything confirmation is in reach" : "the Reset everything confirmation opens out of reach");
+    } else notes.push("no Reset everything");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "phone-popups", score, detail: notes.join("; ") };
+}
+
+/** Tab order follows reading order: in the one-column rail, Tab should not jump back up. */
+async function checkTabOrder(page: Page): Promise<Check> {
+  const r = await page.evaluate(() => {
+    const rail = document.querySelector(".rail");
+    if (rail === null) return { total: 0, back: [] as string[] };
+    const stops = [...rail.querySelectorAll<HTMLElement>("button, input, select, textarea, summary, [tabindex]")]
+      .filter((el) => el.tabIndex >= 0 && !(el as HTMLButtonElement).disabled && el.checkVisibility())
+      .filter((el) => !(el instanceof HTMLInputElement && (el.type === "hidden" || el.type === "file")))
+      .map((el) => {
+        const host = el instanceof HTMLInputElement && (el.type === "radio" || el.type === "checkbox") ? el.closest("label") ?? el : el;
+        const b = host.getBoundingClientRect();
+        return { el, top: b.top, name: (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 30) };
+      })
+      .filter((s, i, all) => !(s.el instanceof HTMLInputElement && s.el.type === "radio" && i > 0 && all[i - 1]!.el instanceof HTMLInputElement && (all[i - 1]!.el as HTMLInputElement).name === s.el.name));
+    const back: string[] = [];
+    for (let i = 1; i < stops.length; i++) if (stops[i]!.top < stops[i - 1]!.top - 12) back.push(`${stops[i - 1]!.name} → ${stops[i]!.name}`);
+    return { total: stops.length, back };
+  });
+  return { id: "tab-order", score: r.total === 0 ? 1 : Math.max(0, 1 - (5 * r.back.length) / r.total), detail: `${r.back.length} jumps back up in ${r.total} rail stops${r.back.length ? `: ${r.back.slice(0, 4).join("; ")}` : ""}`, data: r.back };
+}
+
 // ---- run --------------------------------------------------------------------------
 
 const started = Date.now();
@@ -1270,6 +1576,8 @@ if (ONLY === null) {
   checks.push(await checkHoverOnly(tab.page));
   checks.push(await checkJargon(tab.page));
   checks.push(await checkNames(tab.page));
+  checks.push(await checkLabelInName(tab.page));
+  checks.push(await checkTabOrder(tab.page));
   await tab.context.close();
   const ptab = await openTab(PHONE);
   await loadPart(ptab.page);
@@ -1298,6 +1606,10 @@ if (ONLY === null) {
   checks.push(await checkLiveRegions());
   checks.push(await checkKeyboardView());
   checks.push(await checkDynamicAxe());
+  checks.push(await checkKeyboardFlow());
+  checks.push(await checkFeedbackWide());
+  checks.push(await checkOverwriteWide());
+  checks.push(await checkPhonePopups());
 }
 
 for (const c of checks) console.log(`${c.id.padEnd(14)} ${(c.score * 10).toFixed(1)}  ${c.detail}`);

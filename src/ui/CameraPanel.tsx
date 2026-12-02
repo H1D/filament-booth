@@ -49,9 +49,18 @@ export function CameraPanel() {
 
       <Group title="Focus">
         <div className="actions">
-          <button type="button" className="btn" aria-pressed={ui.focusTool} data-active={ui.focusTool || undefined}
+          <button type="button" className="btn" aria-pressed={ui.focusTool} data-active={ui.focusTool || undefined} disabled={mesh === null}
             onClick={() => { uiStore.setFocusTool(!ui.focusTool); }}>
             <Icon name="focus" />Focus on part
+          </button>
+          <button type="button" className="btn" disabled={mesh === null}
+            onClick={() => {
+              if (mesh === null) return;
+              const { min, max } = mesh.bboxM;
+              edit(focusAt([m((min[0] + max[0]) / 2), m((min[1] + max[1]) / 2), m((min[2] + max[2]) / 2)]));
+              uiStore.setFocusTool(false);
+            }}>
+            Focus on its middle
           </button>
           <button type="button" className="btn quiet" disabled={point === null}
             onClick={() => { edit(focusAt(null)); uiStore.setFocusTool(false); }}>

@@ -16,6 +16,7 @@ export function ScenesPanel() {
   const { run, byScene, queued, sceneId: rendering, batchSize } = usePhotoSession();
   const print = usePrint();
   const [saving, setSaving] = useState(false);
+  const [nameError, setNameError] = useState<string | null>(null);
   const hasPart = print.status === "ready" || (print.status === "error" && print.loaded !== null);
   const running = run.phase === "running";
   const active = scenes.find((s) => s.id === activeId);
@@ -80,14 +81,31 @@ export function ScenesPanel() {
         <div className="scene-tools">
           <div className="row">
             <label className="row-label" htmlFor="scene-name">Name</label>
-            {/* Keyed by scene and name, so switching scenes or undoing a rename resets the draft. A refused name stays in the box with the notice. */}
+            {/* Keyed by scene and name, so switching scenes or undoing a rename resets the draft. A refused name stays in the box, explained under it. */}
             <input key={`${active.id}:${active.name}`} id="scene-name" type="text" className="text" spellCheck={false} defaultValue={active.name} maxLength={60}
-              onBlur={(e) => { if (e.target.value !== active.name) attempt(() => { booth.renameScene(active.id, e.target.value); }); }}
+              aria-invalid={nameError !== null} aria-describedby={nameError === null ? undefined : "scene-name-error"}
+              onChange={() => { if (nameError !== null) setNameError(null); }}
+              onBlur={(e) => {
+                if (e.target.value === active.name) return;
+                try {
+                  booth.renameScene(active.id, e.target.value);
+                  setNameError(null);
+                } catch (err) {
+                  setNameError(describeError(err));
+                }
+              }}
               onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+            {nameError === null ? null : <p className="field-feedback" id="scene-name-error" role="alert">{nameError}</p>}
           </div>
           <div className="actions">
             <button type="button" className="btn quiet danger remove-scene" aria-label={`Remove ${active.name}`}
-              onClick={() => { attempt(() => { booth.removeScene(activeId); ui.toast(`Removed ${active.name}.`); }); }}>
+              onClick={() => {
+                attempt(() => {
+                  const copy = booth.sceneCopy(activeId);
+                  booth.removeScene(activeId);
+                  ui.toast(`Removed ${active.name}.`, () => { booth.restoreScene(copy); });
+                });
+              }}>
               <Icon name="remove" />Remove
             </button>
             <button type="button" className="btn render-all" disabled={!hasPart || running}

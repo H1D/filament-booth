@@ -26,7 +26,7 @@ export const SECTION_TITLES: Record<SectionId, string> = {
   filament: "Filament",
   lights: "Lights",
   camera: "Camera and pose",
-  world: "Background",
+  world: "Backdrop and environment",
   props: "Props",
   part: "Part and slicing",
   setup: "Setup",
@@ -228,3 +228,33 @@ export function formatEta(seconds: number): string {
 export const QUALITY_LEVELS = [
   { value: "16", label: "Draft" }, { value: "32", label: "Standard" }, { value: "128", label: "High" }, { value: "512", label: "Best" },
 ] as const;
+
+// ---- putting back -------------------------------------------------------------------
+
+/** The parts of the document each section's Reset writes, as dotted paths. */
+export const SECTION_PATHS: Readonly<Record<SectionId, readonly string[]>> = {
+  look: ["studio", "lookBase"],
+  photo: ["output"],
+  filament: ["filament"],
+  lights: ["studio.lights"],
+  camera: ["camera", "pose"],
+  world: ["studio.backdrop", "studio.world", "studio.floorCards"],
+  props: ["props"],
+  part: ["slicing"],
+  setup: [],
+  agent: [],
+};
+
+/**
+ * An edit that writes back what `before` held at these paths, and nothing
+ * else: the Undo of a toast, which must not take back edits made since.
+ */
+export function restoreOf(before: Readonly<BoothDocument>, paths: readonly string[]): Edit {
+  const saved = paths.map((path) => ({ path: path.split("."), value: structuredClone(path.split(".").reduce<unknown>((o, k) => (o as Record<string, unknown>)[k], before)) }));
+  return (d) => {
+    for (const { path, value } of saved) {
+      const parent = path.slice(0, -1).reduce<Record<string, unknown>>((o, k) => o[k] as Record<string, unknown>, d as unknown as Record<string, unknown>);
+      parent[path[path.length - 1]!] = structuredClone(value);
+    }
+  };
+}

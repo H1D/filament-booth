@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { deg, m, mm, watts } from "../src/document";
 import { applyFilamentPreset, applyLook, patchLight, setFocal } from "../src/edits";
 import type { BeadMesh, LoadedPrint, PrintSource, PrintState, SlicedPrint } from "../src/print";
-import { DEFAULTS, SECTION_IDS, formatDuration, isSame, lookLight, printSource, sectionState, slicingEditable, sourceName, stageLabel, titleCase, type SectionId } from "../src/ui/model";
+import { DEFAULTS, SECTION_IDS, formatDuration, isSame, lookLight, printSource, sectionState, slicingEditable, sourceName, stageLabel, titleCase, type SectionId, SECTION_PATHS, restoreOf } from "../src/ui/model";
 import { defaultFStopForPart } from "../src/scene";
 import { boothWith } from "./ui-fixtures";
 
@@ -203,5 +203,18 @@ describe("formatDuration", () => {
 
   test("reads before a noun without a plural", () => {
     expect([30, 60, 300, 3600].map((s) => formatDuration(s, true))).toEqual(["30 second", "1 minute", "5 minute", "1 hour"]);
+  });
+});
+
+describe("putting back", () => {
+  test("restoreOf writes back only the saved paths, keeping edits made since elsewhere", () => {
+    const { booth } = boothWith();
+    booth.update((d) => { d.camera.fStop = 4; d.output.samples = 512; });
+    const undo = restoreOf(booth.doc, SECTION_PATHS.photo);
+    booth.update((d) => { d.output.samples = 16; });
+    booth.update((d) => { d.camera.fStop = 8; });
+    booth.update(undo);
+    expect(booth.doc.output.samples).toBe(512);
+    expect(booth.doc.camera.fStop).toBe(8);
   });
 });

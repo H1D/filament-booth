@@ -136,7 +136,7 @@ ul { list-style: none; }
   min-height: 2rem; padding: 0 1.1rem;
   background: var(--accent); color: var(--accent-ink);
   border: 0; border-radius: var(--radius);
-  font-weight: 700; letter-spacing: 0.1em;
+  font-weight: 700; letter-spacing: 0.02em;
   cursor: pointer;
   transition: background-color 120ms var(--ease);
 }
@@ -375,6 +375,10 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 }
 .banner.share-prompt p { padding-top: 0; }
 .banner.share-prompt .btn { flex: none; }
+.banner.notice { align-items: center; background: var(--panel); border-color: var(--warn); }
+.banner.notice p { padding-top: 0; }
+.light-wrap > .field-feedback { padding: 0 0.75rem 0.4rem 1.25rem; }
+.row > .field-feedback { grid-column: 2; }
 
 .toast { gap: 0.4rem; padding-right: 0.3rem; }
 .toast .btn { min-height: 1.5rem; padding: 0 0.5rem; }
@@ -388,11 +392,14 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
   padding: 0.2rem 0.55rem; border-radius: 999px;
   background: oklch(0.14 0.006 255 / 0.72); color: var(--text-dim); font-size: 11.5px;
 }
-.view-hint .for-touch { display: none; }
+.view-hint .for-touch, .view-hint .for-keys { display: none; }
 @media (pointer: coarse) {
   .view-hint .for-mouse { display: none; }
   .view-hint .for-touch { display: inline; }
 }
+/* With the preview focused from the keyboard, the hint gives its keys instead. */
+.canvas-slot:focus-visible ~ .stage-dock .view-hint :is(.for-mouse, .for-touch) { display: none; }
+.canvas-slot:focus-visible ~ .stage-dock .view-hint .for-keys { display: inline; }
 .turn { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.35rem; pointer-events: auto; }
 .turn .btn { background: oklch(0.2 0.009 255 / 0.9); }
 .turn-group { display: flex; align-items: center; gap: 0.25rem; }
@@ -422,7 +429,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 /* ---- photo card ------------------------------------------------------------------- */
 
 .photo-card {
-  position: fixed; left: 0.75rem; bottom: calc(1.75rem + 0.75rem);
+  position: fixed; inset: auto auto calc(1.75rem + 0.75rem) 0.75rem; margin: 0; color: var(--text);
   width: 20rem; max-width: calc(100% - 1.5rem); max-height: calc(100dvh - 6rem); overflow-y: auto;
   display: grid; gap: 0.5rem; padding: 0.6rem 0.75rem 0.75rem;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
@@ -440,10 +447,15 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 }
 .photo-frame.empty { aspect-ratio: 4 / 3; border: 1px dashed var(--line); background: transparent; }
 .photo-zoom { display: block; padding: 0; border: 0; background: none; cursor: zoom-in; border-radius: 4px; }
-.photo-full { max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem); padding: 0.5rem; overflow: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
+.photo-full { max-width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); padding: 0.5rem; overflow: hidden; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
+.photo-full[open] { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 0.5rem; }
 .photo-full::backdrop { background: oklch(0.1 0.005 255 / 0.9); }
-.photo-full img { display: block; max-width: none; height: auto; }
-.photo-full form { position: sticky; bottom: 0; display: flex; justify-content: flex-end; padding-top: 0.5rem; }
+/* Fitted to the screen by default; Actual pixels shows it 1:1 and lets it scroll. */
+.photo-full-frame { min-height: 0; overflow: auto; display: grid; place-items: center; }
+.photo-full img { display: block; max-width: 100%; max-height: calc(100dvh - 5.5rem); width: auto; height: auto; object-fit: contain; }
+.photo-full[data-actual] img { max-width: none; max-height: none; }
+.photo-full[data-actual] .photo-full-frame { place-items: start; }
+.photo-full form { justify-content: flex-end; }
 
 progress { appearance: none; width: 100%; height: 6px; border: 0; border-radius: 3px; background: var(--raised-hi); overflow: hidden; }
 progress::-webkit-progress-bar { background: var(--raised-hi); }
@@ -467,9 +479,9 @@ progress:indeterminate::-webkit-progress-bar {
 .reset-all { anchor-name: --reset-all; }
 .confirm {
   position-anchor: --reset-all;
-  inset: auto; top: anchor(bottom); right: anchor(right); margin: 0.35rem 0 0;
-  position-try-fallbacks: flip-block;
-  width: 17rem; padding: 0.75rem; gap: 0.75rem;
+  inset: auto; top: anchor(bottom); left: anchor(left); margin: 0.35rem 0;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  width: min(17rem, calc(100vw - 1.5rem)); padding: 0.75rem; gap: 0.75rem;
   background: var(--panel); color: var(--text);
   border: 1px solid var(--line); border-radius: 8px;
   box-shadow: 0 10px 28px oklch(0 0 0 / 0.5);
@@ -539,7 +551,11 @@ progress:indeterminate::-webkit-progress-bar {
   .brand { margin-right: 0; }
   .topbar .btn, .topbar .photo { flex: none; white-space: nowrap; }
   .topbar .btn { padding: 0 0.55rem; }
-  .topbar .history .label, .topbar .share .label, .topbar .open-file .label, .turn .label { display: none; }
+  /* A small word under each icon, as phone tab bars do; the longer words return on wider screens. */
+  .topbar .history .btn, .topbar .share, .topbar .open-file, .turn-group .btn, .turn > .btn {
+    flex-direction: column; gap: 0.05rem; padding: 0.15rem 0.3rem; font-size: 10.5px; line-height: 1.1;
+  }
+  .topbar .label .long, .turn .label .long { display: none; }
   .photo { padding: 0 0.75rem; }
   .agent-badge-label {
     position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
@@ -554,8 +570,10 @@ progress:indeterminate::-webkit-progress-bar {
   *, *::before, *::after, ::backdrop { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 
-/* ---- scenes: a strip at the top of the rail ---- */
-.scene-strip { display: grid; gap: 0.4rem; padding: 0.6rem 0.75rem; }
+/* ---- scenes: a strip at the top of the rail, one line until there is a second scene ---- */
+.scene-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; padding: 0.5rem 0.75rem; }
+.scene-strip > .hint { flex: 1 1 12rem; }
+.scene-strip > .scene-tools, .scene-strip:has(.scene-tools) > .hint { flex-basis: 100%; }
 .scene-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
 .scenes { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .scenes .scene { gap: 0.4rem; max-width: 12rem; }
@@ -572,8 +590,12 @@ progress:indeterminate::-webkit-progress-bar {
   .range::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -8px; }
   .switch { min-height: 2.5rem; min-width: 2.5rem; }
   .section > summary, .light > summary, .fold > summary { min-height: 2.75rem; }
-  .slider { grid-template-columns: 6rem minmax(0, 1fr) 5.6rem 2.5rem; }
-  .slider-reset, .icon-btn.slider-reset { width: 2.5rem; height: 2.5rem; min-height: 2.5rem; }
+  /* The reset column takes room only when a slider has been changed, so the track stays wide on a phone. */
+  .slider { grid-template-columns: 6rem minmax(0, 1fr) 5.6rem auto; }
+  span.slider-reset { width: 0; }
+  .icon-btn.slider-reset { width: 2.5rem; height: 2.5rem; min-height: 2.5rem; }
+  .chip span { min-width: 2.5rem; justify-content: center; }
+  .topbar .agent-badge { min-height: 2.5rem; }
   .section-wrap > .reset { top: 0.15rem; }
   .light-quick { top: 0.15rem; }
   .light-wrap > .light > summary { padding-right: 9.5rem; }

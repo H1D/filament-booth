@@ -152,15 +152,16 @@ export class PhotoSession {
     if (s.shots.some((shot) => shot.id === id)) this.state.set({ ...s, shownId: id, open: true });
   }
 
-  /** Puts the card away. The photos stay, and reopen() shows the newest again. */
+  /** Puts the card away. A running photo carries on; the photos stay, and reopen() shows them again. */
   dismiss(): void {
-    if (this.running) return;
-    this.state.set({ ...this.state.get(), run: { phase: "idle" }, open: false });
+    const s = this.state.get();
+    this.state.set({ ...s, run: this.running ? s.run : { phase: "idle" }, open: false });
   }
 
   /** Brings the card back with the photo it last showed, or the newest. */
   reopen(): void {
     const s = this.state.get();
+    if (this.running) { this.state.set({ ...s, open: true }); return; }
     if (s.shots.length === 0) return;
     const shownId = s.shownId !== null && s.shots.some((shot) => shot.id === s.shownId) ? s.shownId : s.shots[s.shots.length - 1].id;
     this.state.set({ ...s, shownId, open: true });

@@ -127,6 +127,20 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
 
   return (
     <div className="light-wrap prop-wrap">
+    <div className="light-quick">
+      <Scope name={scope}>
+        <Switch label="On" bare checked={prop.on} onChange={(on) => { patch({ on }); }} />
+      </Scope>
+      <button type="button" className="icon-btn" aria-label={`${scope}: Delete`}
+        onClick={() => {
+          const at = booth.doc.props.findIndex((p) => p.id === prop.id);
+          const copy = structuredClone(prop);
+          edit(removeProp(prop.id));
+          ui.toast(`Removed ${label}.`, () => { edit((d) => { if (!d.props.some((p) => p.id === copy.id)) d.props.splice(at, 0, copy); }); });
+        }}>
+        <Icon name="remove" />
+      </button>
+    </div>
     <details className="light" ref={ref} open={startOpen} data-off={!prop.on || undefined} data-prop={prop.id} {...reveal.details}>
       <summary {...reveal.summary}>
         <Icon name="chevron" />
@@ -180,15 +194,6 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
         </div>
       </Scope>
     </details>
-    <div className="light-quick">
-      <Scope name={scope}>
-        <Switch label="On" bare checked={prop.on} onChange={(on) => { patch({ on }); }} />
-      </Scope>
-      <button type="button" className="icon-btn" aria-label={`${scope}: Delete`}
-        onClick={() => { edit(removeProp(prop.id)); ui.toast(`Removed ${label}.`); }}>
-        <Icon name="remove" />
-      </button>
-    </div>
     </div>
   );
 }

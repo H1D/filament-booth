@@ -15,7 +15,7 @@ import { DocumentError } from "../src/document";
 import { HostProvider } from "../src/ui/host";
 import { PhotoSession } from "../src/ui/photo-session";
 import { Ui } from "../src/ui/store";
-import { agentWith, boothWith } from "./ui-fixtures";
+import { agentWith, boothWith, partOfHeight } from "./ui-fixtures";
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean;
@@ -301,20 +301,25 @@ describe("the top pattern select", () => {
 });
 
 describe("missing shared file popup", () => {
-  test("prompts 'Please drop <file>' and can be dismissed", () => {
+  test("with nothing open, the empty card asks for the file once, without a second banner", () => {
     const { booth } = boothWith();
     const canvas = document.createElement("canvas");
     const { container, ui } = mount(booth, <Stage canvas={canvas} />);
+    act(() => { ui.setMissingPart({ name: "BSCH-05-PETG.stl" }); });
+    expect(container.querySelector(".empty-card h2")?.textContent).toBe("Please drop BSCH-05-PETG.stl");
     expect(container.querySelector(".share-prompt")).toBeNull();
+  });
 
+  test("with a part on show, the prompt is a banner that can be dismissed", async () => {
+    const { booth } = boothWith({ print: { open: async () => partOfHeight(0.05), reslice: () => Promise.reject(new Error("no")), dispose: () => {} } });
+    await booth.openSample("/part.bin");
+    const canvas = document.createElement("canvas");
+    const { container, ui } = mount(booth, <Stage canvas={canvas} />);
     act(() => { ui.setMissingPart({ name: "BSCH-05-PETG.stl" }); });
     const prompt = container.querySelector(".share-prompt");
-    expect(prompt).not.toBeNull();
     expect(prompt?.textContent).toContain("Please drop BSCH-05-PETG.stl");
     expect(prompt?.querySelector("button.primary")?.textContent).toBe("Open file");
-
     const dismiss = prompt?.querySelector<HTMLButtonElement>('button[aria-label="Dismiss missing file prompt"]');
-    expect(dismiss).not.toBeNull();
     act(() => { dismiss?.click(); });
     expect(container.querySelector(".share-prompt")).toBeNull();
   });
@@ -346,7 +351,7 @@ describe("choices that replace other settings", () => {
     act(() => { booth.update((d) => { d.studio.backdrop.roughness = 0.9; }); });
     pick("Rim");
     expect(ui.state.get().toast?.text).toMatch(/replaced your changed lights/);
-    expect(ui.state.get().toast?.undo).toBe(true);
+    expect(typeof ui.state.get().toast?.restore).toBe("function");
     booth.undo();
     expect(booth.doc.lookBase).toBe("dark");
   });

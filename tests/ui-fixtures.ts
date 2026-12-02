@@ -1,3 +1,4 @@
+import type { LoadedPrint } from "../src/print";
 import { AgentControl } from "../src/agent/agent";
 import { Booth, type BoothDeps } from "../src/booth";
 import type { PhotoProgress, PhotoRun } from "../src/photo/photo";
@@ -64,4 +65,13 @@ export function agentWith(options: { readonly unavailable?: string } = {}): {
     newToken: () => "fresh-token-0001",
   });
   return { agent, runtime, sockets, clock, store };
+}
+
+/** A one-triangle part as the print pipeline would hand it back, so a test can open one. */
+export function partOfHeight(h: number): LoadedPrint {
+  const mesh = {
+    position: new Float32Array(9), normal: new Int16Array(9), tangent: new Int16Array(9), word: new Float32Array(3), index: new Uint32Array(3),
+    tris: 1, layerCount: 1, layerHeightM: 2e-4, vRefMmS: 100, bboxM: { min: [-0.01, -0.01, 0], max: [0.01, 0.01, h] },
+  } as LoadedPrint["mesh"];
+  return { source: { kind: "bin", url: `/p${h}.bin` }, sliced: { settings: {}, settingsSource: "file", layerHeightMm: 0.2, layerTimeS: new Float32Array(2), layerFan: new Float32Array(2), filamentName: null, bedFromFile: null, note: null } as unknown as LoadedPrint["sliced"], mesh, liteMesh: async () => mesh };
 }

@@ -8,7 +8,7 @@ depends_on[3]: booth,preview,photo
 entry_point: src/App.tsx
 test_cmd: bunx vitest run tests/ui-controls.test.tsx tests/ui-agent.test.tsx tests/ui-panels.test.tsx tests/ui-model.test.ts tests/ui-wire.test.ts tests/ui-bounds.test.ts tests/ui-color.test.ts tests/ui-photo-session.test.ts
 
-files[37]{path,purpose}:
+files[39]{path,purpose}:
   src/App.tsx,app shell
   src/main.tsx,builds the real parts and mounts the app
   src/index.css,all styles in plain CSS
@@ -44,13 +44,17 @@ files[37]{path,purpose}:
   src/ui/share-link.ts,copies the setup link and says so in a toast
   src/ui/reveal.ts,scrolls a section or light that a click opened into view
   src/ui/stage-actions.ts,the sample part and the turn step
+  src/ui/feedback.ts,how long a field's note or error stays
+  src/ui/PhotoCard.tsx,the photo card: progress and Save and the full-size view
   tools/ui/usability.ts,the usability benchmark: 20 tasks costed with KLM on desktop and phone and 20 checks
 ```
 
 ## Design Notes
 
 - Hints are text under the control, linked by `aria-describedby`, never `title` tooltips: touch screens and keyboards have no hover.
-- An edit that throws work away says so: removing a light, scene or prop, or picking a look over edited lights, shows a toast with Undo. The toast closes on the next change, so its Undo can only take back what it announced.
+- An edit that throws work away says so: removing a light, scene or prop, a section Reset, or a look, material or lens profile picked over hand edits shows a toast with Undo. Its Undo is a `restore` that writes back exactly what was replaced (`restoreOf` and `SECTION_PATHS` in `model.ts`, `booth.restoreScene`), so edits made since are kept. When the removed button takes focus with it, focus moves to Undo.
+- Typed numbers go through `NumberField` (`controls.tsx`): a refused, clamped or past-the-slider value says so under the field (`feedback.ts`). An error about text still in the box stays until it is fixed.
+- The photo card is a manual popover placed right after the top bar: top layer for paint, near in Tab order. Keyboard users are moved to Cancel while it renders and to Save when it is done.
 - `booth.continuous(fn)` marks edits from a drag (a range thumb, an orbit, typing a name) so they make one undo step; every other edit is its own step.
 - A typed value that is refused or clamped says why under the field (`role="alert"`). Colour fields take hex or CSS colour names.
 - On a phone the photo card is a sheet along the bottom with Save and Cancel in reach; Close and Escape put it away and Photos (n) on the preview brings it back.

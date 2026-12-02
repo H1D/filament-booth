@@ -6,9 +6,9 @@ import { applyOpticsPreset } from "../edits";
 import { ASPECT_PRESETS, OPTICS_PRESETS } from "../presets";
 import { Fold, Group, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
 import { linear, logarithmic } from "./mappings";
-import { useDoc, useEdit, useScene } from "./hooks";
+import { useDoc, useEdit, useHost, useScene } from "./hooks";
 import { Icon } from "./icons";
-import { DEFAULTS, QUALITY_LEVELS, formatDuration, isSame, titleCase } from "./model";
+import { DEFAULTS, QUALITY_LEVELS, formatDuration, isSame, restoreOf, titleCase } from "./model";
 
 const TURNTABLE = linear(BOUNDS.turntableDeg);
 const LONG_EDGE = linear(BOUNDS.longEdgePx);
@@ -90,11 +90,12 @@ export function PhotoPanel() {
   const { output } = doc;
   const { film } = useScene();
   const edit = useEdit();
+  const { booth, ui } = useHost();
   const aspect = presetOf(output.aspect);
   const quality = QUALITY_LEVELS.find((q) => Number(q.value) === output.samples) ?? null;
   const square = output.aspect.w === output.aspect.h;
   const portrait = output.aspect.h > output.aspect.w;
-  const limit = output.timeLimitS === 0 ? "no time limit" : `the ${formatDuration(output.timeLimitS, true)} limit`;
+  const limit = output.timeLimitS === 0 ? "No time limit." : `A photo stops at the ${formatDuration(output.timeLimitS, true)} limit.`;
   // Each chip reads as the frame it gives now: in a portrait frame 3:2 is 2:3.
   const shapes: Option<string>[] = ASPECT_PRESETS.map((p) => {
     if (square || p.w === p.h) return { value: p.label, label: p.label };
@@ -117,7 +118,7 @@ export function PhotoPanel() {
       </div>
 
       <Segmented label="Quality" value={quality?.value ?? null} options={QUALITY_LEVELS}
-        hint={`${quality === null ? `Custom, ${output.samples} samples` : `${output.samples} samples`}. High takes 4 times as long, Best 16. Stops at ${limit}.`}
+        hint={`${quality === null ? `Custom, ${output.samples} samples` : `${output.samples} samples`}. Against Standard, Draft takes half the time, High 4 times and Best 16. ${limit}`}
         onChange={(v) => { edit((d) => { d.output.samples = Number(v); }); }} />
 
       <Slider label="Long edge" unit="px" mapping={LONG_EDGE} value={output.longEdgePx} defaultValue={DEFAULTS.output.longEdgePx}
@@ -147,7 +148,12 @@ export function PhotoPanel() {
           <Group title="Lens and film">
             <Select label="Profile" value={opticsPresetOf(output.optics) ?? ""} options={OPTICS_OPTIONS}
               hint="Copies a camera's subtle lens and sensor flaws into the sliders below. Clean adds none."
-              onChange={(id) => { edit(applyOpticsPreset(id)); }} />
+              onChange={(id) => {
+              const custom = opticsPresetOf(output.optics) === null;
+              const undo = restoreOf(booth.doc, ["output.optics"]);
+              edit(applyOpticsPreset(id));
+              if (custom) ui.toast(`Switched to the ${OPTICS_PRESETS[id].label} profile. It replaced your own lens and film sliders.`, () => { edit(undo); });
+            }} />
             <Slider label="Grain" mapping={OPTICS} value={output.optics.grain} defaultValue={DEFAULTS.output.optics.grain}
               hint="Sensor grain, strongest in the shadows."
               onChange={(v) => { edit((d) => { d.output.optics.grain = v; }); }} />

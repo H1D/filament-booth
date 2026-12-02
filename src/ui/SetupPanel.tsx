@@ -48,16 +48,17 @@ export function SetupPanel() {
             if (file !== undefined) void importFile(file);
           }} />
       </div>
-      <p className="hint">Settings save in this browser as you go. Share, in the top bar, copies a link with every setting; whoever opens it on another machine drops the same model file in.</p>
+      <p className="hint">Settings save in this browser as you go. Copy link, in the top bar, copies a link with every setting; whoever opens it on another machine drops the same model file in.</p>
       <div className="actions">
         <button type="button" className="btn danger reset-all" popoverTarget={confirmId} popoverTargetAction="toggle">
           Reset everything
         </button>
       </div>
       <div id={confirmId} ref={confirm} popover="auto" className="confirm" role="alertdialog" aria-label="Reset everything">
-        <p>Put every setting back to its default? The open part stays.</p>
+        <p>Put every setting of this scene back to its default? The open part and other scenes stay. Undo can bring them back.</p>
         <div className="actions">
-          <button type="button" className="btn" popoverTarget={confirmId} popoverTargetAction="hide">Keep my settings</button>
+          {/* oxlint-disable-next-line jsx-a11y/no-autofocus -- a confirmation takes focus on its safe choice when it opens. */}
+          <button type="button" className="btn" popoverTarget={confirmId} popoverTargetAction="hide" autoFocus>Keep my settings</button>
           <button type="button" className="btn primary" onClick={resetAll}>Reset everything</button>
         </div>
       </div>
