@@ -5,11 +5,13 @@ import { afterEach, describe, expect, test } from "vitest";
 import type { Booth } from "../src/booth";
 import { FilamentPanel } from "../src/ui/FilamentPanel";
 import { LightsPanel } from "../src/ui/LightsPanel";
+import { LookPanel } from "../src/ui/LookPanel";
 import { PhotoPanel } from "../src/ui/OutputPanels";
 import { PartPanel } from "../src/ui/PartPanel";
 import { Section } from "../src/ui/Section";
 import { Stage } from "../src/ui/Stage";
-import { useEdit } from "../src/ui/hooks";
+import { describeError, useEdit } from "../src/ui/hooks";
+import { DocumentError } from "../src/document";
 import { HostProvider } from "../src/ui/host";
 import { PhotoSession } from "../src/ui/photo-session";
 import { Ui } from "../src/ui/store";
@@ -141,7 +143,7 @@ describe("a refused edit", () => {
     const { container, ui } = mount(booth, <Poke />);
     const rev = booth.scene.docRev;
     act(() => { container.querySelector("button")?.click(); });
-    expect(ui.state.get().notice).toBe("camera.fStop: must be at least 0.7, got 0");
+    expect(ui.state.get().notice).toBe("F stop: must be at least 0.7, got 0.");
     expect(booth.doc.camera.fStop).toBe(11);
     expect(booth.scene.docRev).toBe(rev);
   });
@@ -239,7 +241,7 @@ describe("the photo section", () => {
     const { booth } = boothWith();
     booth.update((d) => { d.output.timeLimitS = 0; });
     const { container } = mount(booth, <Section id="photo" open><PhotoPanel /></Section>);
-    const reset = container.querySelector<HTMLButtonElement>('button[aria-label="Reset Photo"]');
+    const reset = container.querySelector<HTMLButtonElement>('button[aria-label="Reset Photo settings"]');
     expect(reset).not.toBeNull();
     act(() => { reset?.click(); });
     expect(booth.doc.output.timeLimitS).toBe(300);
@@ -272,7 +274,7 @@ describe("the photo section", () => {
     expect(booth.doc.output.optics.grain).toBe(0.55);
     expect(profile.value).toBe("");
 
-    const reset = container.querySelector<HTMLButtonElement>('button[aria-label="Reset Photo"]');
+    const reset = container.querySelector<HTMLButtonElement>('button[aria-label="Reset Photo settings"]');
     expect(reset).not.toBeNull();
     act(() => { reset?.click(); });
     expect(profile.value).toBe("studio-dslr");
@@ -309,11 +311,59 @@ describe("missing shared file popup", () => {
     const prompt = container.querySelector(".share-prompt");
     expect(prompt).not.toBeNull();
     expect(prompt?.textContent).toContain("Please drop BSCH-05-PETG.stl");
-    expect(prompt?.querySelector("button.primary")?.textContent).toBe("Choose file");
+    expect(prompt?.querySelector("button.primary")?.textContent).toBe("Open file");
 
     const dismiss = prompt?.querySelector<HTMLButtonElement>('button[aria-label="Dismiss missing file prompt"]');
     expect(dismiss).not.toBeNull();
     act(() => { dismiss?.click(); });
     expect(container.querySelector(".share-prompt")).toBeNull();
+  });
+});
+
+describe("choices that replace other settings", () => {
+  test("a material keeps a colour picked by hand, and takes its own colour when none was", () => {
+    const { booth } = boothWith();
+    const { container } = mount(booth, <FilamentPanel />);
+    const material = select(container, "Filament: Material");
+    act(() => { material.value = "pla-matte"; material.dispatchEvent(new Event("change", { bubbles: true })); });
+    const matte = booth.doc.filament.recipe.colorHex;
+    act(() => { booth.update((d) => { d.filament.recipe.colorHex = "#d32f2f"; }); });
+    act(() => { material.value = "petg-basic"; material.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(booth.doc.filament.presetId).toBe("petg-basic");
+    expect(booth.doc.filament.recipe.colorHex).toBe("#d32f2f");
+    expect(matte).not.toBe("#d32f2f");
+  });
+
+  test("a look over edited lights says what it replaced and offers Undo; over an untouched look it says nothing", () => {
+    const { booth } = boothWith();
+    const { container, ui } = mount(booth, <LookPanel />);
+    const pick = (label: string) => {
+      const radio = [...container.querySelectorAll<HTMLInputElement>('fieldset[aria-label="Look"] input')].find((r) => r.parentElement?.textContent === label);
+      act(() => { radio?.click(); });
+    };
+    pick("Dark");
+    expect(ui.state.get().toast).toBeNull();
+    act(() => { booth.update((d) => { d.studio.backdrop.roughness = 0.9; }); });
+    pick("Rim");
+    expect(ui.state.get().toast?.text).toMatch(/replaced your changed lights/);
+    expect(ui.state.get().toast?.undo).toBe(true);
+    booth.undo();
+    expect(booth.doc.lookBase).toBe("dark");
+  });
+
+  test("the background chips set the backdrop, and the look's own colour is one of them", () => {
+    const { booth } = boothWith();
+    const { container } = mount(booth, <LookPanel />);
+    const chips = [...container.querySelectorAll<HTMLInputElement>('fieldset[aria-label="Background"] input')];
+    expect(chips.find((c) => c.checked)?.parentElement?.textContent).toBe("The look's");
+    act(() => { chips.find((c) => c.parentElement?.textContent === "White")?.click(); });
+    expect(booth.doc.studio.backdrop.color).toEqual([1, 1, 1]);
+  });
+});
+
+describe("a refusal in plain words", () => {
+  test("names the setting in words and ends as a sentence", () => {
+    expect(describeError(new DocumentError("output.longEdgePx", "must be at most 16384, got 99999"))).toBe("Long edge px: must be at most 16384, got 99999.");
+    expect(describeError(new Error("the photo failed"))).toBe("The photo failed.");
   });
 });

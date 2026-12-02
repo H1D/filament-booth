@@ -278,7 +278,7 @@ export class StandInViewport implements ViewportLike {
     canvas.addEventListener("click", () => {
       if (this.#focusTool) events.onFocusPicked([0.004, -0.012, 0.02]);
     });
-    // Dragging orbits as OrbitControls does: sideways turns about the part, up raises the camera.
+    // Dragging orbits as OrbitControls does: sideways turns about the part, down raises the camera.
     let drag: { x: number; y: number } | null = null;
     canvas.addEventListener("pointerdown", (e) => { if (!this.#focusTool && e.button === 0) drag = { x: e.clientX, y: e.clientY }; });
     window.addEventListener("pointerup", () => { drag = null; });
@@ -289,7 +289,7 @@ export class StandInViewport implements ViewportLike {
       drag = { x: e.clientX, y: e.clientY };
       const o = orbitOf(scene.camera.position, scene.camera.target);
       events.onCameraEdited({
-        azimuth: deg(o.azimuth - dx * 0.4), elevation: deg(Math.max(-89, Math.min(89, o.elevation - dy * 0.4))),
+        azimuth: deg(o.azimuth - dx * 0.4), elevation: deg(Math.max(-89, Math.min(89, o.elevation + dy * 0.4))),
         distance: o.distance, target: [m(scene.camera.target[0]), m(scene.camera.target[1]), m(scene.camera.target[2])],
       });
     });

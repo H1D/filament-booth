@@ -1,6 +1,6 @@
 # Controls
 
-The React rail on the right. Collapsible sections for scenes, part, filament, lights, backdrop and world, camera, output, setup and agent. Every control reads `Booth` through `useSyncExternalStore` and writes through `booth.update`.
+The React rail on the right (below the preview on a phone). A scene strip, then collapsible sections: Look, Photo settings, Filament (these three open), Lights, Camera and pose, Background, Props, Part and slicing, Setup, Agent. Every control reads `Booth` through `useSyncExternalStore` and writes through `booth.update`. Undo and redo (`booth.undo`, `booth.redo`) cover every edit and scene change; `tools/ui/usability.ts` measures how easy all of it is to use.
 
 ```toon
 status: stable
@@ -8,7 +8,7 @@ depends_on[3]: booth,preview,photo
 entry_point: src/App.tsx
 test_cmd: bunx vitest run tests/ui-controls.test.tsx tests/ui-agent.test.tsx tests/ui-panels.test.tsx tests/ui-model.test.ts tests/ui-wire.test.ts tests/ui-bounds.test.ts tests/ui-color.test.ts tests/ui-photo-session.test.ts
 
-files[30]{path,purpose}:
+files[37]{path,purpose}:
   src/App.tsx,app shell
   src/main.tsx,builds the real parts and mounts the app
   src/index.css,all styles in plain CSS
@@ -38,10 +38,23 @@ files[30]{path,purpose}:
   src/ui/SetupPanel.tsx,export and import of the setup JSON
   src/ui/AgentPanel.tsx,Agent section (switch and port and token and privacy note) and the top bar badge
   src/ui/Stage.tsx,the viewport host and drop target
-  src/ui/TopBar.tsx,top bar with the PHOTO button
+  src/ui/TopBar.tsx,top bar: Open file and Undo and Redo and Copy link and Take photo
+  src/ui/LookPanel.tsx,the look chips with a line on each and the background colour chips
+  src/ui/shortcuts.ts,Ctrl+Z and Ctrl+Shift+Z (Command on a Mac) and when a text field keeps them
+  src/ui/share-link.ts,copies the setup link and says so in a toast
+  src/ui/reveal.ts,scrolls a section or light that a click opened into view
+  src/ui/stage-actions.ts,the sample part and the turn step
+  tools/ui/usability.ts,the usability benchmark: 20 tasks costed with KLM on desktop and phone and 20 checks
 ```
 
 ## Design Notes
+
+- Hints are text under the control, linked by `aria-describedby`, never `title` tooltips: touch screens and keyboards have no hover.
+- An edit that throws work away says so: removing a light, scene or prop, or picking a look over edited lights, shows a toast with Undo. The toast closes on the next change, so its Undo can only take back what it announced.
+- `booth.continuous(fn)` marks edits from a drag (a range thumb, an orbit, typing a name) so they make one undo step; every other edit is its own step.
+- A typed value that is refused or clamped says why under the field (`role="alert"`). Colour fields take hex or CSS colour names.
+- On a phone the photo card is a sheet along the bottom with Save and Cancel in reach; Close and Escape put it away and Photos (n) on the preview brings it back.
+- The preview takes focus: arrow keys orbit, + and - zoom, F frames the part.
 
 - Pattern follows the keenface project. Rail sections collapse, show a reset when modified, and sliders carry a numeric readout.
 - Limits come from `BOUNDS` in `src/document.ts`. Do not hard-code a min or max in a panel.

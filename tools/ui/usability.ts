@@ -51,6 +51,17 @@
  *     reads the input's own accessible name.
  *   - the focus-ring check missed a ring drawn on the control's wrapper (a number field's box).
  *   - the clipped-text check counted visually hidden text (1 px boxes for screen readers).
+ *
+ * VERSION 2 (after the round 1 council, before any round 2 change; round 1 was scored again with it):
+ *   - six more checks on what the judges found the first twelve blind to: overwrite (a look or
+ *     material choice that silently throws edits away), input-feedback (a refused or clamped value
+ *     says so), recovery (a bad file keeps the way back in), photo-card (on the phone, Save, Cancel
+ *     and Close in view and working without scrolling), narrow-bar (the top bar whole at 360 px),
+ *     live-regions (no live region repeats the viewport's frame rate, and the photo's progress is
+ *     announced) and keyboard-view (the preview takes focus and orbits with the arrow keys).
+ *   - axe also runs with the dynamic UI up: a prop row, a toast, an error banner.
+ *   - a phone has no shortcut keys (such a step fails), and typing on it costs 0.45 s a key.
+ *   - the stand-in viewport now orbits like OrbitControls: dragging down raises the camera.
  * Writes report.json, report.md and screenshots to tools/ui/out/usability/<label>/.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -72,7 +83,7 @@ mkdirSync(OUT, { recursive: true });
 // ---- the cost model ------------------------------------------------------------
 
 const KLM = {
-  M: 1.2, B: 0.2, K: 0.28, H: 0.4,
+  M: 1.2, B: 0.2, K: 0.28, H: 0.4, Ktouch: 0.45,
   fittsA: 0.1, fittsB: 0.15, hickB: 0.15,
   scroll: 0.9, noScent: 3, recall: 4, smallTouch: 0.5, filePick: 3,
 } as const;
@@ -138,7 +149,7 @@ export const TASKS: readonly Task[] = [
     done: `return extra.downloads.some((n) => n.endsWith(".png"));`,
     essential: { points: 2 },
     path: [
-      { do: "click", by: { role: "button", name: "PHOTO" } },
+      { do: "click", by: { role: "button", name: "Take photo" } },
       { do: "wait", until: `return document.querySelector(".photo-card")?.textContent?.includes("Done") ?? false;`, ms: 15000 },
       { do: "click", by: { role: "button", name: "Save" } },
     ],
@@ -186,10 +197,7 @@ export const TASKS: readonly Task[] = [
     words: ["background", "backdrop", "white", "colour", "color", "wall", "sweep", "world"],
     done: `return booth.doc.studio.backdrop.color.every((c) => c > 0.99);`,
     essential: { points: 1, chars: 7 },
-    path: [
-      { do: "click", by: { summary: "Background" } },
-      { do: "type", by: { role: "textbox", name: "Backdrop: Colour hex", exact: true }, text: "ffffff", enter: true },
-    ],
+    path: [{ do: "click", by: { role: "radio", name: "White", exact: true } }],
   },
   {
     id: "transparent", goal: "Make the photo's background transparent, for a cut-out.", start: "loaded",
@@ -229,8 +237,7 @@ export const TASKS: readonly Task[] = [
     essential: { points: 1, chars: 3 },
     path: [
       { do: "click", by: { summary: "Lights" } },
-      { do: "click", by: { text: "Top softbox" } },
-      { do: "type", by: { role: "textbox", name: /^Top softbox: Power value/ }, text: "25", enter: true },
+      { do: "type", by: { role: "textbox", name: "Top softbox: power in watts", exact: true }, text: "25", enter: true },
     ],
   },
   {
@@ -265,6 +272,7 @@ export const TASKS: readonly Task[] = [
     done: `const c = booth.doc.studio.backdrop.color; return Math.abs(c[0] - 0.0331) < 0.01 && Math.abs(c[2] - 0.402) < 0.01;`,
     essential: { points: 0, shortcuts: 1 },
     path: [{ do: "keys", keys: "Control+z", count: 2 }],
+    phonePath: [{ do: "click", by: { role: "button", name: "Undo", exact: true } }],
   },
   {
     id: "share", goal: "Get a link to share this setup.", start: "loaded",
@@ -278,7 +286,7 @@ export const TASKS: readonly Task[] = [
     words: ["camera", "angle", "view", "higher", "above", "orbit", "elevation", "top", "tilt"],
     done: `return booth.doc.camera.elevation >= extra.elevation0 + 15;`,
     essential: { points: 1 },
-    path: [{ do: "drag", by: { role: "img", name: /^Studio preview/ }, dx: 0, dy: -120 }],
+    path: [{ do: "drag", by: { role: "img", name: /^Studio preview/ }, dx: 0, dy: 120 }],
   },
   {
     id: "material-shine", goal: "Make the part look glossier.", start: "loaded",
@@ -420,9 +428,11 @@ interface TaskResult {
 const describe = (t: Target): string =>
   "role" in t ? `${t.role} "${String(t.name)}"` : "text" in t ? `text "${String(t.text)}"` : "label" in t ? `label "${String(t.label)}"` : `section "${String(t.summary)}"`;
 
-function floorOf(e: Essential): number {
-  return (e.points * FLOOR_POINT) + (e.chars ?? 0) * KLM.K + (e.shortcuts ?? 0) * FLOOR_SHORTCUT + (e.files ?? 0) * KLM.filePick
-    + (e.chars !== undefined && e.points > 0 ? KLM.H : 0);
+function floorOf(e: Essential, view: View): number {
+  // A phone has no shortcut keys: its floor for one is a tap.
+  const shortcut = view.touch ? FLOOR_POINT : FLOOR_SHORTCUT;
+  return (e.points * FLOOR_POINT) + (e.chars ?? 0) * (view.touch ? KLM.Ktouch : KLM.K) + (e.shortcuts ?? 0) * shortcut + (e.files ?? 0) * KLM.filePick
+    + (e.chars !== undefined && e.points > 0 && !view.touch ? KLM.H : 0);
 }
 
 async function runTask(view: View, task: Task): Promise<TaskResult> {
@@ -457,6 +467,7 @@ async function runTask(view: View, task: Task): Promise<TaskResult> {
       let visible = 0;
       let scrolled = 0;
       if (step.do === "keys") {
+        if (view.touch) throw new Error(`keys ${step.keys}: a phone has no keyboard shortcuts`);
         parts.K = KLM.K * step.count;
         if (hand === "pointer") parts.H = KLM.H;
         hand = "keys";
@@ -510,8 +521,8 @@ async function runTask(view: View, task: Task): Promise<TaskResult> {
           await el.click();
           const selected = await el.evaluate((e) => e instanceof HTMLInputElement && e.selectionStart === 0 && e.selectionEnd === e.value.length && e.value.length > 0);
           const keys = step.text.length + (step.enter ? 1 : 0) + (selected ? 0 : 2);
-          parts.K = KLM.K * keys;
-          parts.H = (parts.H ?? 0) + KLM.H;
+          parts.K = (view.touch ? KLM.Ktouch : KLM.K) * keys;
+          if (!view.touch) parts.H = (parts.H ?? 0) + KLM.H;
           hand = "keys";
           if (step.recall) parts.recall = KLM.recall;
           await el.fill(step.text);
@@ -542,12 +553,12 @@ async function runTask(view: View, task: Task): Promise<TaskResult> {
     }
     await page.screenshot({ path: join(OUT, `${view.name}-${task.id}.png`) });
     const seconds = steps.reduce((a, s) => a + s.seconds, 0);
-    const floor = floorOf(task.essential);
+    const floor = floorOf(task.essential, view);
     return { id: task.id, ok: okFinal, seconds, floor, score: okFinal ? Math.min(1, floor / Math.max(seconds, 1e-9)) : 0, steps, error: okFinal ? undefined : "the goal was not met" };
   } catch (e) {
     await page.screenshot({ path: join(OUT, `${view.name}-${task.id}-failed.png`) }).catch(() => {});
     const seconds = steps.reduce((a, s) => a + s.seconds, 0);
-    return { id: task.id, ok: false, seconds, floor: floorOf(task.essential), score: 0, steps, error: e instanceof Error ? e.message.split("\n")[0] : String(e) };
+    return { id: task.id, ok: false, seconds, floor: floorOf(task.essential, view), score: 0, steps, error: e instanceof Error ? e.message.split("\n")[0] : String(e) };
   } finally {
     await tab.context.close();
   }
@@ -669,6 +680,22 @@ async function ensureOpen(page: Page, title: string): Promise<void> {
   if ((await details.count()) > 0 && (await details.first().getAttribute("open")) === null) await details.first().locator("> summary").click();
 }
 
+/** Opens rail sections one at a time until the target shows, for checks that must not depend on where a control lives. */
+async function openUntilVisible(page: Page, t: Target): Promise<Locator | null> {
+  const found = await visibleOne(page, t);
+  if (found !== null) return found;
+  const sections = page.locator("details.section");
+  for (let i = 0; i < await sections.count(); i++) {
+    const d = sections.nth(i);
+    if ((await d.getAttribute("open")) !== null) continue;
+    await d.locator("> summary").click();
+    const hit = await visibleOne(page, t);
+    if (hit !== null) return hit;
+    await d.locator("> summary").click();
+  }
+  return null;
+}
+
 async function checkUndo(): Promise<Check> {
   const tab = await openTab(DESKTOP);
   const { page } = tab;
@@ -680,8 +707,8 @@ async function checkUndo(): Promise<Check> {
     await ensureOpen(page, "Output");
     await ensureOpen(page, "Photo");
     await (await visibleOne(page, { role: "switch", name: "Transparent background" }))?.click();
-    await ensureOpen(page, "Pose");
-    const turn = page.getByRole("textbox", { name: /^Turntable value/ });
+    const turn = await openUntilVisible(page, { role: "textbox", name: /^Turntable value/ });
+    if (turn === null) throw new Error("no turntable field anywhere");
     await turn.fill("45");
     await turn.press("Enter");
     await page.locator("body").click({ position: { x: 300, y: 300 } }).catch(() => {});
@@ -762,7 +789,7 @@ async function checkKeyboard(): Promise<Check> {
     for (; tabs < 60; tabs++) {
       await page.keyboard.press("Tab");
       const name = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
-      if (name === "PHOTO") { tabs++; break; }
+      if (/^(PHOTO|Take photo)$/i.test(name)) { tabs++; break; }
     }
     const reach = tabs <= 4 ? 1 : tabs >= 30 ? 0 : 1 - (tabs - 4) / 26;
     // Focus rings: Tab through the first 25 stops and check each draws an outline or ring.
@@ -817,7 +844,7 @@ async function checkPhoneLayout(): Promise<Check> {
     await page.screenshot({ path: join(OUT, "phone-loaded.png") });
     const r = await page.evaluate(() => {
       const sideways = document.documentElement.scrollWidth > innerWidth + 1;
-      const photo = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "PHOTO");
+      const photo = [...document.querySelectorAll("button")].find((b) => /^(PHOTO|Take photo)$/i.test(b.textContent?.trim() ?? ""));
       const pr = photo?.getBoundingClientRect();
       const photoInView = pr !== undefined && pr.top >= 0 && pr.bottom <= innerHeight && pr.left >= 0 && pr.right <= innerWidth;
       const canvas = document.querySelector(".canvas-slot")?.getBoundingClientRect();
@@ -911,6 +938,315 @@ async function checkNames(page: Page): Promise<Check> {
   return { id: "names", score: r.total === 0 ? 1 : 1 - r.dup / r.total, detail: `${r.dup} of ${r.total} controls share a name: ${r.dups.slice(0, 8).join(", ") || "none"}`, data: r.dups };
 }
 
+
+// ---- version 2 checks ------------------------------------------------------------------
+
+const TAKE_PHOTO = /^(PHOTO|Take photo|Photo)$/i;
+
+/** Text a person can see now, line by line. */
+const visibleLines = (page: Page): Promise<string[]> =>
+  page.evaluate(() => document.body.innerText.split("\n").map((l) => l.trim()).filter(Boolean));
+
+/** Lines that appeared since `before`. */
+async function newLines(page: Page, before: readonly string[]): Promise<string[]> {
+  const had = new Set(before);
+  return (await visibleLines(page)).filter((l) => !had.has(l));
+}
+
+const errorText = (e: unknown): string => `error: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`;
+
+async function checkOverwrite(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let score = 0;
+  try {
+    await loadPart(page);
+    // A light edited by hand, then another look picked.
+    await page.evaluate(() => {
+      window.booth.update((d) => { const t = d.studio.lights.find((l) => l.id === "top"); if (t !== undefined && t.kind === "area") t.powerW = 40 as never; });
+    });
+    await page.waitForTimeout(100);
+    const before = await visibleLines(page);
+    const dark = await visibleOne(page, { role: "radio", name: "Dark", exact: true });
+    if (dark === null) throw new Error("no Dark look on show");
+    await dark.click();
+    await page.waitForTimeout(300);
+    const said = (await newLines(page, before)).filter((l) => /replac|lost|overwr|your (light|change)|changes/i.test(l));
+    if (said.length > 0) { score += 0.4; notes.push(`look: said "${said[0]}"`); } else notes.push("look: replaced the edited light without a word");
+    const undo = await visibleOne(page, { role: "button", name: /undo/i });
+    if (undo !== null) await undo.click();
+    await page.waitForTimeout(150);
+    const power = await page.evaluate(() => { const t = window.booth.doc.studio.lights.find((l) => l.id === "top"); return t !== undefined && t.kind === "area" ? t.powerW : null; });
+    if (power === 40) { score += 0.2; notes.push("undo brings the 40 W back"); } else notes.push(`after undo the top light is ${power} W`);
+    // A colour picked by hand, then another material.
+    await page.evaluate(() => { window.booth.update((d) => { d.filament.recipe.colorHex = "#d32f2f"; }); });
+    await page.waitForTimeout(100);
+    const before2 = await visibleLines(page);
+    const material = await visibleOne(page, { role: "combobox", name: /material|preset/i });
+    if (material === null) throw new Error("no material picker on show");
+    await material.selectOption("pla-matte");
+    await page.waitForTimeout(300);
+    const colour = await page.evaluate(() => window.booth.doc.filament.recipe.colorHex);
+    const said2 = (await newLines(page, before2)).filter((l) => /replac|lost|overwr|colou?r/i.test(l));
+    if (colour === "#d32f2f") { score += 0.4; notes.push("material: kept the chosen colour"); }
+    else if (said2.length > 0) { score += 0.3; notes.push(`material: changed the colour and said "${said2[0]}"`); }
+    else notes.push(`material: colour went to ${colour} without a word`);
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "overwrite", score, detail: notes.join("; ") };
+}
+
+async function checkInputFeedback(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let score = 0;
+  try {
+    await loadPart(page);
+    const hex = await visibleOne(page, { role: "textbox", name: /colou?r hex$/i });
+    if (hex === null) throw new Error("no colour field on show");
+    let before = await visibleLines(page);
+    await hex.fill("banana");
+    await hex.press("Enter");
+    await page.waitForTimeout(200);
+    const invalid = await hex.getAttribute("aria-invalid");
+    const said = (await newLines(page, before)).filter((l) => /hex|colou?r|#/i.test(l));
+    if (said.length > 0) { score += 0.5; notes.push(`colour: "${said[0]}"${invalid === "true" ? ", marked invalid" : ""}`); }
+    else notes.push("colour: banana refused without a word");
+    await page.keyboard.press("Escape");
+    const edge = await visibleOne(page, { role: "textbox", name: /^Long edge value/ });
+    if (edge === null) throw new Error("no long edge field on show");
+    before = await visibleLines(page);
+    await edge.fill("99999");
+    await edge.press("Enter");
+    await page.waitForTimeout(200);
+    const said2 = (await newLines(page, before)).filter((l) => /\b(max|maximum|most|largest|limit|up to|at most|can't|cannot)\b/i.test(l));
+    if (said2.length > 0) { score += 0.5; notes.push(`size: "${said2[0]}"`); } else notes.push("size: 99999 clamped without a word");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "input-feedback", score, detail: notes.join("; ") };
+}
+
+async function dropNamed(page: Page, name: string, text: string): Promise<void> {
+  await page.evaluate(({ name, text }) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([text], name));
+    for (const type of ["dragenter", "dragover", "drop"]) window.dispatchEvent(new DragEvent(type, { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  }, { name, text });
+}
+
+async function checkRecovery(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let score = 0;
+  try {
+    await dropNamed(page, "notes.txt", "shopping list");
+    const banner = page.locator("[role=alert]").first();
+    await banner.waitFor({ timeout: 4000 });
+    const said = (await banner.innerText()).replace(/\s+/g, " ").trim();
+    if (/notes\.txt/.test(said)) { score += 0.2; notes.push(`banner: "${said}"`); } else notes.push(`banner does not name the file: "${said}"`);
+    // Two sentences glued together ("... file The last part") read as one broken one.
+    if (!/[a-z0-9] [A-Z][a-z]+ /.test(said.replace(/^[^.]*\.\s*/, ""))) score += 0.1; else notes.push("two sentences run together");
+    const dismiss = banner.getByRole("button", { name: /dismiss|close/i });
+    if (await dismiss.count() > 0) await dismiss.first().click();
+    await page.waitForTimeout(150);
+    const back = await page.evaluate(() => [...document.querySelectorAll("main button")].some((b) => /choose|open/i.test(b.textContent ?? "") && b.checkVisibility()));
+    if (back) { score += 0.5; notes.push("after dismissing, the stage still offers a file"); } else notes.push("after dismissing, the stage offers nothing to open");
+    const status = await page.evaluate(() => document.querySelector(".statusline")?.textContent ?? "");
+    if (!/notes\.txt|drop an/i.test(status)) { score += 0.2; notes.push("status line cleared"); } else notes.push(`status line still says "${status.trim().slice(0, 60)}"`);
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "recovery", score, detail: notes.join("; ") };
+}
+
+/** True when the element's centre is on screen and the topmost thing there, so a tap lands on it without scrolling. */
+const reachable = (el: Locator): Promise<boolean> => el.evaluate((e) => {
+  const r = e.getBoundingClientRect();
+  if (r.width === 0 || r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) return false;
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return hit !== null && (hit === e || e.contains(hit));
+});
+
+const shownArea = (el: Locator): Promise<number> => el.evaluate((e) => {
+  if (!e.checkVisibility()) return 0;
+  const r = e.getBoundingClientRect();
+  return r.width * r.height;
+}).catch(() => 0);
+
+async function checkPhotoCard(): Promise<Check> {
+  const tab = await openTab(PHONE);
+  const { page } = tab;
+  const notes: string[] = [];
+  let score = 0;
+  try {
+    await loadPart(page);
+    await page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO }).click();
+    const cancel = page.getByRole("button", { name: /^Cancel/ }).first();
+    await cancel.waitFor({ timeout: 4000 });
+    await page.waitForTimeout(800);
+    if (await reachable(cancel)) { score += 0.2; notes.push("Cancel in reach while rendering"); } else notes.push("Cancel out of reach while rendering");
+    const save = page.getByRole("button", { name: /^Save/ }).first();
+    await save.waitFor({ timeout: 15000 });
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: join(OUT, "phone-photo-done.png") });
+    if (await reachable(save)) { score += 0.4; notes.push("Save in reach when done"); } else notes.push("Save out of reach when done");
+    const card = page.locator(".photo-card").first();
+    const area0 = await shownArea(card);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(200);
+    const areaEsc = await shownArea(card);
+    if (areaEsc < area0 * 0.25) { score += 0.2; notes.push("Escape puts the card away"); } else notes.push("Escape leaves the card");
+    // Bring it back if there is a way, then close it with its own button.
+    if (areaEsc < area0 * 0.25) {
+      // A way back to the photo, other than taking a new one.
+      const reopen = page.locator("main, .rail").getByRole("button", { name: /photos?\b/i }).first();
+      if (await reopen.count() > 0 && await reopen.isVisible()) await reopen.click();
+      await page.waitForTimeout(150);
+    }
+    const close = await visibleOne(page, { role: "button", name: /close/i });
+    if (close !== null) {
+      await close.click();
+      await page.waitForTimeout(200);
+      const areaClose = await shownArea(card);
+      if (areaClose < area0 * 0.25) { score += 0.2; notes.push("Close puts the card away"); }
+      else notes.push(`Close leaves ${Math.round((100 * areaClose) / Math.max(1, area0))} percent of the card on the preview`);
+    } else notes.push("no Close button in view");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "photo-card", score, detail: notes.join("; ") };
+}
+
+async function checkNarrowBar(): Promise<Check> {
+  const tab = await openTab({ name: "phone", width: 360, height: 640, touch: true });
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.screenshot({ path: join(OUT, "narrow-360.png") });
+    const r = await page.evaluate(() => {
+      const bar = document.querySelector(".topbar");
+      if (bar === null) return { total: 0, whole: 0, cut: ["no top bar"] };
+      const cut: string[] = [];
+      let total = 0;
+      for (const b of bar.querySelectorAll("button")) {
+        if (!b.checkVisibility()) continue;
+        total++;
+        const rect = b.getBoundingClientRect();
+        if (rect.right > document.documentElement.clientWidth + 0.5 || rect.left < 0 || b.scrollWidth > b.clientWidth + 1) cut.push(b.getAttribute("aria-label") ?? b.textContent?.trim() ?? "?");
+      }
+      return { total, whole: total - cut.length, cut };
+    });
+    return { id: "narrow-bar", score: r.total === 0 ? 0 : r.whole / r.total, detail: `${r.whole} of ${r.total} top bar buttons whole at 360 px${r.cut.length ? `, cut: ${r.cut.join(", ")}` : ""}` };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+async function checkLiveRegions(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let score = 0;
+  try {
+    await loadPart(page);
+    const noisy = await page.evaluate(() => {
+      const live = [...document.querySelectorAll("[aria-live], [role=status], [role=alert], [role=log]")].filter((el) => el.getAttribute("aria-live") !== "off");
+      return live.filter((el) => el.querySelector(".status-viewport, .status-film") !== null || el.matches(".status-viewport, .status-film")).length;
+    });
+    if (noisy === 0) { score += 0.5; notes.push("no live region carries the viewport's status"); } else notes.push(`${noisy} live region(s) announce the viewport's status`);
+    await page.evaluate(() => {
+      const seen: string[] = [];
+      (window as unknown as { __said: string[] }).__said = seen;
+      new MutationObserver((records) => {
+        for (const rec of records) {
+          const at = rec.target instanceof Element ? rec.target : rec.target.parentElement;
+          const host = at?.closest("[aria-live]:not([aria-live=off]), [role=status], [role=alert]");
+          if (host) seen.push((host.textContent ?? "").trim());
+        }
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO }).click();
+    await page.getByRole("button", { name: /^Save/ }).first().waitFor({ timeout: 15000 });
+    await page.waitForTimeout(300);
+    const said = await page.evaluate(() => (window as unknown as { __said: string[] }).__said);
+    const started = said.some((t) => /render|start|taking/i.test(t));
+    const done = said.some((t) => /done|ready|finished/i.test(t));
+    if (started && done) { score += 0.5; notes.push("the photo's start and finish are announced"); }
+    else notes.push(`photo announced: start ${started}, done ${done}`);
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "live-regions", score, detail: notes.join("; ") };
+}
+
+async function checkKeyboardView(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    let tabs = 0;
+    let found = false;
+    for (; tabs < 40; tabs++) {
+      await page.keyboard.press("Tab");
+      found = await page.evaluate(() => {
+        const el = document.activeElement;
+        return el !== null && (el.matches("canvas") || el.querySelector("canvas") !== null || el.closest(".canvas-slot") !== null);
+      });
+      if (found) break;
+    }
+    if (!found) return { id: "keyboard-view", score: 0, detail: "the preview never takes focus" };
+    const before = await page.evaluate(() => ({ ...window.booth.doc.camera }));
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowLeft");
+    await page.waitForTimeout(150);
+    const after = await page.evaluate(() => ({ ...window.booth.doc.camera }));
+    const moved = after.elevation !== before.elevation && after.azimuth !== before.azimuth;
+    return { id: "keyboard-view", score: moved ? 1 : 0.3, detail: `preview focused after ${tabs + 1} Tab presses; arrow keys ${moved ? "orbit" : "do nothing"}` };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** axe with the dynamic UI up: a prop row, a toast, an error banner. */
+async function checkDynamicAxe(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await ensureOpen(page, "Props");
+    const add = await visibleOne(page, { role: "button", name: /^Add prop/ });
+    if (add !== null) {
+      await add.click();
+      await (await visibleOne(page, { role: "button", name: "Cube", exact: true }))?.click();
+    }
+    await ensureOpen(page, "Lights");
+    await page.getByText("Top softbox", { exact: true }).first().click().catch(() => {});
+    await page.getByRole("button", { name: /^Remove (light|Top softbox)/ }).first().click().catch(() => {});
+    await dropNamed(page, "notes.txt", "shopping list");
+    await page.waitForTimeout(400);
+    await openEverything(page);
+    return { ...(await checkAxe(page)), id: "axe-dynamic" };
+  } finally {
+    await tab.context.close();
+  }
+}
+
 // ---- run --------------------------------------------------------------------------
 
 const started = Date.now();
@@ -954,6 +1290,14 @@ if (ONLY === null) {
   checks.push(await checkPhoneLayout());
   checks.push(await checkLoad());
   checks.push(await checkPreviewHelp());
+  checks.push(await checkOverwrite());
+  checks.push(await checkInputFeedback());
+  checks.push(await checkRecovery());
+  checks.push(await checkPhotoCard());
+  checks.push(await checkNarrowBar());
+  checks.push(await checkLiveRegions());
+  checks.push(await checkKeyboardView());
+  checks.push(await checkDynamicAxe());
 }
 
 for (const c of checks) console.log(`${c.id.padEnd(14)} ${(c.score * 10).toFixed(1)}  ${c.detail}`);

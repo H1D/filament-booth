@@ -7,6 +7,7 @@ import { ladder, linear } from "./mappings";
 import { useDoc, useEdit, useHost, useScene, useUi } from "./hooks";
 import { Icon } from "./icons";
 import { DEFAULTS } from "./model";
+import { PosePanel } from "./OutputPanels";
 
 const FOCAL = linear(BOUNDS.focalMm);
 const AZIMUTH = linear(BOUNDS.azimuth);
@@ -29,8 +30,12 @@ export function CameraPanel() {
 
   return (
     <>
+      <Group title="Pose">
+        <PosePanel />
+      </Group>
+
       <Group title="Lens">
-        <Segmented label="Lens (mm)" value={FOCAL_PRESETS_MM.some((v) => v === c.focalMm) ? String(c.focalMm) : null} options={FOCALS}
+        <Segmented label="Focal length (mm)" value={FOCAL_PRESETS_MM.some((v) => v === c.focalMm) ? String(c.focalMm) : null} options={FOCALS}
           hint="Short lenses show more around the part, long ones flatten it. The framing is kept."
           onChange={(v) => { edit(setFocal(Number(v))); }} />
         <Slider label="Focal length" unit="mm" mapping={FOCAL} value={c.focalMm} defaultValue={DEFAULTS.camera.focalMm}

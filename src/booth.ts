@@ -50,6 +50,8 @@ export const STORAGE_KEY = "booth.document";
  * as the only scene.
  */
 export const SCENES_KEY = "booth.scenes";
+/** The last part opened from a file: its name and content hash, so a reload can offer it again from the part cache. */
+export const LAST_PART_KEY = "booth.lastPart";
 const SCENE_NAME_MAX = 60;
 const RESLICE_QUIET_MS = 300;
 const SAVE_QUIET_MS = 500;
@@ -150,6 +152,25 @@ export class Booth {
   /** The scene on show: the one the document, the preview and every edit belong to. */
   get activeSceneId(): string { return this.#activeId; }
   get print(): PrintState { return this.#print; }
+
+  /** The file opened last, from this or an earlier visit, or null. */
+  get lastPart(): { readonly name: string; readonly hash: string } | null {
+    try {
+      const raw = this.#deps.storage.getItem(LAST_PART_KEY);
+      if (raw === null) return null;
+      const v: unknown = JSON.parse(raw);
+      if (typeof v !== "object" || v === null || !("name" in v) || !("hash" in v) || typeof v.name !== "string" || typeof v.hash !== "string") return null;
+      return { name: v.name, hash: v.hash };
+    } catch {
+      return null;
+    }
+  }
+
+  /** The last part's file from the part cache, or null when it is not there (another browser, a cleared cache). */
+  lastPartFile(): Promise<File | null> {
+    const last = this.lastPart;
+    return last === null ? Promise.resolve(null) : this.#partCache.get(partCacheKey(last.hash));
+  }
   get scene(): Scene { return this.#scene; }
 
   /** The name of the part on show, without its print extension, or null with no part. */
@@ -336,6 +357,11 @@ export class Booth {
     if (job !== this.#job) return;
     if (source.kind === "stl" || source.kind === "gcode") {
       void file.arrayBuffer().then((buf) => this.#partCache.put(partCacheKey(source.fileHash), file.name, buf), () => {});
+      try {
+        this.#deps.storage.setItem(LAST_PART_KEY, JSON.stringify({ name: file.name, hash: source.fileHash }));
+      } catch {
+        // A full or blocked store only costs the offer to reopen the part next time.
+      }
     }
     const preserve = keepCamera || this.#consumeSharedPart(source);
     await this.#load(job, source, preserve);

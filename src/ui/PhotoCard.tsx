@@ -1,9 +1,9 @@
 import { useEffect, useRef } from "react";
 import type { Photo, StoppedBy } from "../photo/photo";
 import { downloadAs } from "./download";
-import { useHost, usePhotoSession } from "./hooks";
+import { useHost, usePhotoSession, useScene } from "./hooks";
 import { Icon } from "./icons";
-import { formatDuration, formatEta } from "./model";
+import { QUALITY_LEVELS, formatDuration, formatEta } from "./model";
 import type { LiveProgress, Shot } from "./photo-session";
 
 const ENGINE_NAMES = { webgpu: "WebGPU", cycles: "Cycles", raster: "Raster" } as const satisfies Record<Photo["engine"], string>;
@@ -28,24 +28,40 @@ function Refining({ image }: { image: ImageBitmap | null }) {
 }
 
 export function PhotoCard() {
-  const { photos } = useHost();
-  const { run, shots, shownId } = usePhotoSession();
+  const { photos, booth } = useHost();
+  const { run, shots, shownId, open } = usePhotoSession();
+  const docRev = useScene().docRev;
   const card = useRef<HTMLElement>(null);
   const shown = shots.find((s) => s.id === shownId) ?? null;
   const running = run.phase === "running";
 
-  useEffect(() => {
-    if (running) card.current?.focus();
-  }, [running]);
+  /** Puts the card away and, if focus was in it, gives focus back to the button that takes photos. */
+  const close = () => {
+    const inside = card.current?.contains(document.activeElement) ?? false;
+    photos.dismiss();
+    if (inside) document.querySelector<HTMLButtonElement>(".topbar .photo")?.focus();
+  };
 
-  if (run.phase === "idle" && shots.length === 0) return null;
+  // Escape puts the card away, unless a photo is running (Cancel is a choice, not a key).
+  useEffect(() => {
+    if (!open || running) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]") !== null) return;
+      close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); };
+  });
+
+
+  if (!open && !running) return null;
   const progress = run.phase === "running" ? run.progress : null;
   const fraction = progress?.state === "rendering" ? progress.fraction : null;
 
   return (
-    <section ref={card} className="photo-card" aria-label="Photo" tabIndex={-1} data-phase={run.phase}>
+    <section ref={card} className="photo-card" aria-label="Your photo" data-phase={run.phase}>
       <header>
-        <h2>Photo</h2>
+        <h2>Your photo</h2>
         <span className="state" role="status">
           {progress !== null ? STATE_LABELS[progress.state]
             : run.phase === "cancelled" ? "Cancelled"
@@ -53,7 +69,7 @@ export function PhotoCard() {
                 : shown !== null ? "Done" : ""}
         </span>
         {!running ? (
-          <button type="button" className="icon-btn" aria-label="Close the photo card" title="Close" onClick={() => { photos.dismiss(); }}>
+          <button type="button" className="icon-btn" aria-label="Close the photo" onClick={close}>
             <Icon name="close" />
           </button>
         ) : null}
@@ -68,22 +84,24 @@ export function PhotoCard() {
               : progress.state === "developing" ? "Developing the final image"
                 : `${Math.round((fraction ?? 0) * 100)} percent${progress.etaS === null ? ", estimating the time" : `, ${formatEta(progress.etaS)}`}`}
           </p>
-          <div className="actions">
-            <button type="button" className="btn" disabled={progress.state !== "rendering"} onClick={() => { photos.finishNow(); }}>
+          <div className="actions photo-actions">
+            <button type="button" className="btn" disabled={progress.state !== "rendering"} aria-describedby="finish-now-hint"
+              onClick={() => { photos.finishNow(); }}>
               Finish now
             </button>
             <button type="button" className="btn quiet" onClick={() => { photos.cancel(); }}>Cancel</button>
           </div>
+          <p className="hint" id="finish-now-hint">Finish now keeps the photo as far as it has got. Cancel keeps nothing.</p>
         </div>
       ) : run.phase === "failed" ? (
         <p className="note" data-tone="warn">The photo failed. {run.message}</p>
       ) : run.phase === "cancelled" ? (
         <p className="note">Cancelled. Nothing was saved.</p>
       ) : shown !== null ? (
-        <Result shot={shown} />
+        <Result shot={shown} stale={shown.photo.docRev !== docRev && booth.scene.part !== null} />
       ) : null}
 
-      {shots.length > 0 ? (
+      {shots.length > 1 ? (
         <ul className="thumbs" aria-label="Photos taken this session">
           {shots.map((shot, i) => (
             <li key={shot.id}>
@@ -99,28 +117,39 @@ export function PhotoCard() {
   );
 }
 
-const samplesText = ({ samples, targetSamples }: Photo): string =>
-  samples < targetSamples ? `${samples} of ${targetSamples} samples` : `${samples} samples`;
+const qualityName = (samples: number): string =>
+  QUALITY_LEVELS.find((q) => Number(q.value) === samples)?.label ?? `${samples} samples`;
 
 function stopText(stoppedBy: Exclude<StoppedBy, { kind: "samples" }>): string {
-  return stoppedBy.kind === "time-limit" ? `Stopped at the ${formatDuration(stoppedBy.limitS, true)} limit.` : "Finished early.";
+  return stoppedBy.kind === "time-limit" ? `Stopped at the ${formatDuration(stoppedBy.limitS, true)} limit, so it may be a little noisy.` : "Finished early, so it may be a little noisy.";
 }
 
-function Result({ shot }: { shot: Shot }) {
+function Result({ shot, stale }: { shot: Shot; stale: boolean }) {
   const { photo } = shot;
+  const full = useRef<HTMLDialogElement>(null);
   return (
     <div className="photo-body">
-      <img className="photo-frame" src={shot.url} alt={`Finished photo, ${photo.fileName}`} width={photo.width} height={photo.height} />
-      <p className="readout">
-        {photo.width} by {photo.height} px, {samplesText(photo)}, {ENGINE_NAMES[photo.engine]}{photo.denoising.kind === "denoised" ? ", denoised" : ""}
-      </p>
+      <button type="button" className="photo-zoom" aria-label="View the photo full size" onClick={() => { full.current?.showModal(); }}>
+        <img className="photo-frame" src={shot.url} alt={`Finished photo, ${photo.fileName}`} width={photo.width} height={photo.height} />
+      </button>
+      <p className="readout">{photo.width} × {photo.height} px · {qualityName(photo.targetSamples)} quality</p>
       {photo.stoppedBy.kind === "samples" ? null : <p className="readout" data-stopped-by={photo.stoppedBy.kind}>{stopText(photo.stoppedBy)}</p>}
       {photo.denoising.kind === "failed" ? <p className="readout" data-denoising="failed">Not denoised: {photo.denoising.reason}.</p> : null}
-      <div className="actions">
+      {stale ? <p className="readout" data-tone="accent">Settings changed since this photo. Take another to see them.</p> : null}
+      <div className="actions photo-actions">
         <button type="button" className="btn primary" onClick={() => { downloadAs(photo.fileName, photo.png); }}>
           <Icon name="save" />Save
         </button>
       </div>
+      <p className="hint">{samplesText(photo)}, {ENGINE_NAMES[photo.engine]}{photo.denoising.kind === "denoised" ? ", denoised" : ""}. Saves as {photo.fileName}.</p>
+      <dialog ref={full} className="photo-full" aria-label="Photo at full size"
+        onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+        <img src={shot.url} alt={`Finished photo at full size, ${photo.fileName}`} width={photo.width} height={photo.height} />
+        <form method="dialog"><button type="submit" className="btn">Close</button></form>
+      </dialog>
     </div>
   );
 }
+
+const samplesText = ({ samples, targetSamples }: Photo): string =>
+  samples < targetSamples ? `${samples} of ${targetSamples} samples` : `${samples} samples`;

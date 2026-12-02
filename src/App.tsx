@@ -2,6 +2,7 @@ import { useCallback, useEffect } from "react";
 import { useFileDrop } from "./ui/file-drop";
 import { useHost, useUi, type Host } from "./ui/hooks";
 import { HostProvider } from "./ui/host";
+import { PhotoCard } from "./ui/PhotoCard";
 import { Rail } from "./ui/Rail";
 import { Stage } from "./ui/Stage";
 import { useUndoKeys } from "./ui/shortcuts";
@@ -32,6 +33,7 @@ function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
       <Stage canvas={canvas} />
       <Rail />
       <StatusLine />
+      <PhotoCard />
       {dragging ? (
         <div className="drop-overlay" aria-hidden="true">
           <p>Drop to open</p>

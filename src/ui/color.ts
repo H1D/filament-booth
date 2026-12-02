@@ -64,3 +64,23 @@ export function kelvinTrack(min: number, max: number, stops = 8): string {
   }
   return `linear-gradient(to right, ${parts.join(", ")})`;
 }
+
+const HEX = /^#?[0-9a-fA-F]{6}$/;
+const SHORT_HEX = /^#?[0-9a-fA-F]{3}$/;
+
+/** A typed colour as #rrggbb: six or three hex digits, with or without #, or a CSS colour name. Null when it is none. */
+export function colourHex(typed: string): string | null {
+  const t = typed.trim();
+  if (HEX.test(t)) return (t.startsWith("#") ? t : `#${t}`).toLowerCase();
+  if (SHORT_HEX.test(t)) {
+    const d = t.replace("#", "").toLowerCase();
+    return `#${d[0]}${d[0]}${d[1]}${d[1]}${d[2]}${d[2]}`;
+  }
+  if (!/^[a-z]+$/i.test(t) || typeof CSS === "undefined" || !CSS.supports("color", t)) return null;
+  const ctx = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+  if (ctx === null) return null;
+  ctx.fillStyle = "#000000";
+  ctx.fillStyle = t;
+  const out = ctx.fillStyle;
+  return typeof out === "string" && HEX.test(out) ? out.toLowerCase() : null;
+}

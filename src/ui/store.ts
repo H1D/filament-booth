@@ -52,6 +52,8 @@ export interface UiState {
 
 export interface Toast {
   readonly text: string;
+  /** Offers Undo, for a toast about something just thrown away. */
+  readonly undo: boolean;
   /** Tells two toasts with the same words apart, so the newer one restarts the timer. */
   readonly id: number;
 }
@@ -72,6 +74,6 @@ export class Ui {
   dismissPrintError(print: PrintState): void { this.#patch({ dismissedPrint: print }); }
   revealAgent(): void { this.#patch({ showAgent: true }); }
   setMissingPart(part: MissingSharedPart | null): void { this.#patch({ missingPart: part }); }
-  toast(text: string): void { this.#patch({ toast: { text, id: ++this.#toasts } }); }
+  toast(text: string, { undo = true }: { readonly undo?: boolean } = {}): void { this.#patch({ toast: { text, undo, id: ++this.#toasts } }); }
   dismissToast(): void { this.#patch({ toast: null }); }
 }

@@ -12,20 +12,20 @@ import {
   DEFAULT_IMPERFECTIONS, DEFAULT_SLICE, defaultDocument,
   type BoothDocument, type LookId, type StudioLight,
 } from "../document";
-import { applyFilamentPreset, setFocal, type Edit } from "../edits";
+import { applyFilamentPreset, applyLook, setFocal, type Edit } from "../edits";
 import { LOOK_PRESETS } from "../presets";
 import type { BeadMesh, PrintSource, PrintState } from "../print";
 import { defaultFStopForPart } from "../scene";
 
-export const SECTION_IDS = ["photo", "filament", "lights", "camera", "pose", "world", "props", "part", "setup", "agent"] as const;
+export const SECTION_IDS = ["look", "photo", "filament", "lights", "camera", "world", "props", "part", "setup", "agent"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
 
 export const SECTION_TITLES: Record<SectionId, string> = {
-  photo: "Photo",
+  look: "Look",
+  photo: "Photo settings",
   filament: "Filament",
   lights: "Lights",
-  camera: "Camera",
-  pose: "Pose",
+  camera: "Camera and pose",
   world: "Background",
   props: "Props",
   part: "Part and slicing",
@@ -149,9 +149,9 @@ const resetCamera = (defaultFStop: number): Edit => (d) => {
   setFocal(DEFAULTS.camera.focalMm)(d);
   d.camera.fStop = defaultFStop;
   d.camera.focusPartPoint = null;
+  d.pose = { ...DEFAULTS.pose };
 };
 
-const resetPose: Edit = (d) => { d.pose = { ...DEFAULTS.pose }; };
 
 const resetPhoto: Edit = (d) => { d.output = structuredClone(DEFAULTS.output); };
 
@@ -187,12 +187,14 @@ export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
       const mesh = loadedMesh(ctx.print);
       const defaultFStop = mesh === null ? d.fStop : defaultFStopForPart(mesh, d.focalMm, doc.output.aspect);
       return {
-        modified: c.focalMm !== d.focalMm || c.fStop !== defaultFStop || c.focusPartPoint !== null,
+        modified: c.focalMm !== d.focalMm || c.fStop !== defaultFStop || c.focusPartPoint !== null || !isSame(doc.pose, DEFAULTS.pose),
         reset: resetCamera(defaultFStop),
       };
     }
-    case "pose":
-      return { modified: !isSame(doc.pose, DEFAULTS.pose), reset: resetPose };
+    case "look":
+      return doc.lookBase === null || look === null
+        ? { modified: false, reset: null }
+        : { modified: !isSame(doc.studio, look), reset: applyLook(doc.lookBase) };
     case "photo":
       return { modified: !isSame(doc.output, DEFAULTS.output), reset: resetPhoto };
     case "props":
@@ -221,3 +223,8 @@ export function formatEta(seconds: number): string {
   const min = Math.floor(s / 60);
   return `about ${min} min ${s % 60} s left`;
 }
+
+/** Named quality levels over the sample count. A count between them shows no level picked. */
+export const QUALITY_LEVELS = [
+  { value: "16", label: "Draft" }, { value: "32", label: "Standard" }, { value: "128", label: "High" }, { value: "512", label: "Best" },
+] as const;

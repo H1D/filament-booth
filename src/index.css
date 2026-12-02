@@ -121,7 +121,7 @@ ul { list-style: none; }
   transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
 }
 .btn:hover:not(:disabled), .icon-btn:hover:not(:disabled), .reset:hover { background: var(--raised-hi); }
-.btn:disabled, .photo:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn:disabled, .photo:disabled, .photo[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
 .btn[aria-pressed="true"], .btn[data-active] { background: var(--accent-wash); border-color: var(--accent); color: var(--accent); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .btn.primary:hover:not(:disabled) { background: oklch(0.85 0.14 70); }
@@ -140,7 +140,7 @@ ul { list-style: none; }
   cursor: pointer;
   transition: background-color 120ms var(--ease);
 }
-.photo:hover:not(:disabled) { background: oklch(0.86 0.14 70); }
+.photo:hover:not(:disabled):not([aria-disabled="true"]) { background: oklch(0.86 0.14 70); }
 
 .link { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; text-underline-offset: 0.2em; cursor: pointer; }
 
@@ -173,8 +173,11 @@ ul { list-style: none; }
 .mod { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
 .reset { min-height: 1.5rem; padding: 0 0.5rem; font-size: 12px; color: var(--text-dim); }
 .hint { color: var(--text-faint); font-size: 11.5px; line-height: 1.35; max-width: 60ch; }
-.slider > .hint { grid-column: 1 / -1; margin-top: -0.3rem; }
-.row > .hint { grid-column: 2; margin-top: -0.2rem; }
+.slider > .hint, .slider > .field-feedback { grid-column: 1 / -1; margin-top: -0.3rem; }
+.row > .hint, .row > .field-feedback { grid-column: 2; margin-top: -0.2rem; }
+.field-feedback { color: var(--warn); font-size: 11.5px; line-height: 1.35; }
+input[aria-invalid="true"] { color: var(--warn); }
+.color:has(input[aria-invalid="true"]) .hex { border-color: var(--warn); }
 .segmented > .hint { margin-top: 0.1rem; }
 .switch-row { display: grid; gap: 0.15rem; }
 .reset:hover { color: var(--text); }
@@ -207,18 +210,17 @@ ul { list-style: none; }
 /* ---- controls --------------------------------------------------------------------- */
 
 .slider {
-  display: grid; grid-template-columns: 6.4rem minmax(0, 1fr) 5.2rem; align-items: center; gap: 0.5rem;
+  display: grid; grid-template-columns: 6.4rem minmax(0, 1fr) 5.2rem 1.5rem; align-items: center; gap: 0.5rem;
   min-height: 1.75rem;
 }
+/* A changed slider offers its reset in the last column; an unchanged one keeps the column empty, so rows align. */
+.slider-reset { width: 1.5rem; }
+.icon-btn.slider-reset { min-height: 1.5rem; height: 1.5rem; color: var(--accent); }
 .slider-label, .row-label {
   color: var(--text-dim);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .slider[data-changed] .slider-label { color: var(--text); }
-.slider[data-changed] .slider-label::before {
-  content: ""; display: inline-block; width: 5px; height: 5px; margin-right: 0.35rem;
-  border-radius: 50%; background: var(--accent); vertical-align: 0.12em;
-}
 
 .range {
   --track-bg: var(--raised-hi);
@@ -317,8 +319,10 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .shape-row .segmented { flex: 1; }
 .shape-row .rotate-frame { margin-top: 1.45rem; flex: none; }
 .light-wrap { position: relative; }
-.light-wrap > .switch { position: absolute; top: 0.3rem; right: 0.5rem; }
-.light > summary { padding-right: 3.25rem !important; }
+/* A row's quick controls (power, on, delete) sit over its summary row, outside the summary itself. */
+.light-quick { position: absolute; top: 0.2rem; right: 0.5rem; display: flex; align-items: center; gap: 0.4rem; }
+.light-wrap > .light > summary { padding-right: 8.5rem; }
+.light-power { width: 4.6rem; }
 .lights { display: grid; gap: 1px; background: var(--line-soft); border: 1px solid var(--line-soft); border-radius: var(--radius); overflow: hidden; }
 .lights li { background: var(--panel); }
 .light > summary {
@@ -343,7 +347,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
   position: relative; display: grid; justify-items: center; gap: 0.75rem; text-align: center;
   max-width: 26rem; padding: 1.5rem; pointer-events: auto; color: var(--text-dim);
 }
-.empty-card .icon { width: 28px; height: 28px; color: var(--accent); }
+.empty-mark .icon { width: 28px; height: 28px; color: var(--accent); }
 .empty-card h2 { font-size: 17px; font-weight: 600; color: var(--text); }
 .empty-card b { color: var(--text); font-weight: 600; }
 .empty-card .actions { justify-content: center; }
@@ -389,8 +393,14 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
   .view-hint .for-mouse { display: none; }
   .view-hint .for-touch { display: inline; }
 }
-.turn { display: flex; gap: 0.35rem; pointer-events: auto; }
+.turn { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.35rem; pointer-events: auto; }
 .turn .btn { background: oklch(0.2 0.009 255 / 0.9); }
+.turn-group { display: flex; align-items: center; gap: 0.25rem; }
+.turn-angle {
+  min-width: 3.2rem; padding: 0.15rem 0.4rem; border-radius: 999px; text-align: center;
+  background: oklch(0.14 0.006 255 / 0.72); font-variant-numeric: tabular-nums; color: var(--text);
+}
+.canvas-slot:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 
 .busy { display: flex; align-items: center; gap: 0.6rem; color: var(--accent); }
 .busy:empty { display: block; height: 0; overflow: hidden; }
@@ -412,8 +422,8 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 /* ---- photo card ------------------------------------------------------------------- */
 
 .photo-card {
-  position: absolute; left: 0.75rem; bottom: 0.75rem;
-  width: 20rem; max-width: calc(100% - 1.5rem); max-height: calc(100% - 1.5rem); overflow-y: auto;
+  position: fixed; left: 0.75rem; bottom: calc(1.75rem + 0.75rem);
+  width: 20rem; max-width: calc(100% - 1.5rem); max-height: calc(100dvh - 6rem); overflow-y: auto;
   display: grid; gap: 0.5rem; padding: 0.6rem 0.75rem 0.75rem;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   box-shadow: 0 10px 28px oklch(0 0 0 / 0.45);
@@ -429,6 +439,11 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
   max-height: 22rem; object-fit: contain;
 }
 .photo-frame.empty { aspect-ratio: 4 / 3; border: 1px dashed var(--line); background: transparent; }
+.photo-zoom { display: block; padding: 0; border: 0; background: none; cursor: zoom-in; border-radius: 4px; }
+.photo-full { max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem); padding: 0.5rem; overflow: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
+.photo-full::backdrop { background: oklch(0.1 0.005 255 / 0.9); }
+.photo-full img { display: block; max-width: none; height: auto; }
+.photo-full form { position: sticky; bottom: 0; display: flex; justify-content: flex-end; padding-top: 0.5rem; }
 
 progress { appearance: none; width: 100%; height: 6px; border: 0; border-radius: 3px; background: var(--raised-hi); overflow: hidden; }
 progress::-webkit-progress-bar { background: var(--raised-hi); }
@@ -510,6 +525,10 @@ progress:indeterminate::-webkit-progress-bar {
     grid-template-areas: "top" "stage" "rail" "status";
   }
   .rail { border-left: 0; border-top: 1px solid var(--line); }
+  /* On a phone the photo is a sheet along the bottom: the picture, then Save or Cancel, all in reach. */
+  .photo-card { left: 0; right: 0; bottom: 0; width: auto; max-width: none; max-height: 85dvh; border-radius: 12px 12px 0 0; border-bottom: 0; }
+  .photo-card .photo-frame { max-height: 36dvh; margin-inline: auto; width: auto; max-width: 100%; }
+  .photo-card .photo-zoom { margin-inline: auto; }
   .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .status-film, .status-viewport { display: none; }
 }
@@ -520,7 +539,7 @@ progress:indeterminate::-webkit-progress-bar {
   .brand { margin-right: 0; }
   .topbar .btn, .topbar .photo { flex: none; white-space: nowrap; }
   .topbar .btn { padding: 0 0.55rem; }
-  .topbar .history .label, .topbar .share .label, .turn .label { display: none; }
+  .topbar .history .label, .topbar .share .label, .topbar .open-file .label, .turn .label { display: none; }
   .photo { padding: 0 0.75rem; }
   .agent-badge-label {
     position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
@@ -553,9 +572,11 @@ progress:indeterminate::-webkit-progress-bar {
   .range::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -8px; }
   .switch { min-height: 2.5rem; min-width: 2.5rem; }
   .section > summary, .light > summary, .fold > summary { min-height: 2.75rem; }
-  .slider { grid-template-columns: 6.4rem minmax(0, 1fr) 5.6rem; }
+  .slider { grid-template-columns: 6rem minmax(0, 1fr) 5.6rem 2.5rem; }
+  .slider-reset, .icon-btn.slider-reset { width: 2.5rem; height: 2.5rem; min-height: 2.5rem; }
   .section-wrap > .reset { top: 0.15rem; }
-  .light-wrap > .switch { top: 0.15rem; }
+  .light-quick { top: 0.15rem; }
+  .light-wrap > .light > summary { padding-right: 9.5rem; }
   .topbar { min-height: 3.25rem; }
 }
 

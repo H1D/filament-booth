@@ -18,7 +18,7 @@ function partOfHeight(h: number): LoadedPrint {
   return { source: { kind: "bin", url: `/p${h}.bin` }, sliced: { settings: {}, settingsSource: "file", layerHeightMm: 0.2, layerTimeS: new Float32Array(2), layerFan: new Float32Array(2), filamentName: null, bedFromFile: null, note: null } as unknown as LoadedPrint["sliced"], mesh, liteMesh: async () => mesh };
 }
 
-test("Download all forgets a removed scene's photo, and every photo once another part opens", async () => {
+test("a removed scene keeps its photo for undo, and every photo goes once another part opens", async () => {
   const parts = [partOfHeight(0.05), partOfHeight(0.08)];
   const runs: ScriptedRun[] = [];
   const { booth } = boothWith({
@@ -37,7 +37,10 @@ test("Download all forgets a removed scene's photo, and every photo once another
   booth.update((d) => { d.camera.fStop = 4; });
   expect(photos.state.get().byScene.size).toBe(2);
   booth.removeScene(second);
-  expect([...photos.state.get().byScene.keys()]).toEqual([first]);
+  expect(booth.scenes.map((s) => s.id)).toEqual([first]);
+  booth.undo();
+  expect(booth.scenes.map((s) => s.id)).toEqual([first, second]);
+  expect([...photos.state.get().byScene.keys()]).toEqual([first, second]);
   await booth.openSample("/b.bin");
   expect(photos.state.get().byScene.size).toBe(0);
 });

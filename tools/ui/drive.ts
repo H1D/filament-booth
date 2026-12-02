@@ -135,7 +135,7 @@ try {
     const marked = await section(page, "lights").getAttribute("data-modified");
     const chip = await flagged.innerText();
     const hint = await text(page, 'fieldset[aria-label="Look"] .hint');
-    expect(marked !== null && chip === "Dark" && /differ/.test(hint), "the lights section or the look chip is not marked");
+    expect(marked !== null && chip === "Dark" && /changed/.test(hint), `the lights section or the look chip is not marked: hint "${hint}"`);
     return `Dark applied clean; after editing, Lights section marked, chip "${chip}" flagged, the look's hint reads "${hint}"`;
   });
 
@@ -147,12 +147,12 @@ try {
     expect(await page.locator('fieldset[aria-label="Look"] .chip[data-marked]').count() === 0, "the look is still flagged");
     expect(await sectionReset(page, "lights", "Lights").count() === 0, "the reset button stays when nothing is modified");
 
-    await openSection(page, "pose");
+    await openSection(page, "camera");
     await setNumber(page, "Turntable", "45");
-    await until("the pose mark", async () => ((await section(page, "pose").getAttribute("data-modified")) !== null ? true : null));
-    await sectionReset(page, "pose", "Pose").click();
-    await until("the pose mark to clear", async () => ((await section(page, "pose").getAttribute("data-modified")) === null ? true : null));
-    return `Lights reset to the Dark look (top 3 W), mark and button gone; Pose 45 -> ${await inputValue(page, "Turntable")} degrees after reset`;
+    await until("the camera mark", async () => ((await section(page, "camera").getAttribute("data-modified")) !== null ? true : null));
+    await sectionReset(page, "camera", "Camera and pose").click();
+    await until("the camera mark to clear", async () => ((await section(page, "camera").getAttribute("data-modified")) === null ? true : null));
+    return `Lights reset to the Dark look (top 3 W), mark and button gone; turntable 45 -> ${await inputValue(page, "Turntable")} degrees after the camera and pose reset`;
   });
 
   await check("an STL slicing edit shows the re-slicing state", async () => {
@@ -302,7 +302,8 @@ try {
     expect(await save.isEnabled(), "Save is not enabled");
     const meta = await text(page, ".photo-card .readout");
     photosTaken += 1;
-    expect(await page.locator(".photo-card .thumbs li").count() === photosTaken, "the thumbnail tray did not gain a photo");
+    // The tray shows once there is more than one photo to pick between.
+    expect(await page.locator(".photo-card .thumbs li").count() === (photosTaken > 1 ? photosTaken : 0), "the thumbnail tray is wrong");
     expect(sawProgress && sawEta, `progress bar seen ${sawProgress}, time left seen ${sawEta}`);
     const download = page.waitForEvent("download");
     await save.click();
@@ -318,7 +319,7 @@ try {
     await until("cancelled", async () => ((await text(page, ".photo-card .state").catch(() => "")) === "Cancelled" ? true : null));
     expect(await page.getByRole("button", { name: "Save" }).count() === 0, "Save is offered for a cancelled photo");
     expect(await page.locator(".topbar .photo").isEnabled(), "PHOTO stays disabled after a cancel");
-    expect(await page.locator(".photo-card .thumbs li").count() === photosTaken, "a cancelled photo reached the tray");
+    expect(await page.locator(".photo-card .thumbs li").count() === (photosTaken > 1 ? photosTaken : 0), "a cancelled photo reached the tray");
     return `Finish now was enabled mid-run: ${finish}; card shows "Cancelled", no Save, PHOTO enabled again, tray still ${photosTaken}`;
   });
 
@@ -329,8 +330,8 @@ try {
     await page.getByRole("button", { name: "Finish now" }).click();
     await until("done", async () => ((await text(page, ".photo-card .state").catch(() => "")) === "Done" ? true : null), 5000);
     photosTaken += 1;
-    const lines = (await page.locator(".photo-card .readout").allInnerTexts()).join(" | ");
-    expect(/\d+ of \d+ samples/.test(lines) && lines.includes("Finished early."), `the card reads "${lines}" after Finish now`);
+    const lines = (await page.locator(".photo-card :is(.readout, .hint)").allInnerTexts()).join(" | ");
+    expect(/\d+ of \d+ samples/.test(lines) && lines.includes("Finished early"), `the card reads "${lines}" after Finish now`);
     return `done ${((Date.now() - started) / 1000).toFixed(1)} s after Finish now, tray holds ${await page.locator(".photo-card .thumbs li").count()}; the card reads "${lines}"`;
   });
 
@@ -394,7 +395,7 @@ try {
   await ready(page, "bracket.stl");
 
   await check("every control in the rail is reachable with the Tab key", async () => {
-    for (const id of ["photo", "filament", "lights", "camera", "pose", "world", "props", "part", "setup", "agent"]) await openSection(page, id);
+    for (const id of ["look", "photo", "filament", "lights", "camera", "world", "props", "part", "setup", "agent"]) await openSection(page, id);
     await page.evaluate(() => {
       for (const d of document.querySelectorAll("details.light, details.fold")) d.setAttribute("open", "");
     });

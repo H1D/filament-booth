@@ -1,4 +1,4 @@
-import { useEffect, useId, useReducer, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useReducer, useRef, useState } from "react";
 import { BOUNDS, deg, m, type PropShape, type StudioProp } from "../document";
 import { PROP_DEFAULTS, addProp, patchProp, removeProp } from "../edits";
 import { hexToLinear, linearToHex } from "./color";
@@ -6,6 +6,7 @@ import { ColorField, Fold, Group, Note, Scope, Slider, Switch } from "./controls
 import { describeError, useDoc, useEdit, useHost } from "./hooks";
 import { Icon } from "./icons";
 import { linear, type Mapping } from "./mappings";
+import { revealOnClick } from "./reveal";
 
 const LOCATION = linear(BOUNDS.propLocation);
 const ROTATION = linear(BOUNDS.propRotationDeg);
@@ -108,8 +109,9 @@ export function PropsPanel() {
 
 function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: boolean; onImport: () => void }) {
   const edit = useEdit();
-  const { booth } = useHost();
+  const { booth, ui } = useHost();
   const ref = useRef<HTMLDetailsElement>(null);
+  const reveal = useMemo(() => revealOnClick(), []);
   const patch = (p: PropPatch) => { edit(patchProp(prop.id, p)); };
   const label = prop.name || "Unnamed prop";
   const scope = prop.name || "Prop";
@@ -124,18 +126,12 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
   }, [startOpen]);
 
   return (
-    <details className="light" ref={ref} open={startOpen} data-off={!prop.on || undefined} data-prop={prop.id}>
-      <summary>
+    <div className="light-wrap prop-wrap">
+    <details className="light" ref={ref} open={startOpen} data-off={!prop.on || undefined} data-prop={prop.id} {...reveal.details}>
+      <summary {...reveal.summary}>
         <Icon name="chevron" />
         <span className="light-name">{label}</span>
         <span className="light-meta">{loaded ? SHAPE_LABELS[prop.shape] : "not loaded"}</span>
-        <Scope name={scope}>
-          <Switch label="On" bare checked={prop.on} onChange={(on) => { patch({ on }); }} />
-          <button type="button" className="icon-btn" aria-label={`${scope}: Delete`} title="Delete this prop"
-            onClick={(e) => { e.preventDefault(); e.stopPropagation(); edit(removeProp(prop.id)); }}>
-            <Icon name="remove" />
-          </button>
-        </Scope>
       </summary>
       <Scope name={scope}>
         <div className="light-body">
@@ -147,8 +143,8 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
           )}
           <div className="row">
             <label className="row-label" htmlFor={`name-${prop.id}`}>Name</label>
-            <input id={`name-${prop.id}`} type="text" className="text" value={prop.name} spellCheck={false}
-              aria-label={`${scope}: name`} onChange={(e) => { patch({ name: e.target.value }); }} />
+            <input id={`name-${prop.id}`} type="text" className="text" value={prop.name} spellCheck={false} data-app-undo=""
+              aria-label={`${scope}: name`} onChange={(e) => { const name = e.target.value; booth.continuous(() => { patch({ name }); }); }} />
           </div>
           <Axes title="Location" scope={scope} values={prop.location} mapping={LOCATION} unit="m" cast={m}
             hint="Where the prop's origin stands. Z is up from the floor."
@@ -184,6 +180,16 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
         </div>
       </Scope>
     </details>
+    <div className="light-quick">
+      <Scope name={scope}>
+        <Switch label="On" bare checked={prop.on} onChange={(on) => { patch({ on }); }} />
+      </Scope>
+      <button type="button" className="icon-btn" aria-label={`${scope}: Delete`}
+        onClick={() => { edit(removeProp(prop.id)); ui.toast(`Removed ${label}.`); }}>
+        <Icon name="remove" />
+      </button>
+    </div>
+    </div>
   );
 }
 
@@ -197,13 +203,13 @@ function Axes<T extends number>({ title, bare, scope, values, mapping, unit, res
   cast: (v: number) => T; hint?: string; onChange: (next: [T, T, T]) => void;
 }) {
   const sliders = AXES.slice(0, count).map(([axis, i]) => (
-    <Slider key={axis} label={axis} unit={unit} mapping={mapping} value={values[i]} defaultValue={reset} hint={hint}
+    <Slider key={axis} label={axis} unit={unit} mapping={mapping} value={values[i]} defaultValue={reset}
       onChange={(v) => {
         const next: [T, T, T] = [values[0], values[1], values[2]];
         next[i] = cast(v);
         onChange(next);
       }} />
   ));
-  const scoped = <Scope name={`${scope}: ${title}`}>{sliders}</Scope>;
+  const scoped = <Scope name={`${scope}: ${title}`}>{sliders}{hint === undefined ? null : <p className="hint">{hint}</p>}</Scope>;
   return bare ? scoped : <Group title={title}>{scoped}</Group>;
 }

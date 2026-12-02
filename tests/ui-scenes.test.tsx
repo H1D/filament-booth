@@ -49,7 +49,8 @@ const nameInput = (c: HTMLElement): HTMLInputElement => {
 test("add, rename, switch and remove scenes from the panel", () => {
   const { booth } = boothWith();
   const { container } = mount(booth);
-  expect(sceneButtons(container).map((b) => b.textContent)).toEqual(["Scene 1"]);
+  // With one scene there is nothing to switch between, so no scene chips show.
+  expect(sceneButtons(container)).toEqual([]);
   // With one scene there is nothing to name, remove or render together, so only Add scene shows.
   expect(container.querySelector("button.remove-scene")).toBeNull();
   expect(container.querySelector("#scene-name")).toBeNull();
@@ -83,7 +84,7 @@ test("a refused name lands in the notice", () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, "Scene 1");
     field.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
   });
-  expect(ui.state.get().notice).toMatch(/another scene is called Scene 1/);
+  expect(ui.state.get().notice).toMatch(/another scene is called Scene 1/i);
   expect(booth.scenes[1].name).toBe("Scene 2");
 });
 

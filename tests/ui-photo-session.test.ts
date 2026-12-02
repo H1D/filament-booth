@@ -123,7 +123,7 @@ describe("PhotoSession", () => {
     expect(revoked).toEqual(["u1", "u2"]);
   });
 
-  test("show picks a thumbnail, dismiss clears the view but keeps the tray, dispose revokes everything", () => {
+  test("show picks a thumbnail, dismiss puts the card away and reopen brings back the same photo, dispose revokes everything", () => {
     const runs: ScriptedRun[] = [];
     const revoked: string[] = [];
     const session = new PhotoSession(() => { const r = new ScriptedRun(); runs.push(r); return r; }, {
@@ -140,8 +140,11 @@ describe("PhotoSession", () => {
     session.show(999);
     expect(session.state.get().shownId).toBe(a.id);
     session.dismiss();
-    expect(session.state.get().shownId).toBeNull();
+    expect(session.state.get().open).toBe(false);
     expect(session.state.get().shots).toHaveLength(2);
+    session.reopen();
+    expect(session.state.get().open).toBe(true);
+    expect(session.state.get().shownId).toBe(a.id);
     session.dispose();
     expect(revoked.sort()).toEqual(["u1", "u2"]);
     expect(session.state.get().shots).toHaveLength(0);

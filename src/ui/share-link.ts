@@ -15,6 +15,7 @@ export function useShareLink(): { copy: () => Promise<void>; copied: boolean } {
       setCopied(true);
       setTimeout(() => { setCopied(false); }, 1800);
       ui.setNotice(null);
+      ui.toast("Link copied. It holds every setting; whoever opens it drops in the same model file.", { undo: false });
     } catch (e) {
       ui.setNotice(`Could not copy the share link. ${describeError(e)}`);
     }

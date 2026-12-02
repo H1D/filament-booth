@@ -35,6 +35,8 @@ export interface SessionState {
   readonly shots: readonly Shot[];
   /** The shot on show in the card, or null. */
   readonly shownId: number | null;
+  /** The card is up. Close puts it away; a new photo or reopen() brings it back. */
+  readonly open: boolean;
   /** The newest photo of each scene. Not bounded by MAX_SHOTS: it is what "download all" saves. */
   readonly byScene: ReadonlyMap<string, Photo>;
   /** Scenes waiting for their photo, in order, after the one rendering now. Empty with no queue. */
@@ -58,7 +60,7 @@ const browserUrls: UrlApi = {
   revoke: (url) => { URL.revokeObjectURL(url); },
 };
 
-const EMPTY: SessionState = { run: { phase: "idle" }, shots: [], shownId: null, byScene: new Map(), queued: [], sceneId: null, batchSize: 0 };
+const EMPTY: SessionState = { run: { phase: "idle" }, shots: [], shownId: null, open: false, byScene: new Map(), queued: [], sceneId: null, batchSize: 0 };
 
 export class PhotoSession {
   readonly state = new Store<SessionState>(EMPTY);
@@ -109,13 +111,13 @@ export class PhotoSession {
     try {
       run = this.#start(sceneId);
     } catch (e) {
-      this.state.set({ ...this.state.get(), run: { phase: "failed", message: e instanceof Error ? e.message : String(e) }, sceneId: null });
+      this.state.set({ ...this.state.get(), run: { phase: "failed", message: e instanceof Error ? e.message : String(e) }, open: true, sceneId: null });
       this.#next();
       return null;
     }
     this.#detach();
     this.#run = run;
-    this.state.set({ ...this.state.get(), run: { phase: "running", progress: { state: "preparing", message: "Starting" } }, sceneId: sceneId ?? this.#activeScene() });
+    this.state.set({ ...this.state.get(), run: { phase: "running", progress: { state: "preparing", message: "Starting" } }, open: true, sceneId: sceneId ?? this.#activeScene() });
     this.#stopListening = run.onProgress((p) => { this.#onProgress(run, p); });
     // The result promise also settles on cancel. Its outcome arrives through onProgress, so this only keeps a rejection from going unhandled.
     run.result.then(
@@ -147,13 +149,21 @@ export class PhotoSession {
 
   show(id: number): void {
     const s = this.state.get();
-    if (s.shots.some((shot) => shot.id === id)) this.state.set({ ...s, shownId: id });
+    if (s.shots.some((shot) => shot.id === id)) this.state.set({ ...s, shownId: id, open: true });
   }
 
-  /** Closes the card's current view. The thumbnails stay. */
+  /** Puts the card away. The photos stay, and reopen() shows the newest again. */
   dismiss(): void {
     if (this.running) return;
-    this.state.set({ ...this.state.get(), run: { phase: "idle" }, shownId: null });
+    this.state.set({ ...this.state.get(), run: { phase: "idle" }, open: false });
+  }
+
+  /** Brings the card back with the photo it last showed, or the newest. */
+  reopen(): void {
+    const s = this.state.get();
+    if (s.shots.length === 0) return;
+    const shownId = s.shownId !== null && s.shots.some((shot) => shot.id === s.shownId) ? s.shownId : s.shots[s.shots.length - 1].id;
+    this.state.set({ ...s, shownId, open: true });
   }
 
   dispose(): void {
@@ -217,6 +227,6 @@ export class PhotoSession {
     const dropped = all.splice(0, Math.max(0, all.length - MAX_SHOTS));
     for (const old of dropped) this.#urls.revoke(old.url);
     const byScene = s.sceneId === null ? s.byScene : new Map(s.byScene).set(s.sceneId, photo);
-    this.state.set({ ...s, run: { phase: "idle" }, shots: all, shownId: shot.id, byScene, sceneId: null });
+    this.state.set({ ...s, run: { phase: "idle" }, shots: all, shownId: shot.id, open: true, byScene, sceneId: null });
   }
 }

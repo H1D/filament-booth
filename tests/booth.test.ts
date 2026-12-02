@@ -1085,7 +1085,8 @@ describe("dispose", () => {
     await untilCalls(rig, 1);
     rig.booth.update((d) => { d.camera.fStop = 4; });
     rig.booth.dispose();
-    expect(rig.storage.writes).toHaveLength(1);
+    // One save of the document; the other write is the name of the file being opened, for "Reopen" next visit.
+    expect(rig.storage.writes.filter((w) => w.includes('"camera"'))).toHaveLength(1);
     expect(rig.print.disposed).toBe(true);
     const call = lastCall(rig);
     if (call.src === null) throw new Error("expected an open call");
@@ -1202,5 +1203,17 @@ describe("undo and redo", () => {
     expect(rig.booth.canUndo).toBe(true);
     await openPart(rig, binaryStl());
     expect(rig.booth.canUndo).toBe(false);
+  });
+});
+
+describe("the last part", () => {
+  test("is remembered by name and hash once a file opens, for a later visit to reopen", async () => {
+    const rig = setup();
+    expect(rig.booth.lastPart).toBeNull();
+    await openPart(rig, binaryStl("bracket.stl"));
+    expect(rig.booth.lastPart?.name).toBe("bracket.stl");
+    const again = new Booth({ storage: rig.storage, print: new FakePrint(), takePhoto: () => stubRun });
+    expect(again.lastPart?.name).toBe("bracket.stl");
+    expect(await again.lastPartFile()).toBeNull();
   });
 });

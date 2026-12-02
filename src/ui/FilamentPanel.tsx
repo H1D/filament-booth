@@ -50,7 +50,14 @@ export function FilamentPanel() {
         hint={f.presetId !== null && !FILAMENT_PRESETS[f.presetId].calibrated
           ? "Colour, finish and gloss of a real filament. This one is an estimate, not yet matched to a photo."
           : "Colour, finish and gloss of a real filament."}
-        onChange={(id) => { edit(applyFilamentPreset(id)); }} />
+        onChange={(id) => {
+          // A colour picked by hand is the user's, not the material's: it stays when the material changes.
+          const own = f.presetId === null || f.recipe.colorHex !== FILAMENT_PRESETS[f.presetId].recipe.colorHex ? f.recipe.colorHex : null;
+          edit((d) => {
+            applyFilamentPreset(id)(d);
+            if (own !== null) d.filament.recipe.colorHex = own;
+          });
+        }} />
       <ColorField label="Colour" value={f.recipe.colorHex} onChange={(hex) => { setRecipe((r) => { r.colorHex = hex; }); }} />
       <Slider label="Gloss" mapping={GLOSS} value={f.gloss} defaultValue={DEFAULT_GLOSS}
         hint="Matte to shiny. The middle is the material as measured."

@@ -50,7 +50,7 @@ export function ScenesPanel() {
   return (
     <section className="scene-strip" aria-label="Scenes">
       <div className="scene-row">
-        <ul className="scenes" aria-label="Scenes">
+        {many ? <ul className="scenes" aria-label="Scenes">
           {scenes.map((scene) => {
             const state = scene.id === rendering ? "rendering"
               : queued.includes(scene.id) ? "queued"
@@ -69,7 +69,7 @@ export function ScenesPanel() {
               </li>
             );
           })}
-        </ul>
+        </ul> : null}
         <button type="button" className="btn quiet add-scene" aria-describedby="scene-hint"
           onClick={() => { attempt(() => { booth.addScene(); }); }}>
           <Icon name="plus" />Add scene
@@ -80,8 +80,8 @@ export function ScenesPanel() {
         <div className="scene-tools">
           <div className="row">
             <label className="row-label" htmlFor="scene-name">Name</label>
-            {/* Keyed by scene, so switching scenes resets the draft. A refused name stays in the box with the notice. */}
-            <input key={active.id} id="scene-name" type="text" className="text" spellCheck={false} defaultValue={active.name} maxLength={60}
+            {/* Keyed by scene and name, so switching scenes or undoing a rename resets the draft. A refused name stays in the box with the notice. */}
+            <input key={`${active.id}:${active.name}`} id="scene-name" type="text" className="text" spellCheck={false} defaultValue={active.name} maxLength={60}
               onBlur={(e) => { if (e.target.value !== active.name) attempt(() => { booth.renameScene(active.id, e.target.value); }); }}
               onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
           </div>

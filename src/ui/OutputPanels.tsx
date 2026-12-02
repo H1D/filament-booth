@@ -1,14 +1,14 @@
 import {
-  AGX_LOOKS, BOUNDS, LOOK_IDS, OPTICS_PRESET_IDS, REST_FACES, deg,
-  type AgxLook, type FilmOptics, type LookId, type OpticsPresetId, type Pose,
+  AGX_LOOKS, BOUNDS, OPTICS_PRESET_IDS, REST_FACES, deg,
+  type AgxLook, type FilmOptics, type OpticsPresetId, type Pose,
 } from "../document";
-import { applyLook, applyOpticsPreset } from "../edits";
-import { ASPECT_PRESETS, LOOK_PRESETS, OPTICS_PRESETS } from "../presets";
+import { applyOpticsPreset } from "../edits";
+import { ASPECT_PRESETS, OPTICS_PRESETS } from "../presets";
 import { Fold, Group, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
 import { linear, logarithmic } from "./mappings";
-import { useDoc, useEdit, useLookModified, useScene } from "./hooks";
+import { useDoc, useEdit, useScene } from "./hooks";
 import { Icon } from "./icons";
-import { DEFAULTS, formatDuration, isSame, titleCase } from "./model";
+import { DEFAULTS, QUALITY_LEVELS, formatDuration, isSame, titleCase } from "./model";
 
 const TURNTABLE = linear(BOUNDS.turntableDeg);
 const LONG_EDGE = linear(BOUNDS.longEdgePx);
@@ -38,17 +38,11 @@ const FACE_LABELS: Record<Pose["restFace"], string> = {
 };
 const FACES: Option<Pose["restFace"]>[] = REST_FACES.map((value) => ({ value, label: FACE_LABELS[value] }));
 const CONTRASTS: Option<AgxLook>[] = AGX_LOOKS.map((value) => ({ value, label: titleCase(value) }));
-const LOOKS: Option<LookId>[] = LOOK_IDS.map((id) => ({ value: id, label: LOOK_PRESETS[id].label }));
 
-/** Named quality levels over the sample count. A count between them shows no level picked. */
-export const QUALITY_LEVELS = [
-  { value: "16", label: "Draft" }, { value: "32", label: "Standard" }, { value: "128", label: "High" }, { value: "512", label: "Best" },
-] as const satisfies readonly Option<string>[];
 
 // ---- shape ------------------------------------------------------------------------
 
 type Aspect = { w: number; h: number };
-const ASPECTS: Option<string>[] = ASPECT_PRESETS.map((a) => ({ value: a.label, label: a.label }));
 
 /** The preset whose ratio matches, in either orientation. */
 function presetOf(aspect: Aspect): string | null {
@@ -96,35 +90,40 @@ export function PhotoPanel() {
   const { output } = doc;
   const { film } = useScene();
   const edit = useEdit();
-  const lookModified = useLookModified();
   const aspect = presetOf(output.aspect);
-  const quality = QUALITY_LEVELS.find((q) => Number(q.value) === output.samples)?.value ?? null;
+  const quality = QUALITY_LEVELS.find((q) => Number(q.value) === output.samples) ?? null;
+  const square = output.aspect.w === output.aspect.h;
+  const portrait = output.aspect.h > output.aspect.w;
+  const limit = output.timeLimitS === 0 ? "no time limit" : `the ${formatDuration(output.timeLimitS, true)} limit`;
+  // Each chip reads as the frame it gives now: in a portrait frame 3:2 is 2:3.
+  const shapes: Option<string>[] = ASPECT_PRESETS.map((p) => {
+    if (square || p.w === p.h) return { value: p.label, label: p.label };
+    const long = Math.max(p.w, p.h), short = Math.min(p.w, p.h);
+    return { value: p.label, label: portrait ? `${short}:${long}` : `${long}:${short}` };
+  });
 
   return (
     <>
-      <div className="look-row">
-        <Segmented label="Look" value={doc.lookBase} options={LOOKS} marked={lookModified ? doc.lookBase : null}
-          hint={lookModified ? "Sets lights, backdrop and world together. Yours differ from this look now." : "Sets lights, backdrop and world together."}
-          onChange={(id) => { edit(applyLook(id)); }} />
-      </div>
-
       <div className="shape-row">
-        <Segmented label="Shape" value={aspect} options={ASPECTS}
-          hint={`${aspect ?? `${output.aspect.w}:${output.aspect.h}`} ${orientation(output.aspect)}, ${film.width} by ${film.height} px.`}
+        <Segmented label="Shape" value={aspect} options={shapes}
+          hint={`${orientation(output.aspect)}, ${film.width} by ${film.height} px.`.replace(/^./, (c) => c.toUpperCase())}
           onChange={(label) => { edit((d) => { d.output.aspect = applyAspect(label, d.output.aspect); }); }} />
-        <button type="button" className="btn rotate-frame" disabled={output.aspect.w === output.aspect.h}
-          aria-label="Rotate the frame between portrait and landscape"
-          onClick={() => { edit((d) => { d.output.aspect = { w: d.output.aspect.h, h: d.output.aspect.w }; }); }}>
-          <Icon name="rotate" />Rotate
-        </button>
+        {square ? null : (
+          <button type="button" className="btn rotate-frame"
+            onClick={() => { edit((d) => { d.output.aspect = { w: d.output.aspect.h, h: d.output.aspect.w }; }); }}>
+            <Icon name="rotate" />{portrait ? "Make landscape" : "Make portrait"}
+          </button>
+        )}
       </div>
 
-      <Segmented label="Quality" value={quality} options={QUALITY_LEVELS}
-        hint={`${output.samples} samples. Higher is cleaner and takes longer.`}
+      <Segmented label="Quality" value={quality?.value ?? null} options={QUALITY_LEVELS}
+        hint={`${quality === null ? `Custom, ${output.samples} samples` : `${output.samples} samples`}. High takes 4 times as long, Best 16. Stops at ${limit}.`}
         onChange={(v) => { edit((d) => { d.output.samples = Number(v); }); }} />
 
       <Slider label="Long edge" unit="px" mapping={LONG_EDGE} value={output.longEdgePx} defaultValue={DEFAULTS.output.longEdgePx}
-        hint="1600 px suits a marketplace listing; go larger for print."
+        hint={output.longEdgePx > 4000
+          ? "The photo's longer side. This large takes much longer."
+          : "The photo's longer side. 1600 px suits a listing."}
         onChange={(v) => { edit((d) => { d.output.longEdgePx = v; }); }} />
 
       <Switch label="Transparent background" checked={output.transparentBackground}

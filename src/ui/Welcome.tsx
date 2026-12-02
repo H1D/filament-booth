@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, type MouseEvent, type PointerEvent } from "react";
 import type { Booth } from "../booth";
 import { useFileDrop } from "./file-drop";
+import { SAMPLE } from "./stage-actions";
 import { ACCEPTED_FILES } from "./TopBar";
 import { Icon, Mark } from "./icons";
 import avif from "./media/welcome.avif";
@@ -24,6 +25,7 @@ const COPY = {
   body: "Drop an STL or G-code to build the print bead by bead and path trace a studio photo. Everything runs locally on your device.",
   enter: "Enter the booth",
   open: "Open a file",
+  sample: "Try a sample",
   alt: "Macro photo of an orange 3D-printed Benchy showing individual layer lines",
 } as const;
 
@@ -76,6 +78,14 @@ export function Welcome({ booth, onClose }: { booth: Booth; onClose: () => void 
           <button type="button" className="btn primary welcome-cta" onClick={close}>{COPY.enter}</button>
           <button type="button" className="btn welcome-file" onClick={() => { picker.current?.click(); }}>
             <Icon name="open" />{COPY.open}
+          </button>
+          <button type="button" className="btn quiet welcome-sample" onClick={() => {
+            close();
+            void fetch(SAMPLE.url).then(async (res) => {
+              if (res.ok) await booth.open(new File([await res.blob()], SAMPLE.name));
+            }, () => {});
+          }}>
+            <Icon name="sample" />{COPY.sample}
           </button>
         </div>
       </div>

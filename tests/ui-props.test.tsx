@@ -181,11 +181,11 @@ describe("a prop's controls", () => {
     expect(container.querySelector('details[data-prop="prop-1"]')?.hasAttribute("data-off")).toBe(true);
     expect(booth.scene.props).toHaveLength(1);
 
-    const row = container.querySelector('details[data-prop="prop-2"]');
-    const del = row?.querySelector<HTMLButtonElement>('button[aria-label="Plane: Delete"]');
+    const del = container.querySelector<HTMLButtonElement>('button[aria-label="Plane: Delete"]');
     act(() => { del?.click(); });
     expect(booth.doc.props.map((p) => p.id)).toEqual(["prop-1"]);
-    // Delete sits in the summary: it must not also toggle the row.
+    // Delete sits beside the summary, not in it, so it is not a control inside a control.
+    expect(del?.closest("summary")).toBeNull();
     expect(container.querySelector('details[data-prop="prop-2"]')).toBeNull();
   });
 

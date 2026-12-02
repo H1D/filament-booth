@@ -76,15 +76,16 @@ export function agentControl(
 }
 
 /**
- * Keeps the photos Download all saves in step with the booth: a removed
- * scene's photo goes, and a different part (an open or a re-slice) drops them
- * all, since they show a part that is no longer there.
+ * Keeps the photos Download all saves in step with the booth: a different part
+ * (an open or a re-slice) drops them all, since they show a part that is no
+ * longer there. A removed scene keeps its photo, so undoing the removal brings
+ * both back; the panel only lists scenes that exist.
  */
 export function connectPhotos(booth: Booth, photos: PhotoSession): () => void {
   let part = booth.scene.part?.mesh;
   return booth.subscribe(() => {
     const now = booth.scene.part?.mesh;
-    photos.keepScenePhotos(now === part ? booth.scenes.map((s) => s.id) : []);
+    if (now !== part) photos.keepScenePhotos([]);
     part = now;
   });
 }

@@ -4,7 +4,7 @@ import { addLight, patchLight, removeLight, type LightPatch } from "../edits";
 import { kelvinToRgb } from "../scene";
 import { kelvinTrack, hexToLinear, linearToHex, nearestKelvin } from "./color";
 import { ColorField, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
-import { linear } from "./mappings";
+import { clamp, linear, parseTyped } from "./mappings";
 import { useDoc, useEdit, useHost } from "./hooks";
 import { Icon } from "./icons";
 import { lookLight } from "./model";
@@ -86,7 +86,7 @@ function LightRow({ light, base, startOpen }: { light: StudioLight; base: LookId
       <summary {...reveal.summary}>
         <Icon name="chevron" />
         <span className="light-name">{light.name || "Unnamed light"}</span>
-        <span className="light-meta">{light.on ? summary : "off"}</span>
+        <span className="light-meta">{!light.on ? "off" : light.kind === "area" ? "" : summary}</span>
       </summary>
       <Scope name={light.name || "Light"}>
         <div className="light-body">
@@ -143,9 +143,12 @@ function LightRow({ light, base, startOpen }: { light: StudioLight; base: LookId
         </div>
       </Scope>
     </details>
-    <Scope name={light.name || "Light"}>
-      <Switch label="On" bare checked={light.on} onChange={(on) => { patch({ on }); }} />
-    </Scope>
+    <div className="light-quick">
+      {light.kind === "area" ? <PowerField light={light} onChange={(w) => { patch({ powerW: watts(w) }); }} /> : null}
+      <Scope name={light.name || "Light"}>
+        <Switch label="On" bare checked={light.on} onChange={(on) => { patch({ on }); }} />
+      </Scope>
+    </div>
     </div>
   );
 }
@@ -169,6 +172,28 @@ function LightColorControls({ light, onColor }: { light: StudioLight; onColor: (
           }} />
       )}
     </>
+  );
+}
+
+/** A softbox's power, typed straight into its row: the one number people change most. */
+function PowerField({ light, onChange }: { light: Extract<StudioLight, { kind: "area" }>; onChange: (w: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    const n = parseTyped(draft);
+    setDraft(null);
+    if (Number.isFinite(n) && draft.trim() !== "") onChange(clamp(n, POWER.limits.min, POWER.limits.max));
+  };
+  return (
+    <span className="num light-power">
+      <input type="text" inputMode="decimal" autoComplete="off" spellCheck={false} data-app-undo=""
+        data-editing={draft === null ? undefined : ""}
+        aria-label={`${light.name || "Light"}: power in watts`} value={draft ?? formatWatts(light.powerW)}
+        onFocus={(e) => { e.currentTarget.select(); }}
+        onChange={(e) => { setDraft(e.target.value); }} onBlur={commit}
+        onKeyDown={(e) => { if (e.key === "Enter") commit(); else if (e.key === "Escape") setDraft(null); }} />
+      <span className="num-affix" aria-hidden="true">W</span>
+    </span>
   );
 }
 
