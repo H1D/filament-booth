@@ -1,7 +1,6 @@
 import { AgentPanel } from "./AgentPanel";
 import { CameraPanel } from "./CameraPanel";
 import { FilamentPanel } from "./FilamentPanel";
-import { LightsPanel } from "./LightsPanel";
 import { LookPanel } from "./LookPanel";
 import { PhotoPanel } from "./OutputPanels";
 import { useUi } from "./hooks";
@@ -25,7 +24,6 @@ export function Rail() {
       <Section id="look" open><LookPanel /></Section>
       <Section id="photo" open><PhotoPanel /></Section>
       <Section id="filament" open><FilamentPanel /></Section>
-      <Section id="lights"><LightsPanel /></Section>
       <Section id="camera"><CameraPanel /></Section>
       <Section id="world"><WorldPanel /></Section>
       <Section id="props"><PropsPanel /></Section>

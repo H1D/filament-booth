@@ -67,7 +67,7 @@ async function lightPower(page: Page, id: string): Promise<number | null> {
 }
 
 async function expandLight(page: Page, id: string): Promise<void> {
-  await openSection(page, "lights");
+  await openSection(page, "look");
   const row = page.locator(`.light[data-light="${id}"]`);
   if ((await row.getAttribute("data-open")) === null) await row.locator(":scope > .disclosure-head .disclosure-toggle").click();
 }
@@ -127,12 +127,12 @@ try {
     const flagged = page.locator('fieldset[aria-label="Look"] .chip[data-marked]');
     await page.locator(".chip", { hasText: "Dark" }).click();
     await until("the Dark look", async () => ((await pickedLook(page)) === "dark" ? true : null));
-    const cleanAfterLook = (await flagged.count()) === 0 && (await section(page, "lights").getAttribute("data-modified")) === null;
+    const cleanAfterLook = (await flagged.count()) === 0 && (await section(page, "look").getAttribute("data-modified")) === null;
     expect(cleanAfterLook, "a freshly applied look is already marked modified");
     await expandLight(page, "top");
     await setNumber(page, "Top softbox: Power", "9");
     await until("the look chip to be flagged", async () => ((await flagged.count()) === 1 ? true : null));
-    const marked = await section(page, "lights").getAttribute("data-modified");
+    const marked = await section(page, "look").getAttribute("data-modified");
     const chip = await flagged.innerText();
     const hint = await text(page, 'fieldset[aria-label="Look"] .hint');
     expect(marked !== null && chip === "Dark" && /changed/.test(hint), `the lights section or the look chip is not marked: hint "${hint}"`);
@@ -140,12 +140,12 @@ try {
   });
 
   await check("resetting a section restores the look and clears the mark", async () => {
-    await sectionReset(page, "lights", "Lights").click();
-    await until("the mark to clear", async () => ((await section(page, "lights").getAttribute("data-modified")) === null ? true : null));
+    await sectionReset(page, "look", "Look and lights").click();
+    await until("the mark to clear", async () => ((await section(page, "look").getAttribute("data-modified")) === null ? true : null));
     const power = await lightPower(page, "top");
     expect(power === 3, `top light is ${power} W, the Dark look has 3 W`);
     expect(await page.locator('fieldset[aria-label="Look"] .chip[data-marked]').count() === 0, "the look is still flagged");
-    expect(await sectionReset(page, "lights", "Lights").count() === 0, "the reset button stays when nothing is modified");
+    expect(await sectionReset(page, "look", "Look and lights").count() === 0, "the reset button stays when nothing is modified");
 
     await openSection(page, "camera");
     await setNumber(page, "Turntable", "45");
@@ -229,7 +229,7 @@ try {
     await openSection(page, "camera");
     const before = await standIn(page);
     if (before === null) throw new Error("no readout");
-    await page.locator(".chip", { hasText: /^35$/ }).click();
+    await page.locator(".chip", { hasText: /^35\b/ }).click();
     const after = await until("the 35 mm camera", async () => {
       const r = await standIn(page);
       return r !== null && r.camera.focalMm === 35 ? r : null;
@@ -395,7 +395,7 @@ try {
   await ready(page, "bracket.stl");
 
   await check("every control in the rail is reachable with the Tab key", async () => {
-    for (const id of ["look", "photo", "filament", "lights", "camera", "world", "props", "part", "setup", "agent"]) await openSection(page, id);
+    for (const id of ["look", "photo", "filament", "camera", "world", "props", "part", "setup", "agent"]) await openSection(page, id);
     await page.evaluate(() => {
       for (const d of document.querySelectorAll("details.fold")) d.setAttribute("open", "");
       for (const b of document.querySelectorAll<HTMLButtonElement>(".light button[aria-expanded='false']")) b.click();
@@ -513,17 +513,19 @@ try {
     return `Cylinder and Cube added from the popover and it closed after each; location and rotation typed; segments only on the cylinder; off switch marks the row; battery.stl added, after a reload the note "${missing}" and importing the same file cleared it`;
   });
 
-  await check("Reset everything confirms in a native popover", async () => {
+  await check("Reset everything confirms in a modal dialog that starts on Keep", async () => {
     await openSection(page, "setup");
     await page.getByRole("button", { name: "Reset everything" }).first().click();
-    const open = await page.evaluate(() => document.querySelector(".confirm")?.matches(":popover-open") === true);
-    expect(open, "the confirmation is not an open popover");
+    const open = await page.evaluate(() => document.querySelector("dialog.confirm")?.matches("[open]:modal") === true);
+    expect(open, "the confirmation is not an open modal dialog");
+    const first = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
+    expect(first === "Keep my settings", `focus starts on "${first}"`);
     await page.locator(".confirm").getByRole("button", { name: "Reset everything" }).click();
     await until("samples back at 32", async () => ((await inputValue(page, "Samples")) === "32" ? true : null));
-    const closed = await page.evaluate(() => document.querySelector(".confirm")?.matches(":popover-open") === false);
-    expect(closed, "the popover stays open after confirming");
+    const closed = await page.evaluate(() => document.querySelector("dialog.confirm")?.hasAttribute("open") === false);
+    expect(closed, "the dialog stays open after confirming");
     expect((await standIn(page))?.hasPart === true, "the open part was dropped by the reset");
-    return "popover opened from the button, Reset everything restored samples to 32 and left the part open";
+    return "modal dialog opened on Keep my settings; Reset everything restored samples to 32 and left the part open";
   });
 
 

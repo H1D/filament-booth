@@ -9,7 +9,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./icons";
 import { revealOpened } from "./reveal";
 
-export function Disclosure({ className, open: wanted = false, heading, head, tools, children, bodyClassName, attrs, describedBy }: {
+export function Disclosure({ className, open: wanted = false, heading, head, tools, below, children, bodyClassName, attrs, describedBy }: {
   className: string;
   /** Open at first, and opened again whenever this turns true (an Agent link reveals its section). */
   open?: boolean;
@@ -19,6 +19,8 @@ export function Disclosure({ className, open: wanted = false, heading, head, too
   head: ReactNode;
   /** Controls to the right of the toggle, outside it. */
   tools?: ReactNode;
+  /** A line under the header row, outside the toggle, shown open or closed: a note about a quick control. */
+  below?: ReactNode;
   children: ReactNode;
   bodyClassName: string;
   attrs?: Readonly<Record<`data-${string}`, string | boolean | undefined>>;
@@ -53,6 +55,7 @@ export function Disclosure({ className, open: wanted = false, heading, head, too
         {heading === "h2" ? <h2>{toggle}</h2> : toggle}
         {tools}
       </div>
+      {below}
       <div id={id} className={bodyClassName} hidden={!open}>{children}</div>
     </div>
   );

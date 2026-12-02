@@ -80,6 +80,15 @@
  *     focus), row-order (Tab goes left to right along a row), parsing (no false slider note on a
  *     log slider, "12abc34" refused, the swatch clears a refused hex), undo-keeps (a toast's Undo
  *     keeps an edit made since) and phone-cover (nothing unseen covers the status line).
+ *
+ * VERSION 5 (after the round 4 council, before any round 5 change; round 4 was scored again with it):
+ *   - six more checks: slider-keys (every slider moves with the arrow keys), name-purity (no
+ *     button carries a message or a dangling comma in its name), stale-draft (refused text goes
+ *     when the value changes another way), safe-focus (focus after Undo is never on the button
+ *     that did the damage; Escape from an idle field puts the photo card away), orbit-said (moving
+ *     the view by keyboard is announced) and phone-width (no sideways scroll at 390, 360 and 320 px
+ *     against the screen width; phone-layout's own test is fooled by the widened mobile viewport).
+ *   - keyboard-landing accepts a modal dialog, as well as a popover, as a confirmation that took focus.
  * Writes report.json, report.md and screenshots to tools/ui/out/usability/<label>/.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -243,10 +252,7 @@ export const TASKS: readonly Task[] = [
     words: ["top", "light", "off", "switch", "lamp", "softbox", "on"],
     done: `return ${TOP}?.on === false;`,
     essential: { points: 1 },
-    path: [
-      { do: "click", by: { summary: "Lights" } },
-      { do: "click", by: { role: "switch", name: /^Top softbox: On/ } },
-    ],
+    path: [{ do: "click", by: { role: "switch", name: /^Top softbox: On/ } }],
   },
   {
     id: "light-brighter", goal: "Make the top light twice as bright (25 W).", start: "loaded",
@@ -254,7 +260,6 @@ export const TASKS: readonly Task[] = [
     done: `return ${TOP}?.powerW === 25;`,
     essential: { points: 1, chars: 3 },
     path: [
-      { do: "click", by: { summary: "Lights" } },
       { do: "type", by: { role: "textbox", name: /^Top softbox: power in watts/ }, text: "25", enter: true },
     ],
   },
@@ -265,7 +270,7 @@ export const TASKS: readonly Task[] = [
     essential: { points: 1 },
     path: [
       { do: "click", by: { summary: "Camera" } },
-      { do: "click", by: { role: "radio", name: "50", exact: true } },
+      { do: "click", by: { role: "radio", name: /^50\b/ } },
     ],
   },
   {
@@ -281,7 +286,7 @@ export const TASKS: readonly Task[] = [
     words: ["reset", "restore", "back", "default", "lights", "light", "undo", "revert"],
     done: `return extra.canon(booth.doc.studio.lights) === extra.lookLights;`,
     essential: { points: 1 },
-    path: [{ do: "click", by: { role: "button", name: "Reset Lights" } }],
+    path: [{ do: "click", by: { role: "button", name: /^Reset (Lights|Look)/ } }],
   },
   {
     id: "undo-mistake", goal: "You just made the background black by mistake. Undo that last change.", start: "loaded",
@@ -1493,7 +1498,7 @@ async function checkOverwriteWide(): Promise<Check> {
     await page.evaluate(() => { window.booth.update((d) => { const t = d.studio.lights.find((l) => l.kind === "area"); if (t !== undefined && t.kind === "area") t.powerW = 33 as never; }); });
     await page.waitForTimeout(150);
     before = await visibleLines(page);
-    const reset = await visibleOne(page, { role: "button", name: /^Reset Lights/ });
+    const reset = await visibleOne(page, { role: "button", name: /^Reset (Lights|Look)/ });
     if (reset !== null) {
       await reset.click();
       await page.waitForTimeout(250);
@@ -1633,7 +1638,10 @@ async function checkKeyboardLanding(): Promise<Check> {
       await resetAll.focus();
       await page.keyboard.press("Enter");
       await page.waitForTimeout(250);
-      const inside = await page.evaluate(() => document.activeElement?.closest("[popover]") !== null && document.activeElement?.closest("[popover]")?.matches(":popover-open") === true);
+      const inside = await page.evaluate(() => {
+        const box = document.activeElement?.closest("[popover], dialog");
+        return box !== null && box !== undefined && (box.matches(":popover-open") || box.matches("dialog[open]"));
+      });
       if (inside) { score += 0.25; notes.push(`the Reset everything confirmation takes focus (${await focusName(page)})`); } else notes.push("the Reset everything confirmation leaves focus behind it");
       await page.keyboard.press("Escape");
     }
@@ -1781,6 +1789,200 @@ async function checkPhoneCover(): Promise<Check> {
   }
 }
 
+
+// ---- version 5 checks ------------------------------------------------------------------
+
+/** Every slider in the rail moves with the arrow keys, as a keyboard or screen reader user drives it. */
+async function checkSliderKeys(page: Page): Promise<Check> {
+  const ranges = page.locator(".rail input[type=range]:not(:disabled)");
+  const n = await ranges.count();
+  const stuck: string[] = [];
+  let tried = 0;
+  for (let i = 0; i < n; i++) {
+    const r = ranges.nth(i);
+    if (!(await r.isVisible())) continue;
+    tried++;
+    const name = (await r.getAttribute("aria-label")) ?? "?";
+    const before = await r.getAttribute("aria-valuetext");
+    await r.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForTimeout(30);
+    let after = await r.getAttribute("aria-valuetext");
+    if (after === before) {
+      // At the top end, the other way must move it.
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("ArrowLeft");
+      await page.waitForTimeout(30);
+      after = await r.getAttribute("aria-valuetext");
+    }
+    if (after === before) stuck.push(name);
+    await page.keyboard.press("Control+z").catch(() => {});
+  }
+  return { id: "slider-keys", score: tried === 0 ? 1 : 1 - stuck.length / tried, detail: `${stuck.length} of ${tried} sliders do not move with the arrow keys${stuck.length ? `: ${stuck.slice(0, 5).join(", ")}` : ""}`, data: stuck };
+}
+
+/** A toggle or button is named by its own words, not by an error or note that happens to sit inside it. */
+async function checkNamePurity(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let score = 0;
+  try {
+    await loadPart(page);
+    await ensureOpen(page, "Lights");
+    const power = await openUntilVisible(page, { role: "textbox", name: /^Top softbox: power/i });
+    if (power !== null) {
+      await power.fill("999999");
+      await power.press("Enter");
+      await page.waitForTimeout(200);
+    }
+    const r = await page.evaluate(() => {
+      const bad: string[] = [];
+      for (const b of document.querySelectorAll(".rail button")) {
+        if (b.querySelector("p, [role=alert], [role=status]") !== null) bad.push((b.textContent ?? "").trim().slice(0, 40));
+        const text = (b.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (/[,:]\s*$/.test(text)) bad.push(`"${text}" ends in punctuation`);
+      }
+      return bad;
+    });
+    score = r.length === 0 ? 1 : Math.max(0, 1 - 0.25 * r.length);
+    notes.push(r.length === 0 ? "no button carries a message or a dangling comma in its name" : r.slice(0, 4).join("; "));
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "name-purity", score, detail: notes.join("; ") };
+}
+
+/** Refused text does not outlive a value that changed another way (the slider, Undo, a reset). */
+async function checkStaleDraft(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  try {
+    await loadPart(page);
+    const edge = await openUntilVisible(page, { role: "textbox", name: /^Long edge value/ });
+    const range = page.getByRole("slider", { name: /^Long edge/ }).first();
+    if (edge !== null) {
+      of++;
+      await edge.fill("abc");
+      await edge.press("Enter");
+      await range.focus();
+      await page.keyboard.press("PageUp");
+      await page.waitForTimeout(200);
+      const box = await edge.inputValue();
+      const stale = box === "abc" || (await edge.getAttribute("aria-invalid")) === "true";
+      if (!stale) { got++; notes.push("moving the slider replaces refused text with the value"); } else notes.push(`after the slider moved the box still reads "${box}"`);
+    }
+    // Arrow keys in the field replace refused text and its error.
+    if (edge !== null) {
+      of++;
+      await edge.fill("abc");
+      await edge.press("Enter");
+      await edge.press("ArrowUp");
+      await page.waitForTimeout(150);
+      const stuck = (await visibleLines(page)).some((l) => /is not a number/.test(l));
+      if (!stuck) { got++; notes.push("an arrow key clears the error"); } else notes.push("the error stays after an arrow key set a value");
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "stale-draft", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** Focus after Undo never sits on the button that would do the damage again. */
+async function checkSafeFocus(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  try {
+    await loadPart(page);
+    // A scene removed and put back.
+    await page.getByRole("button", { name: "Add scene" }).click();
+    await page.waitForTimeout(150);
+    const remove = page.getByRole("button", { name: /^Remove/ }).filter({ hasNotText: "light" }).first();
+    if (await remove.count() > 0) {
+      of++;
+      await remove.focus();
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(250);
+      if (/^undo/i.test(await focusName(page))) await page.keyboard.press("Enter");
+      await page.waitForTimeout(300);
+      const at = await focusName(page);
+      if (!/remove|reset|delete/i.test(at) && at !== "the page") { got++; notes.push(`after a scene comes back, focus is on ${at}`); } else notes.push(`after a scene comes back, focus is on ${at}`);
+    }
+    // Escape from a field with nothing typed puts the photo card away.
+    await page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO }).click();
+    await page.getByRole("button", { name: /^Save/ }).first().waitFor({ timeout: 15000 });
+    const edge = await openUntilVisible(page, { role: "textbox", name: /^Long edge value/ });
+    if (edge !== null) {
+      of++;
+      await edge.focus();
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(250);
+      const shown = await page.locator(".photo-card").evaluate((e) => e.checkVisibility()).catch(() => false);
+      if (!shown) { got++; notes.push("Escape from an idle field puts the photo card away"); } else notes.push("Escape from an idle field leaves the photo card");
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "safe-focus", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** Moving the view by keyboard is said, as turning the part is. */
+async function checkOrbitSaid(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.evaluate(() => {
+      const seen: string[] = [];
+      (window as unknown as { __said: string[] }).__said = seen;
+      new MutationObserver((records) => {
+        for (const rec of records) {
+          const at = rec.target instanceof Element ? rec.target : rec.target.parentElement;
+          const host = at?.closest("[aria-live]:not([aria-live=off]), [role=status], [role=alert]");
+          if (host) seen.push((host.textContent ?? "").trim());
+        }
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await page.locator(".canvas-slot").focus();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await page.waitForTimeout(1200);
+    const said = await page.evaluate(() => (window as unknown as { __said: string[] }).__said);
+    const ok = said.some((t) => /\d+\s*°|degrees|above|higher|camera/i.test(t));
+    return { id: "orbit-said", score: ok ? 1 : 0, detail: ok ? `orbiting by keyboard is said: "${said.find((t) => /\d/.test(t))}"` : "orbiting by keyboard says nothing" };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** No sideways scroll on a phone, measured against the screen, not the widened layout viewport. */
+async function checkPhoneWidth(): Promise<Check> {
+  const notes: string[] = [];
+  let ok = 0, of = 0;
+  for (const width of [390, 360, 320]) {
+    const tab = await openTab({ name: "phone", width, height: 700, touch: true });
+    try {
+      await loadPart(tab.page);
+      of++;
+      const w = await tab.page.evaluate(() => Math.max(document.documentElement.scrollWidth, document.body.scrollWidth));
+      if (w <= width + 1) ok++; else notes.push(`${width} px screen: ${w} px of content`);
+    } finally {
+      await tab.context.close();
+    }
+  }
+  return { id: "phone-width", score: of === 0 ? 0 : ok / of, detail: notes.length === 0 ? "no sideways scroll at 390, 360 or 320 px" : notes.join("; ") };
+}
+
 // ---- run --------------------------------------------------------------------------
 
 const started = Date.now();
@@ -1807,6 +2009,7 @@ if (ONLY === null) {
   checks.push(await checkLabelInName(tab.page));
   checks.push(await checkTabOrder(tab.page));
   checks.push(await checkRowOrder(tab.page));
+  checks.push(await checkSliderKeys(tab.page));
   await tab.context.close();
   const ptab = await openTab(PHONE);
   await loadPart(ptab.page);
@@ -1843,6 +2046,11 @@ if (ONLY === null) {
   checks.push(await checkParsing());
   checks.push(await checkUndoKeeps());
   checks.push(await checkPhoneCover());
+  checks.push(await checkNamePurity());
+  checks.push(await checkStaleDraft());
+  checks.push(await checkSafeFocus());
+  checks.push(await checkOrbitSaid());
+  checks.push(await checkPhoneWidth());
 }
 
 for (const c of checks) console.log(`${c.id.padEnd(14)} ${(c.score * 10).toFixed(1)}  ${c.detail}`);

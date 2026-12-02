@@ -14,17 +14,19 @@ function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
   const { focusTool, missingPart } = useUi();
   const open = useCallback((file: File) => { void booth.open(file); }, [booth]);
   const dragging = useFileDrop(open);
-  useUndoKeys(booth);
+  useUndoKeys(booth, ui);
 
   useEffect(() => {
     if (!focusTool && missingPart === null) return;
+    // In the capture phase, so this Escape is used up here and does not also close the photo card.
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (focusTool) ui.setFocusTool(false);
       else if (missingPart !== null) ui.setMissingPart(null);
+      e.preventDefault();
     };
-    window.addEventListener("keydown", onKey);
-    return () => { window.removeEventListener("keydown", onKey); };
+    window.addEventListener("keydown", onKey, true);
+    return () => { window.removeEventListener("keydown", onKey, true); };
   }, [focusTool, missingPart, ui]);
 
   return (

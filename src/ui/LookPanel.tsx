@@ -4,6 +4,7 @@ import { LOOK_PRESETS } from "../presets";
 import { hexToLinear, linearToHex } from "./color";
 import { Segmented, type Option } from "./controls";
 import { useDoc, useEdit, useHost, useLookModified } from "./hooks";
+import { LightsPanel } from "./LightsPanel";
 import { restoreOf } from "./model";
 
 const LOOKS: Option<LookId>[] = LOOK_IDS.map((id) => ({ value: id, label: LOOK_PRESETS[id].label }));
@@ -42,12 +43,12 @@ export function LookPanel() {
   return (
     <>
       <Segmented label="Look" hideLabel value={doc.lookBase} options={LOOKS} marked={modified ? doc.lookBase : null}
-        hint={modified ? `${note} You have changed its lights or background since.` : note}
+        hint={modified ? `${note} You have changed its lights or backdrop since.` : note}
         onChange={(id) => {
           const undo = restoreOf(booth.doc, ["studio", "lookBase"]);
           const custom = doc.lookBase === null;
           edit(applyLook(id));
-          if (modified || custom) ui.toast(`Switched to ${LOOK_PRESETS[id].label}. It replaced your ${custom ? "own" : "changed"} lights and background.`, () => { edit(undo); });
+          if (modified || custom) ui.toast(`Switched to ${LOOK_PRESETS[id].label}. It replaced your ${custom ? "own" : "changed"} lights and backdrop.`, () => { edit(undo); });
         }} />
       <Segmented label="Backdrop" value={background} options={options}
         hint={doc.output.transparentBackground
@@ -57,6 +58,8 @@ export function LookPanel() {
           const rgb = hexToLinear(v === LOOKS_OWN ? lookBackdrop ?? backdrop : v);
           if (rgb !== null) edit((d) => { d.studio.backdrop.color = rgb; });
         }} />
+      <h3 className="subhead">Lights</h3>
+      <LightsPanel />
     </>
   );
 }

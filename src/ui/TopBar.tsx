@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { AgentBadge } from "./AgentPanel";
 import { useHistory, useHost, usePhotoSession, usePrint } from "./hooks";
 import { Icon, Mark } from "./icons";
+import { stepHistory } from "./history-note";
 import { useShareLink } from "./share-link";
 
 export const ACCEPTED_FILES = ".stl,.gcode,.3mf";
@@ -36,11 +37,11 @@ export function TopBar() {
 
       <div className="history" role="group" aria-label="History">
         <button type="button" className="btn quiet" disabled={!canUndo} aria-keyshortcuts="Control+Z Meta+Z"
-          onClick={() => { booth.undo(); }}>
+          onClick={() => { stepHistory(booth, ui, "undo"); }}>
           <Icon name="undo" /><span className="label">Undo</span>
         </button>
         <button type="button" className="btn quiet" disabled={!canRedo} aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
-          onClick={() => { booth.redo(); }}>
+          onClick={() => { stepHistory(booth, ui, "redo"); }}>
           <Icon name="redo" /><span className="label">Redo</span>
         </button>
       </div>
@@ -51,7 +52,7 @@ export function TopBar() {
       <span id="copy-link-why" className="sr-only">A link to this setup, to share it.</span>
 
       {/* aria-disabled, not disabled: the button stays focusable and a press says why nothing happens. */}
-      <button type="button" className="photo" aria-disabled={!hasPart || rendering} aria-describedby="photo-why"
+      <button type="button" className="photo" aria-disabled={!hasPart} aria-describedby="photo-why"
         onClick={() => {
           if (!hasPart) ui.toast("Open a part first: drop an STL or G-code, or try the sample.");
           else if (rendering) photos.reopen();
@@ -60,7 +61,7 @@ export function TopBar() {
         <Icon name="camera" />Take photo
       </button>
       <span id="photo-why" className="sr-only">
-        {!hasPart ? "Open a part first." : rendering ? "A photo is rendering." : "Renders a photo of what the preview shows."}
+        {!hasPart ? "Open a part first." : rendering ? "A photo is rendering; this shows it." : "Renders a photo of what the preview shows."}
       </span>
     </header>
   );

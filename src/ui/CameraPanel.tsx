@@ -2,7 +2,7 @@ import { BOUNDS, deg, m } from "../document";
 import { focusAt, setFocal } from "../edits";
 import { FOCAL_PRESETS_MM } from "../presets";
 import { F_STOPS, defaultFStopForPart, framePart } from "../scene";
-import { Fold, Group, Note, Segmented, Slider, type Option } from "./controls";
+import { Group, Note, Segmented, Slider, type Option } from "./controls";
 import { ladder, linear } from "./mappings";
 import { useDoc, useEdit, useHost, useScene, useUi } from "./hooks";
 import { Icon } from "./icons";
@@ -16,7 +16,9 @@ const DISTANCE = linear(BOUNDS.cameraDistance);
 
 const APERTURE = ladder(F_STOPS, BOUNDS.fStop);
 
-const FOCALS: Option<string>[] = FOCAL_PRESETS_MM.map((mmValue) => ({ value: String(mmValue), label: String(mmValue) }));
+/** What each lens is for, said on its chip: the number alone means nothing to someone new to cameras. */
+const FOCAL_WORDS: Readonly<Record<number, string>> = { 24: "wide", 35: "wide", 50: "normal", 85: "portrait", 100: "long", 135: "long" };
+const FOCALS: Option<string>[] = FOCAL_PRESETS_MM.map((mmValue) => ({ value: String(mmValue), label: `${mmValue} ${FOCAL_WORDS[mmValue] ?? ""}`.trim() }));
 
 export function CameraPanel() {
   const doc = useDoc();
@@ -32,6 +34,22 @@ export function CameraPanel() {
     <>
       <Group title="Pose">
         <PosePanel />
+      </Group>
+
+      <Group title="Camera position">
+        <Slider label="Azimuth" unit="°" mapping={AZIMUTH} value={c.azimuth} defaultValue={DEFAULTS.camera.azimuth}
+          hint="Angle around the part, as dragging the preview sideways."
+          onChange={(v) => { edit((d) => { d.camera.azimuth = deg(v); }); }} />
+        <Slider label="Elevation" unit="°" mapping={ELEVATION} value={c.elevation} defaultValue={DEFAULTS.camera.elevation}
+          hint="Angle above the floor, as dragging the preview up or down."
+          onChange={(v) => { edit((d) => { d.camera.elevation = deg(v); }); }} />
+        <Slider label="Distance" unit="m" mapping={DISTANCE} value={c.distance}
+          hint="How far the camera stands, as scrolling over the preview."
+          onChange={(v) => { edit((d) => { d.camera.distance = m(v); }); }} />
+        <button type="button" className="btn" disabled={mesh === null}
+          onClick={() => { if (mesh !== null) edit((d) => { Object.assign(d.camera, framePart(mesh, d.camera, d.output.aspect)); }); }}>
+          <Icon name="frame" />Frame the part
+        </button>
       </Group>
 
       <Group title="Lens">
@@ -76,21 +94,6 @@ export function CameraPanel() {
         </Note>
       </Group>
 
-      <Fold title="Orbit">
-        <Slider label="Azimuth" unit="°" mapping={AZIMUTH} value={c.azimuth} defaultValue={DEFAULTS.camera.azimuth}
-          hint="Angle around the part, as dragging the preview sideways."
-          onChange={(v) => { edit((d) => { d.camera.azimuth = deg(v); }); }} />
-        <Slider label="Elevation" unit="°" mapping={ELEVATION} value={c.elevation} defaultValue={DEFAULTS.camera.elevation}
-          hint="Angle above the floor, as dragging the preview up or down."
-          onChange={(v) => { edit((d) => { d.camera.elevation = deg(v); }); }} />
-        <Slider label="Distance" unit="m" mapping={DISTANCE} value={c.distance}
-          hint="How far the camera stands, as scrolling over the preview."
-          onChange={(v) => { edit((d) => { d.camera.distance = m(v); }); }} />
-        <button type="button" className="btn" disabled={mesh === null}
-          onClick={() => { if (mesh !== null) edit((d) => { Object.assign(d.camera, framePart(mesh, d.camera, d.output.aspect)); }); }}>
-          <Icon name="frame" />Frame the part
-        </button>
-      </Fold>
     </>
   );
 }

@@ -226,7 +226,7 @@ describe("meshes from STL files", () => {
     expect(prop.name).toBe("battery");
     expect(prop.mesh).not.toBeNull();
     expect(booth.propMesh(prop.mesh ?? "")?.name).toBe("battery.stl");
-    expect(container.querySelector(".light-meta")?.textContent).toBe("Mesh");
+    expect(container.querySelector(".light-meta")?.textContent?.replace(/^, /, "")).toBe("Mesh");
     expect(container.textContent).not.toContain("again to show it");
     expect(booth.scene.props).toHaveLength(1);
   });
@@ -256,7 +256,7 @@ describe("a mesh prop that is not loaded this session", () => {
     const { container } = mount(booth, <PropsPanel />);
     expect(booth.scene.props).toHaveLength(0);
     expect(container.querySelector(".note")?.textContent).toBe("Import Battery again to show it");
-    expect(container.querySelector(".light-meta")?.textContent).toBe("not loaded");
+    expect(container.querySelector(".light-meta")?.textContent?.replace(/^, /, "")).toBe("not loaded");
     expect(button(container, "Import STL")).toBeDefined();
   });
 

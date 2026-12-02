@@ -1,6 +1,6 @@
 # Controls
 
-The React rail on the right (below the preview on a phone). A scene strip, then collapsible sections: Look, Photo settings, Filament (these three open), Lights, Camera and pose, Background, Props, Part and slicing, Setup, Agent. Every control reads `Booth` through `useSyncExternalStore` and writes through `booth.update`. Undo and redo (`booth.undo`, `booth.redo`) cover every edit and scene change; `tools/ui/usability.ts` measures how easy all of it is to use.
+The React rail on the right (below the preview on a phone). A scene strip, then collapsible sections: Look and lights (the look, the backdrop and every light's on/off and watts), Photo settings, Filament (these three open), Camera and pose, Backdrop and environment, Props, Part and slicing, Setup, Agent. Every control reads `Booth` through `useSyncExternalStore` and writes through `booth.update`. Undo and redo (`booth.undo`, `booth.redo`) cover every edit and scene change; `tools/ui/usability.ts` measures how easy all of it is to use.
 
 ```toon
 status: stable
@@ -8,7 +8,7 @@ depends_on[3]: booth,preview,photo
 entry_point: src/App.tsx
 test_cmd: bunx vitest run tests/ui-controls.test.tsx tests/ui-agent.test.tsx tests/ui-panels.test.tsx tests/ui-model.test.ts tests/ui-wire.test.ts tests/ui-bounds.test.ts tests/ui-color.test.ts tests/ui-photo-session.test.ts
 
-files[40]{path,purpose}:
+files[41]{path,purpose}:
   src/App.tsx,app shell
   src/main.tsx,builds the real parts and mounts the app
   src/index.css,all styles in plain CSS
@@ -45,6 +45,7 @@ files[40]{path,purpose}:
   src/ui/reveal.ts,scrolls a section or light that a click opened into view
   src/ui/stage-actions.ts,the sample part and the turn step
   src/ui/feedback.ts,how long a field's note or error stays
+  src/ui/history-note.ts,Undo and Redo with a toast naming where the change was
   src/ui/disclosure.tsx,a collapsible block whose header row is the toggle and then its quick controls
   src/ui/PhotoCard.tsx,the photo card: progress and Save and the full-size view
   tools/ui/usability.ts,the usability benchmark: 20 tasks costed with KLM on desktop and phone and 20 checks
@@ -54,6 +55,9 @@ files[40]{path,purpose}:
 
 - Hints are text under the control, linked by `aria-describedby`, never `title` tooltips: touch screens and keyboards have no hover.
 - An edit that throws work away says so: removing a light, scene or prop, a section Reset, or a look, material or lens profile picked over hand edits shows a toast with Undo. Its Undo is a `restore` that writes back exactly what was replaced (`restoreOf` and `SECTION_PATHS` in `model.ts`, `booth.restoreScene`), so edits made since are kept. When the removed button takes focus with it, focus moves to Undo.
+- A note under a field is tied to the value it is about (`useFeedback(value)`), and typing is tied to the value it was typed against: when the value changes another way (the slider, Undo, a reset) both go. `parseTyped` reads a number with the field's own prefix and unit words only.
+- Slider arrow keys step the value through `mapping.nudge` (a log scale moves by about 12 percent), so every slider moves by keyboard.
+- Escape is used once: a field that drops typing, the toast, the focus tool and the missing-file prompt mark it done before the photo card sees it. Reset everything is a modal `<dialog>` that starts on Keep.
 - Typed numbers go through `NumberField` (`controls.tsx`): a refused, clamped or past-the-slider value says so under the field (`feedback.ts`). An error about text still in the box stays until it is fixed.
 - The photo card is a manual popover placed right after the top bar: top layer for paint, near in Tab order. Keyboard users are moved to Cancel while it renders and to Save when it is done.
 - Sections, light rows and prop rows are `Disclosure`s, not `<details>`: a header row with the toggle button first and its quick controls (Reset, watts, On) after it, so Tab reads left to right and never jumps back up. Folds inside a section are still `<details>`.

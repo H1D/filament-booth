@@ -4,7 +4,7 @@
  * Native inputs throughout, so the keyboard, the screen reader and the
  * browser's own behaviour come with them. A Slider is a range input plus a
  * number field that accepts typed values, with the unit beside it. Double
- * click or Delete puts a slider back to its default.
+ * click, Delete or its reset button puts a slider back to its default.
  *
  * A control's name for assistive technology is its visible label, prefixed by
  * the scope it sits in (a light's name), so five lights do not all announce
@@ -18,7 +18,7 @@ import { createContext, use, useId, useState, type KeyboardEvent, type ReactNode
 import { HostContext } from "./hooks";
 import { Icon } from "./icons";
 import { colourHex } from "./color";
-import { useFeedback } from "./feedback";
+import { useFeedback, type SetFeedback } from "./feedback";
 import { clamp, formatValue, parseTyped, type Mapping } from "./mappings";
 
 // ---- scope ---------------------------------------------------------------------
@@ -65,10 +65,15 @@ export function Feedback({ id, text }: { id: string; text: string | null }) {
  */
 export function NumberField({ name, value, onChange, mapping, unit, prefix, disabled, describedBy, onFeedback, className }: {
   name: string; value: number; onChange: (value: number) => void; mapping: Mapping; unit?: string; prefix?: string;
-  disabled?: boolean; describedBy?: string; onFeedback: (text: string | null, sticky?: boolean) => void; className?: string;
+  disabled?: boolean; describedBy?: string; onFeedback: SetFeedback; className?: string;
 }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const [invalid, setInvalid] = useState(false);
+  // Typing in progress, with the value it was typed against: if the value changes another way, the typing is dropped.
+  const [typed, setTyped] = useState<{ text: string; base: number; invalid: boolean } | null>(null);
+  const live = typed !== null && Object.is(typed.base, value) ? typed : null;
+  const draft = live?.text ?? null;
+  const invalid = live?.invalid ?? false;
+  const setDraft = (text: string | null) => { setTyped(text === null ? null : { text, base: value, invalid: false }); };
+  const setInvalid = (bad: boolean) => { setTyped((t) => (t === null ? t : { ...t, invalid: bad })); };
   const { range, limits } = mapping;
   // The slider's ends as values (a log or stepped slider's range is in positions, not values).
   const sliderLow = Math.min(mapping.fromRange(range.min), mapping.fromRange(range.max));
@@ -77,20 +82,19 @@ export function NumberField({ name, value, onChange, mapping, unit, prefix, disa
 
   const commit = () => {
     if (draft === null) return;
-    if (draft.trim() === "") { setDraft(null); setInvalid(false); return; }
-    const parsed = parseTyped(draft);
+    if (draft.trim() === "") { setDraft(null); return; }
+    const parsed = parseTyped(draft, { prefix, unit, int: mapping.int });
     if (!Number.isFinite(parsed)) {
       // The text stays in the box, marked, until it is fixed or Escape drops it.
       setInvalid(true);
-      onFeedback(`"${draft.trim()}" is not a number. Type one like ${withUnit(value)}, or press Escape.`, true);
+      onFeedback(`"${draft.trim()}" is not a number. Type one like ${withUnit(value)}, or press Escape.`, { sticky: true, about: value });
       return;
     }
     setDraft(null);
-    setInvalid(false);
     const next = clamp(mapping.int ? Math.round(parsed) : parsed, limits.min, limits.max);
-    if (parsed > limits.max) onFeedback(`The most is ${withUnit(limits.max)}, so it is set to that.`);
-    else if (parsed < limits.min) onFeedback(`The least is ${withUnit(limits.min)}, so it is set to that.`);
-    else if (next > sliderHigh || next < sliderLow) onFeedback(`Set to ${withUnit(next)}. The slider only goes from ${withUnit(sliderLow)} to ${withUnit(sliderHigh)}.`);
+    if (parsed > limits.max) onFeedback(`The most is ${withUnit(limits.max)}, so it is set to that.`, { about: next });
+    else if (parsed < limits.min) onFeedback(`The least is ${withUnit(limits.min)}, so it is set to that.`, { about: next });
+    else if (next > sliderHigh || next < sliderLow) onFeedback(`Set to ${withUnit(next)}. The slider only goes from ${withUnit(sliderLow)} to ${withUnit(sliderHigh)}.`, { about: next });
     else onFeedback(null);
     if (next !== value) onChange(next);
   };
@@ -102,12 +106,11 @@ export function NumberField({ name, value, onChange, mapping, unit, prefix, disa
       // The Escape drops the typing; nothing further out (the photo card) should also take it.
       if (draft !== null) e.preventDefault();
       setDraft(null);
-      setInvalid(false);
       onFeedback(null);
     } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       e.preventDefault();
       setDraft(null);
-      setInvalid(false);
+      onFeedback(null);
       const next = mapping.nudge(value, e.key === "ArrowUp" ? 1 : -1, e.shiftKey);
       if (next !== value) onChange(next);
     }
@@ -156,7 +159,7 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
   const continuous = useContinuous();
   const { range } = mapping;
   const changed = defaultValue !== undefined && Math.abs(value - defaultValue) > 1e-9;
-  const [feedback, setFeedback] = useFeedback();
+  const [feedback, setFeedback] = useFeedback(value);
   const feedbackId = `${id}-feedback`;
   const described = [hint === undefined ? null : hintId, feedback === null ? null : feedbackId].filter(Boolean).join(" ") || undefined;
   const withUnit = (n: number) => `${formatValue(n, mapping.digits)}${unit === undefined ? "" : ` ${unit}`}`;
@@ -182,7 +185,17 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
         data-track={track === undefined ? undefined : "custom"}
         onChange={(e) => { continuous(() => { onChange(mapping.fromRange(Number(e.target.value))); }); }}
         onDoubleClick={restore}
-        onKeyDown={(e) => { if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); restore(); } }}
+        aria-keyshortcuts={defaultValue === undefined ? undefined : "Delete"}
+        onKeyDown={(e) => {
+          if (e.key === "Delete") { e.preventDefault(); restore(); return; }
+          // Arrow keys step the value, not the slider's position: on a log or stepped scale one position
+          // can round back to the same value, and the thumb would never move.
+          const dir = e.key === "ArrowRight" || e.key === "ArrowUp" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : 0;
+          if (dir === 0 || disabled) return;
+          e.preventDefault();
+          const next = mapping.nudge(value, dir, e.shiftKey);
+          if (next !== value) continuous(() => { onChange(next); });
+        }}
       />
       <NumberField name={`${name} value`} value={value} onChange={onChange} mapping={mapping} unit={unit} prefix={prefix}
         disabled={disabled} describedBy={described} onFeedback={setFeedback} />
@@ -277,14 +290,17 @@ export function ColorField({ label, value, onChange, hint }: {
   const id = useId();
   const name = useName(label);
   const continuous = useContinuous();
-  const [draft, setDraft] = useState<string | null>(null);
-  const [feedback, setFeedback] = useFeedback();
+  // Typing, with the colour it was typed against: a colour set another way (the swatch, a material, Undo) drops it.
+  const [typed, setTyped] = useState<{ text: string; base: string } | null>(null);
+  const draft = typed !== null && typed.base === value ? typed.text : null;
+  const setDraft = (text: string | null) => { setTyped(text === null ? null : { text, base: value }); };
+  const [feedback, setFeedback] = useFeedback(value);
   const commit = () => {
     if (draft === null) return;
     const hex = colourHex(draft);
     if (hex === null) {
       // The words stay in the box, marked, with what would work.
-      if (draft.trim() !== "") setFeedback(`"${draft.trim()}" is not a colour. Use a hex like #d32f2f, or a name like red.`, true);
+      if (draft.trim() !== "") setFeedback(`"${draft.trim()}" is not a colour. Use a hex like #d32f2f, or a name like red.`, { sticky: true, about: value });
       else setDraft(null);
       return;
     }

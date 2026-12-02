@@ -2,19 +2,31 @@ import { useEffect, useState } from "react";
 
 const FEEDBACK_MS = 5000;
 
+export interface FeedbackOptions {
+  /** An error about text still in the box: it stays until the text is fixed or abandoned. */
+  readonly sticky?: boolean;
+  /** The value the note is about. Once the value is something else (a slider, Undo, a reset), the note goes. */
+  readonly about?: unknown;
+}
+
+export type SetFeedback = (text: string | null, options?: FeedbackOptions) => void;
+
 /**
  * Why a typed value was refused or changed ("The most is 16384 px"), shown
  * under the field and announced. A note about a value that was taken fades
- * after a few seconds; an error about text still in the box (`sticky`) stays
- * until the text is fixed or abandoned. Null shows nothing.
+ * after a few seconds; a sticky error stays. Either goes as soon as the value
+ * it was about has changed some other way, so a note never describes a value
+ * that is no longer there. Null shows nothing.
  */
-export function useFeedback(): [string | null, (text: string | null, sticky?: boolean) => void] {
-  const [state, setState] = useState<{ text: string; sticky: boolean } | null>(null);
+export function useFeedback(current: unknown): [string | null, SetFeedback] {
+  const [state, setState] = useState<{ text: string; sticky: boolean; about: unknown; hasAbout: boolean } | null>(null);
   useEffect(() => {
     if (state === null || state.sticky) return;
     const timer = setTimeout(() => { setState(null); }, FEEDBACK_MS);
     return () => { clearTimeout(timer); };
   }, [state]);
-  return [state?.text ?? null, (text, sticky = false) => { setState(text === null ? null : { text, sticky }); }];
+  const shown = state !== null && (!state.hasAbout || Object.is(state.about, current)) ? state.text : null;
+  return [shown, (text, options = {}) => {
+    setState(text === null ? null : { text, sticky: options.sticky ?? false, about: options.about, hasAbout: "about" in options });
+  }];
 }
-

@@ -3,8 +3,8 @@ import { BOUNDS, deg, kelvin, m, watts, type LightColor, type LookId, type Studi
 import { addLight, patchLight, removeLight, type LightPatch } from "../edits";
 import { kelvinToRgb } from "../scene";
 import { kelvinTrack, hexToLinear, linearToHex, nearestKelvin } from "./color";
-import { ColorField, Feedback, NumberField, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
-import { useFeedback } from "./feedback";
+import { ColorField, Feedback, Fold, NumberField, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
+import { useFeedback, type SetFeedback } from "./feedback";
 import { linear } from "./mappings";
 import { useDoc, useEdit, useHost } from "./hooks";
 import { Icon } from "./icons";
@@ -49,11 +49,13 @@ export function LightsPanel() {
           </li>
         ))}
       </ul>
-      <div className="actions">
-        <button type="button" className="btn" aria-describedby={addHint} onClick={() => { add("area"); }}><Icon name="plus" />Add softbox</button>
-        <button type="button" className="btn" aria-describedby={addHint} onClick={() => { add("scrim"); }}><Icon name="plus" />Add scrim</button>
-      </div>
-      <p className="hint" id={addHint}>A softbox is a bright panel aimed at the part. A scrim is a large diffuser that glows from top to bottom.</p>
+      <p className="hint" id={addHint}>Switch a light on or off, or type its watts. Open a light for where it stands and its colour. A softbox is a bright panel aimed at the part; a scrim is a large diffuser that glows from top to bottom.</p>
+      <Fold title="Add a light">
+        <div className="actions">
+          <button type="button" className="btn lights-add" aria-describedby={addHint} onClick={() => { add("area"); }}><Icon name="plus" />Add softbox</button>
+          <button type="button" className="btn" aria-describedby={addHint} onClick={() => { add("scrim"); }}><Icon name="plus" />Add scrim</button>
+        </div>
+      </Fold>
     </>
   );
 }
@@ -68,7 +70,7 @@ function colorKindChange(light: StudioLight, kind: LightColor["kind"]): LightCol
 function LightRow({ light, base, startOpen, kindHint }: { light: StudioLight; base: LookId | null; startOpen: boolean; kindHint: string }) {
   const edit = useEdit();
   const { booth, ui } = useHost();
-  const [feedback, setFeedback] = useFeedback();
+  const [feedback, setFeedback] = useFeedback(light.kind === "area" ? light.powerW : null);
   const baseline = lookLight(base, light.id, light.kind);
   const patch = (p: LightPatch) => { edit(patchLight(light.id, p)); };
 
@@ -85,14 +87,14 @@ function LightRow({ light, base, startOpen, kindHint }: { light: StudioLight; ba
       attrs={{ "data-light": light.id, "data-off": !light.on || undefined }}
       head={<>
         <span className="light-name">{light.name || "Unnamed light"}</span>
-        <span className="light-meta"><span className="sr-only">, </span>{!light.on ? "off" : light.kind === "area" ? "" : summary}</span>
-        {feedback === null ? null : <Feedback id={`power-${light.id}-feedback`} text={feedback} />}
+        {light.kind === "scrim" ? <span className="light-meta"><span className="sr-only">, </span>{summary}</span> : null}
       </>}
+      below={feedback === null ? null : <Feedback id={`power-${light.id}-feedback`} text={feedback} />}
       tools={<div className="light-quick">
         {light.kind === "area" ? <PowerField light={light} onChange={(w) => { patch({ powerW: watts(w) }); }} onFeedback={setFeedback}
           describedBy={feedback === null ? undefined : `power-${light.id}-feedback`} /> : null}
         <Scope name={light.name || "Unnamed light"}>
-          <Switch label="On" bare checked={light.on} onChange={(on) => { patch({ on }); }} />
+          <Switch label="On" checked={light.on} onChange={(on) => { patch({ on }); }} />
         </Scope>
       </div>}>
       <Scope name={light.name || "Unnamed light"}>
@@ -150,7 +152,7 @@ function LightRow({ light, base, startOpen, kindHint }: { light: StudioLight; ba
               edit(removeLight(light.id));
               ui.toast(`Removed ${light.name || "the light"}.`, () => {
                 edit((d) => { if (!d.studio.lights.some((l) => l.id === copy.id)) d.studio.lights.splice(at, 0, copy); });
-              }, { anchor: `[data-light="${copy.id}"] .disclosure-toggle`, take: true });
+              }, { anchor: `[data-light="${copy.id}"] .disclosure-toggle, [data-section="look"] .disclosure-toggle`, take: true });
             }}>
             <Icon name="remove" />Remove light
           </button>
@@ -184,7 +186,7 @@ function LightColorControls({ light, onColor }: { light: StudioLight; onColor: (
 
 /** A softbox's power, typed straight into its row: the one number people change most. */
 function PowerField({ light, onChange, onFeedback, describedBy }: {
-  light: Extract<StudioLight, { kind: "area" }>; onChange: (w: number) => void; onFeedback: (text: string | null) => void; describedBy?: string;
+  light: Extract<StudioLight, { kind: "area" }>; onChange: (w: number) => void; onFeedback: SetFeedback; describedBy?: string;
 }) {
   return (
     <NumberField name={`${light.name || "Unnamed light"}: power in watts`} value={light.powerW} mapping={POWER} unit="W"

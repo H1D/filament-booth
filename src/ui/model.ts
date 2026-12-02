@@ -21,7 +21,7 @@ export const SECTION_IDS = ["look", "photo", "filament", "lights", "camera", "wo
 export type SectionId = (typeof SECTION_IDS)[number];
 
 export const SECTION_TITLES: Record<SectionId, string> = {
-  look: "Look",
+  look: "Look and lights",
   photo: "Photo settings",
   filament: "Filament",
   lights: "Lights",

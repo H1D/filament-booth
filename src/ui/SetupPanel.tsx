@@ -12,7 +12,7 @@ export function SetupPanel() {
   const { booth, ui } = useHost();
   const edit = useEdit();
   const input = useRef<HTMLInputElement>(null);
-  const confirm = useRef<HTMLDivElement>(null);
+  const confirm = useRef<HTMLDialogElement>(null);
   const confirmId = useId();
   const keep = useRef<HTMLButtonElement>(null);
   /** Everything a whole-setup change replaces, so its Undo can put it all back. */
@@ -23,7 +23,7 @@ export function SetupPanel() {
       const undo = restoreOf(booth.doc, everything);
       booth.importJson(await file.text());
       ui.setNotice(null);
-      ui.toast(`Imported ${file.name}. It replaced every setting of this scene.`, () => { edit(undo); }, { anchor: ".reset-all" });
+      ui.toast(`Imported ${file.name}. It replaced every setting of this scene.`, () => { edit(undo); }, { anchor: ".import-json" });
     } catch (e) {
       ui.setNotice(`Could not import ${file.name}. ${describeError(e)}`);
     }
@@ -37,17 +37,17 @@ export function SetupPanel() {
       Object.assign(draft, defaultDocument());
       if (mesh !== null) Object.assign(draft.camera, framePart(mesh, draft.camera, draft.output.aspect));
     });
-    confirm.current?.hidePopover();
-    ui.toast("Reset every setting of this scene.", () => { edit(undo); }, { anchor: ".reset-all", take: true });
+    confirm.current?.close();
+    ui.toast("Reset every setting of this scene.", () => { edit(undo); }, { anchor: ".export-json", take: true });
   };
 
   return (
     <>
       <div className="actions">
-        <button type="button" className="btn" onClick={() => { downloadAs(SETUP_FILE, new Blob([booth.exportJson()], { type: "application/json" })); }}>
+        <button type="button" className="btn export-json" onClick={() => { downloadAs(SETUP_FILE, new Blob([booth.exportJson()], { type: "application/json" })); }}>
           <Icon name="save" />Export JSON
         </button>
-        <button type="button" className="btn" onClick={() => { input.current?.click(); }}>
+        <button type="button" className="btn import-json" onClick={() => { input.current?.click(); }}>
           <Icon name="upload" />Import JSON
         </button>
         <input ref={input} type="file" accept="application/json,.json" hidden aria-label="Import a setup file"
@@ -59,25 +59,21 @@ export function SetupPanel() {
       </div>
       <p className="hint">Settings save in this browser as you go. Copy link, in the top bar, copies a link with every setting; whoever opens it on another machine drops the same model file in.</p>
       <div className="actions">
-        <button type="button" className="btn danger reset-all" popoverTarget={confirmId} popoverTargetAction="toggle">
+        <button type="button" className="btn danger reset-all" aria-haspopup="dialog"
+          onClick={() => { confirm.current?.showModal(); keep.current?.focus(); }}>
           Reset everything
         </button>
       </div>
-      {/* A confirmation takes focus on its safe choice when it opens, and gives it back to its button when it closes. */}
-      <div id={confirmId} ref={confirm} popover="auto" className="confirm" role="alertdialog" aria-label="Reset everything"
-        aria-describedby={`${confirmId}-text`}
-        onToggle={(e) => {
-          if (e.newState === "open") keep.current?.focus();
-          else if (e.currentTarget.contains(document.activeElement) || document.activeElement === document.body) {
-            document.querySelector<HTMLButtonElement>(".reset-all")?.focus();
-          }
-        }}>
+      {/* A modal confirmation: Tab stays inside, Escape keeps the settings, focus starts on the safe choice
+          and goes back to the button that opened it. */}
+      <dialog id={confirmId} ref={confirm} className="confirm" role="alertdialog" aria-label="Reset everything"
+        aria-describedby={`${confirmId}-text`}>
         <p id={`${confirmId}-text`}>Put every setting of this scene back to its default? The open part and other scenes stay. Undo can bring them back.</p>
-        <div className="actions">
-          <button ref={keep} type="button" className="btn" popoverTarget={confirmId} popoverTargetAction="hide">Keep my settings</button>
-          <button type="button" className="btn primary" onClick={resetAll}>Reset everything</button>
-        </div>
-      </div>
+        <form method="dialog" className="actions">
+          <button ref={keep} type="submit" className="btn primary">Keep my settings</button>
+          <button type="button" className="btn quiet danger" onClick={resetAll}>Reset everything</button>
+        </form>
+      </dialog>
     </>
   );
 }

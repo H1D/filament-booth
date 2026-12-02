@@ -149,7 +149,8 @@ export class PhotoSession {
 
   show(id: number): void {
     const s = this.state.get();
-    if (s.shots.some((shot) => shot.id === id)) this.state.set({ ...s, shownId: id, open: true });
+    // Picking a photo moves on from a cancelled or failed run's message.
+    if (s.shots.some((shot) => shot.id === id)) this.state.set({ ...s, run: this.running ? s.run : { phase: "idle" }, shownId: id, open: true });
   }
 
   /** Puts the card away. A running photo carries on; the photos stay, and reopen() shows them again. */

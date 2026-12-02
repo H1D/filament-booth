@@ -17,6 +17,15 @@ export function ScenesPanel() {
   const print = usePrint();
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
+  const rename = (name: string) => {
+    if (active === undefined || name === active.name) return;
+    try {
+      booth.renameScene(active.id, name);
+      setNameError(null);
+    } catch (err) {
+      setNameError(describeError(err));
+    }
+  };
   // An error belongs to the box it was about: a different scene starts clean.
   const [errorScene, setErrorScene] = useState(activeId);
   if (errorScene !== activeId) { setErrorScene(activeId); setNameError(null); }
@@ -88,17 +97,10 @@ export function ScenesPanel() {
             <input key={`${active.id}:${active.name}`} id="scene-name" type="text" className="text" spellCheck={false} defaultValue={active.name} maxLength={60}
               aria-invalid={nameError !== null} aria-describedby={nameError === null ? undefined : "scene-name-error"}
               onChange={() => { if (nameError !== null) setNameError(null); }}
-              onBlur={(e) => {
-                if (e.target.value === active.name) return;
-                try {
-                  booth.renameScene(active.id, e.target.value);
-                  setNameError(null);
-                } catch (err) {
-                  setNameError(describeError(err));
-                }
-              }}
+              onBlur={(e) => { rename(e.target.value); }}
               onKeyDown={(e) => {
-                if (e.key === "Enter") e.currentTarget.blur();
+                // Enter applies the name and stays in the box, so a refused name can be fixed or dropped with Escape.
+                if (e.key === "Enter") rename(e.currentTarget.value);
                 else if (e.key === "Escape") { e.preventDefault(); e.currentTarget.value = active.name; setNameError(null); }
               }} />
             {nameError === null ? null : <p className="field-feedback" id="scene-name-error" role="alert">{nameError}</p>}
@@ -109,7 +111,7 @@ export function ScenesPanel() {
                 attempt(() => {
                   const copy = booth.sceneCopy(activeId);
                   booth.removeScene(activeId);
-                  ui.toast(`Removed ${active.name}.`, () => { booth.restoreScene(copy); }, { anchor: ".remove-scene", take: true });
+                  ui.toast(`Removed ${active.name}.`, () => { booth.restoreScene(copy); }, { anchor: ".scenes button[aria-pressed='true'], .add-scene", take: true });
                 });
               }}>
               <Icon name="remove" />Remove
@@ -130,6 +132,7 @@ export function ScenesPanel() {
         : <p className="hint" id="scene-hint">{many
           ? "Each scene keeps its own look, camera and photo settings. Download all saves each scene's newest photo in one ZIP."
           : "A scene is a copy of this setup to try another look on."}</p>}
+      {hasPart ? null : <p className="hint rail-waiting">Open a part to see these settings on it. Anything set now is kept for it.</p>}
     </section>
   );
 }

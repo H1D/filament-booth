@@ -72,7 +72,9 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
   }, [readyName]);
   const frame = () => {
     const mesh = scene.part?.mesh;
-    if (mesh !== undefined) edit((d) => { Object.assign(d.camera, framePart(mesh, d.camera, d.output.aspect)); });
+    if (mesh === undefined) return;
+    edit((d) => { Object.assign(d.camera, framePart(mesh, d.camera, d.output.aspect)); });
+    setSaid("The part is framed in the view again.");
   };
 
   /** The preview takes focus: arrows orbit (Shift for bigger steps), + and - zoom, F frames the part. */
@@ -101,6 +103,17 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
       default: return;
     }
     e.preventDefault();
+    sayView();
+  };
+
+  // What keyboard orbiting did, said once the keys stop, as a turn of the part is.
+  const viewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sayView = () => {
+    if (viewTimer.current !== null) clearTimeout(viewTimer.current);
+    viewTimer.current = setTimeout(() => {
+      const c = booth.doc.camera;
+      setSaid(`Camera ${Math.round(c.elevation)}° above the floor, ${Math.round(c.azimuth)}° around, ${(c.distance * 100).toFixed(0)} cm away.`);
+    }, 600);
   };
   const noPart = print.status === "empty" || (print.status === "error" && print.loaded === null);
   const reopenLast = () => { if (lastPart !== null) void booth.open(lastPart); };
@@ -111,7 +124,8 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
       {/* data-pointer marks focus that came from a click, so the keyboard hint and ring show only for the keyboard. */}
       <div className="canvas-slot" ref={slot} tabIndex={hasPart ? 0 : -1} role="group" aria-roledescription="3D preview"
         aria-label="Preview. Arrow keys orbit, plus and minus zoom, F frames the part." onKeyDown={(e) => { delete e.currentTarget.dataset.pointer; onPreviewKey(e); }}
-        onPointerDown={(e) => { e.currentTarget.dataset.pointer = ""; }} />
+        onPointerDown={(e) => { e.currentTarget.dataset.pointer = ""; }}
+        onBlur={(e) => { delete e.currentTarget.dataset.pointer; }} />
       <p className="sr-only" role="status">{said}</p>
 
       <input ref={picker} type="file" accept={ACCEPTED_FILES} hidden aria-label="Choose an STL or G-code file"
@@ -125,7 +139,10 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
         <div className="empty">
           <div className="empty-card">
             <span className="empty-mark"><Icon name="upload" /></span>
-            <h2>{missing?.name ? `Please drop ${missing.name}` : "Drop a 3D print here to photograph it"}</h2>
+            <h2>{missing?.name ? `Please drop ${missing.name}` : <>
+              <span className="for-mouse">Drop a 3D print here to photograph it</span>
+              <span className="for-touch">Open a 3D print to photograph it</span>
+            </>}</h2>
             <p>Open an <b>.stl</b>, <b>.gcode</b> or <b>.gcode.3mf</b>. You get a studio preview, then a product photo with every layer line.</p>
             <div className="actions">
               {lastPart !== null && missing === null ? (
@@ -185,9 +202,9 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
       {hasPart ? (
         <div className="stage-dock">
           <p className="view-hint" aria-hidden="true">
-            <span className="for-mouse">Drag to orbit · Scroll to zoom · Right-drag to pan</span>
-            <span className="for-touch">Drag to orbit · Pinch to zoom · Two fingers to pan</span>
-            <span className="for-keys">Arrow keys orbit · + and − zoom · F frames the part</span>
+            <span className="for-mouse">Drag to move the camera around · Scroll to zoom · Turn spins the part</span>
+            <span className="for-touch">Drag to move the camera · Pinch to zoom · Turn spins the part</span>
+            <span className="for-keys">Arrow keys move the camera · + and − zoom · F frames the part</span>
           </p>
           <div className="turn">
             {!cardOpen && (run.phase === "running" || shots.length > 0) ? (
@@ -201,7 +218,7 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
             <button type="button" className="btn" aria-describedby="frame-why" onClick={frame}>
               <Icon name="frame" /><span className="label">Frame</span>
             </button>
-            <span id="frame-why" className="sr-only">Fits the part in the view again.</span>
+            <span id="frame-why" className="sr-only">Fits the part in the view again, as the camera first saw it.</span>
             <div className="turn-group" role="group" aria-label="Turn the part">
               <button type="button" className="btn" aria-label={`Turn left ${TURN_STEP}°`} onClick={() => { turn(-TURN_STEP); }}>
                 <Icon name="turnLeft" /><span className="label">Turn left<span className="long"> {TURN_STEP}°</span></span>
@@ -278,6 +295,7 @@ function Toast() {
 
   return (
     <div ref={box} className="pill toast"
+      onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); done(); } }}
       onPointerEnter={() => { setHeld(true); }} onPointerLeave={() => { setHeld(false); }}
       onFocus={(e) => { setHeld(true); if (!box.current?.contains(e.relatedTarget)) cameFrom.current = e.relatedTarget; }}
       onBlur={(e) => { if (!box.current?.contains(e.relatedTarget)) setHeld(false); }}>

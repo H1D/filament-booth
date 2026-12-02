@@ -50,7 +50,10 @@ export function PropsPanel() {
     let name = base;
     for (let n = 2; taken.includes(name); n++) name = `${base} ${n}`;
     edit(addProp(shape, { ...fields, name }));
-    setFresh(booth.doc.props.find((p) => !before.has(p.id))?.id ?? null);
+    const id = booth.doc.props.find((p) => !before.has(p.id))?.id ?? null;
+    setFresh(id);
+    // The new row opens; focus goes to it, not back to Add prop under it.
+    if (id !== null) requestAnimationFrame(() => { document.querySelector<HTMLElement>(`[data-prop="${id}"] .disclosure-toggle`)?.focus(); });
   };
 
   const choose = (propId: string | null) => {
@@ -88,7 +91,7 @@ export function PropsPanel() {
         </ul>
       )}
       <div className="actions">
-        <button type="button" className="btn add-prop" popoverTarget={menuId} popoverTargetAction="toggle">
+        <button type="button" className="btn add-prop" popoverTarget={menuId} popoverTargetAction="toggle" aria-haspopup="menu">
           <Icon name="plus" />Add prop
         </button>
         <input ref={picker} type="file" accept=".stl" hidden aria-label="Choose an STL for a prop"
@@ -133,7 +136,9 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
       attrs={{ "data-prop": prop.id, "data-off": !prop.on || undefined }}
       head={<>
         <span className="light-name">{label}</span>
-        <span className="light-meta">{loaded ? SHAPE_LABELS[prop.shape] : "not loaded"}</span>
+        {/* The shape, unless the name already says it ("Cube 2"). */}
+        {!loaded || !label.startsWith(SHAPE_LABELS[prop.shape])
+          ? <span className="light-meta"><span className="sr-only">, </span>{loaded ? SHAPE_LABELS[prop.shape] : "not loaded"}</span> : null}
       </>}
       tools={<div className="light-quick">
         <Scope name={scope}>
@@ -190,7 +195,7 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
               const copy = structuredClone(prop);
               edit(removeProp(prop.id));
               ui.toast(`Removed ${label}.`, () => { edit((d) => { if (!d.props.some((p) => p.id === copy.id)) d.props.splice(at, 0, copy); }); },
-                { anchor: `[data-prop="${prop.id}"] .disclosure-toggle`, take: true });
+                { anchor: `[data-prop="${prop.id}"] .disclosure-toggle, .add-prop`, take: true });
             }}>
             <Icon name="remove" />Remove prop
           </button>

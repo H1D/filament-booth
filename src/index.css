@@ -60,6 +60,7 @@ ul { list-style: none; }
 
 .app {
   height: 100%;
+  overflow-x: clip;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--rail);
   grid-template-rows: auto minmax(0, 1fr) 1.75rem;
@@ -85,6 +86,7 @@ ul { list-style: none; }
 
 .rail {
   grid-area: rail;
+  position: relative;
   overflow-y: auto;
   background: var(--panel);
   border-left: 1px solid var(--line);
@@ -278,7 +280,7 @@ input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
 input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 
 .segmented { border: 0; margin: 0; padding: 0; display: grid; gap: 0.25rem; min-width: 0; }
-.segmented > legend { padding: 0; float: left; width: 100%; margin-bottom: 0.25rem; }
+.segmented > legend:not(.sr-only) { padding: 0; float: left; width: 100%; margin-bottom: 0.25rem; }
 .chips { display: flex; flex-wrap: wrap; gap: 0.25rem; clear: both; }
 .chip { position: relative; display: inline-flex; }
 .chip input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
@@ -324,7 +326,8 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .lights { display: grid; gap: 1px; background: var(--line-soft); border: 1px solid var(--line-soft); border-radius: var(--radius); overflow: hidden; }
 .lights li { background: var(--panel); }
 .light .disclosure-toggle { min-height: 2.1rem; padding: 0.2rem 0.5rem; flex-wrap: wrap; }
-.light .disclosure-toggle > .field-feedback { flex-basis: 100%; padding-left: 1.5rem; }
+.light > .field-feedback { padding: 0 0.75rem 0.35rem 2rem; }
+.light-quick .switch-label { font-size: 12px; color: var(--text-dim); }
 .light-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .light-meta { color: var(--text-faint); font-variant-numeric: tabular-nums; font-size: 12px; }
 .light[data-off] .light-name, .light[data-off] .light-meta { opacity: 0.5; }
@@ -382,13 +385,15 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
   display: flex; flex-direction: column; align-items: flex-end; gap: 0.4rem; pointer-events: none;
 }
 .view-hint {
-  padding: 0.2rem 0.55rem; border-radius: 999px;
+  max-width: 100%; text-align: right;
+  padding: 0.2rem 0.55rem; border-radius: 0.8rem;
   background: oklch(0.14 0.006 255 / 0.72); color: var(--text-dim); font-size: 11.5px;
 }
-.view-hint .for-touch, .view-hint .for-keys { display: none; }
+/* Words for a mouse or for a finger: a phone is told to open a file, not to drop one. */
+.for-touch, .view-hint .for-keys { display: none; }
 @media (pointer: coarse) {
-  .view-hint .for-mouse { display: none; }
-  .view-hint .for-touch { display: inline; }
+  .for-mouse { display: none; }
+  .for-touch { display: inline; }
 }
 /* With the preview focused from the keyboard, the hint gives its keys instead. */
 .canvas-slot:focus-visible:not([data-pointer]) ~ .stage-dock .view-hint :is(.for-mouse, .for-touch) { display: none; }
@@ -423,8 +428,10 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 /* ---- photo card ------------------------------------------------------------------- */
 
 .photo-card {
-  position: fixed; inset: auto auto calc(1.75rem + 0.75rem) 0.75rem; margin: 0; color: var(--text);
-  width: 20rem; max-width: calc(100% - 1.5rem); max-height: calc(100dvh - 6rem); overflow-y: auto;
+  /* At the preview's right edge beside the rail, near Take photo and the rail where the pointer already is,
+     above the turn buttons and clear of the notices along the top. */
+  position: fixed; inset: auto calc(var(--rail) + 0.75rem) calc(1.75rem + 7.5rem) auto; margin: 0; color: var(--text);
+  width: 20rem; max-width: calc(100% - 1.5rem); max-height: calc(100dvh - 16rem); overflow-y: auto;
   gap: 0.5rem; padding: 0.6rem 0.75rem 0.75rem;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   box-shadow: 0 10px 28px oklch(0 0 0 / 0.45);
@@ -439,9 +446,9 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .photo-body { display: grid; gap: 0.5rem; }
 .photo-frame {
   display: block; width: 100%; height: auto; border-radius: 4px; background: var(--stage);
-  max-height: 22rem; object-fit: contain;
+  max-height: min(22rem, 40dvh); object-fit: contain;
 }
-.photo-frame.empty { aspect-ratio: 4 / 3; border: 1px dashed var(--line); background: transparent; }
+.photo-frame.empty { aspect-ratio: 4 / 3; min-height: 8rem; border: 1px dashed var(--line); background: transparent; }
 .photo-zoom { display: block; padding: 0; border: 0; background: none; cursor: zoom-in; border-radius: 4px; }
 .photo-full { max-width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); padding: 0.5rem; overflow: hidden; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
 .photo-full[open] { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 0.5rem; }
@@ -470,20 +477,16 @@ progress:indeterminate::-webkit-progress-bar {
 .thumbs button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .thumbs img { display: block; width: 100%; height: 100%; object-fit: cover; }
 
-/* ---- reset confirmation (native popover, anchored to its button) -------------------- */
+/* ---- reset confirmation (a modal dialog) -------------------------------------------- */
 
-.reset-all { anchor-name: --reset-all; }
 .confirm {
-  position-anchor: --reset-all;
-  inset: auto; top: anchor(bottom); left: anchor(left); margin: 0.35rem 0;
-  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-  width: min(17rem, calc(100vw - 1.5rem)); padding: 0.75rem; gap: 0.75rem;
+  width: min(20rem, calc(100vw - 2rem)); padding: 0.9rem;
   background: var(--panel); color: var(--text);
   border: 1px solid var(--line); border-radius: 8px;
   box-shadow: 0 10px 28px oklch(0 0 0 / 0.5);
 }
-/* Only when open: `display` on the closed popover would beat the browser's `display: none`. */
-.confirm:popover-open { display: grid; }
+.confirm[open] { display: grid; gap: 0.75rem; }
+.confirm::backdrop { background: oklch(0.1 0.005 255 / 0.6); }
 
 /* ---- the props section's add menu (native popover, anchored to its button) ---------------- */
 
@@ -515,8 +518,8 @@ progress:indeterminate::-webkit-progress-bar {
 .agent-menu {
   position-anchor: --agent-badge;
   inset: auto; top: anchor(bottom); right: anchor(right); margin: 0.35rem 0 0;
-  position-try-fallbacks: flip-block;
-  width: 19rem; padding: 0.75rem; gap: 0.75rem;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  width: min(19rem, calc(100vw - 1.5rem)); padding: 0.75rem; gap: 0.75rem;
   background: var(--panel); color: var(--text);
   border: 1px solid var(--line); border-radius: 8px;
   box-shadow: 0 10px 28px oklch(0 0 0 / 0.5);
@@ -534,7 +537,7 @@ progress:indeterminate::-webkit-progress-bar {
   }
   .rail { border-left: 0; border-top: 1px solid var(--line); }
   /* On a phone the photo is a sheet along the bottom: the picture, then Save or Cancel, all in reach. */
-  .photo-card { left: 0; right: 0; bottom: 0; width: auto; max-width: none; max-height: 85dvh; border-radius: 12px 12px 0 0; border-bottom: 0; }
+  .photo-card { inset: auto 0 0 0; width: auto; max-width: none; max-height: 85dvh; border-radius: 12px 12px 0 0; border-bottom: 0; }
   .photo-card .photo-frame { max-height: 36dvh; margin-inline: auto; width: auto; max-width: 100%; }
   .photo-card .photo-zoom { margin-inline: auto; }
   .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -542,8 +545,9 @@ progress:indeterminate::-webkit-progress-bar {
 }
 
 @media (max-width: 40rem) {
-  /* The top bar fits a 360 px phone: Undo, Redo and Share keep their icons, their words stay their names. */
-  .topbar { gap: 0.3rem; padding: 0 0.5rem; }
+  /* The top bar fits a 360 px phone, with the agent badge too: small words under the icons, tight gaps. */
+  .topbar { gap: 0.2rem; padding: 0 0.35rem; }
+  .photo { padding: 0 0.6rem; }
   .brand { margin-right: 0; }
   .topbar .btn, .topbar .photo { flex: none; white-space: nowrap; }
   .topbar .btn { padding: 0 0.55rem; }
@@ -554,7 +558,6 @@ progress:indeterminate::-webkit-progress-bar {
   .topbar .label .long, .turn .label .long { display: none; }
   /* The name stays the page's heading for screen readers; the mark gives its room to the buttons. */
   .topbar .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .photo { padding: 0 0.75rem; }
   .agent-badge-label {
     position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap;

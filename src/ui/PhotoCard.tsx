@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Photo, StoppedBy } from "../photo/photo";
 import { downloadAs } from "./download";
 import { useHost, usePhotoSession, useScene } from "./hooks";
@@ -58,27 +58,27 @@ export function PhotoCard() {
   }, [open, running, shownId, run.phase]);
 
   /** Puts the card away and, if focus was in it, gives focus back to the button that takes photos. */
-  const close = () => {
+  const close = useCallback(() => {
     const inside = card.current?.contains(document.activeElement) ?? false;
     photos.dismiss();
     if (inside) document.querySelector<HTMLButtonElement>(".topbar .photo")?.focus();
-  };
+  }, [photos]);
 
   // Escape puts the card away; a running photo carries on and the preview's Photo button brings it back.
-  // It is left alone when it belongs to something nearer: typing in a field, a dialog or another popover.
+  // An Escape that something nearer used (typing dropped from a field, the focus tool, a toast) has
+  // been marked done, and a dialog or another open popover takes its own Escape.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
-      const t = e.target;
-      if (t instanceof HTMLElement && t.matches("input:not([type=range]):not([type=checkbox]):not([type=radio]), select, textarea")) return;
+      if (e.target instanceof HTMLSelectElement) return;
       if (document.querySelector("dialog[open]") !== null) return;
       if ([...document.querySelectorAll("[popover]")].some((p) => p !== card.current && p.matches(":popover-open"))) return;
       close();
     };
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("keydown", onKey); };
-  });
+  }, [open, close]);
 
 
   if (!open) return null;
@@ -130,7 +130,12 @@ export function PhotoCard() {
           </div>
         </div>
       ) : run.phase === "cancelled" ? (
-        <p className="note">Cancelled. Nothing was saved.</p>
+        <div className="photo-body">
+          <p className="note">Cancelled. Nothing was saved.</p>
+          <div className="actions photo-actions">
+            <button type="button" className="btn primary" data-focus="retry" onClick={() => { photos.take(); }}>Take it again</button>
+          </div>
+        </div>
       ) : shown !== null ? (
         <Result key={shown.id} shot={shown} stale={shown.photo.docRev !== docRev && booth.scene.part !== null} />
       ) : null}
@@ -179,7 +184,7 @@ function Result({ shot, stale }: { shot: Shot; stale: boolean }) {
         </button>
         <span className="readout" role="status">{saved ? `Saved to your downloads as ${photo.fileName}.` : ""}</span>
       </div>
-      <p className="hint">{samplesText(photo)}, {ENGINE_NAMES[photo.engine]}{photo.denoising.kind === "denoised" ? ", denoised" : ""}. Saves as {photo.fileName}.</p>
+      <p className="hint">{samplesText(photo)}, {ENGINE_NAMES[photo.engine]}{photo.denoising.kind === "denoised" ? ", denoised" : ""}.{saved ? "" : ` Saves as ${photo.fileName}.`}</p>
       <dialog ref={full} className="photo-full" aria-label="Photo at full size" data-actual={actual || undefined}
         onClose={() => { zoom.current?.focus(); }}
         onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
@@ -187,10 +192,11 @@ function Result({ shot, stale }: { shot: Shot; stale: boolean }) {
           <img src={shot.url} alt={`Finished photo at full size, ${photo.fileName}`} width={photo.width} height={photo.height} />
         </div>
         <form method="dialog" className="actions">
+          {/* Close comes first, so the dialog opens on the way out rather than on a toggle without context. */}
+          <button type="submit" className="btn">Close</button>
           <button type="button" className="btn" aria-pressed={actual} onClick={() => { setActual(!actual); }}>
             {actual ? "Fit to screen" : "Actual pixels"}
           </button>
-          <button type="submit" className="btn">Close</button>
         </form>
       </dialog>
     </div>

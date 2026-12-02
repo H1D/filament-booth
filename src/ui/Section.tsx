@@ -31,7 +31,8 @@ export function Section({ id, open, children }: { id: SectionId; open?: boolean;
           onClick={() => {
             const undo = restoreOf(booth.doc, SECTION_PATHS[id]);
             edit(reset);
-            ui.toast(`Reset ${title.toLowerCase()} to ${id === "look" || id === "lights" || id === "world" ? "the look" : "its defaults"}.`,
+            ui.toast(id === "look" ? "Put the lights and backdrop back as the look has them."
+              : `Reset ${title.toLowerCase()} to ${id === "lights" || id === "world" ? "the look" : "its defaults"}.`,
               () => { edit(undo); }, { anchor: `[data-section="${id}"] .disclosure-toggle`, take: true });
           }}>
           <Icon name="reset" /><span>Reset</span>
