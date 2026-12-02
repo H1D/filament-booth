@@ -17,6 +17,8 @@ declare global {
   interface Window {
     /** The stand-in's last readout, for a test to read. */
     standIn: () => StandInReadout | null;
+    /** The page's Booth, read (never written) by tools/ui/usability.ts to check that a task got done. */
+    booth: Booth;
   }
 }
 
@@ -32,6 +34,7 @@ const agent = agentControl({ booth, photos, viewport: null, storage: localStorag
 const standIn = new StandInViewport(canvas, viewportEvents(booth, ui));
 connectViewport(booth, ui, standIn);
 window.standIn = () => standIn.readout;
+window.booth = booth;
 
 createRoot(root).render(
   <StrictMode>

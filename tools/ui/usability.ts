@@ -1,0 +1,1005 @@
+/**
+ * usability.ts: how easy the booth is to understand and operate, as one number out of 10
+ * and the measurements behind it.
+ *
+ *   bun tools/ui/usability.ts [label]
+ *
+ * Drives dev/panels.html (the real shell and panels over fakes) in headless Chromium at a
+ * desktop (1440x900, mouse) and a phone (390x844, touch) viewport. Two halves:
+ *
+ * TASKS (50 percent: desktop 35, phone 15). Twenty things a seller photographing a print
+ * wants to do, each with a goal in plain words, the words a person would scan for, a
+ * success check on the Booth document (never on the DOM), and a scripted path through the
+ * UI. A path may only use what a person sees: a role and its accessible name, a visible
+ * text, or a section heading. Every step is executed for real and costed with the
+ * Keystroke-Level Model (Card, Moran and Newell):
+ *
+ *   M  1.2 s     deciding on a step
+ *   Hick         0.15 s * log2(n + 1), n = interactive controls visible at that moment
+ *   Fitts        0.1 + 0.15 * log2(D / W + 1) s from the last pointer position (W = smaller side)
+ *   B  0.2 s     a click or tap
+ *   K  0.28 s    a key, per character typed
+ *   H  0.4 s     moving the hand between keyboard and pointer
+ *   scroll 0.9 s per 75 percent of a screen the target was out of view
+ *   no scent +3 s when a step's visible words share nothing with the goal's words (a guess)
+ *   recall +4 s  when a step needs a value the person has to remember
+ *   small touch target +0.5 s on the phone when the target is under 32 px
+ *   file pick 3 s in the system file dialog
+ *
+ * A task scores floor / measured, where the floor is the same model with every essential
+ * operation on a big target in view, with scent, and 8 visible controls. A failed task
+ * scores 0.
+ *
+ * CHECKS (50 percent, equal weights). Each is 0 to 1:
+ *   axe            axe-core on the loaded app with every section and fold open
+ *   targets        share of controls at least 24 px (desktop) and 40 px (phone) on the smaller side
+ *   hover-only     share of hints readable without a mouse hover (title attributes are hover-only)
+ *   jargon         share of controls named with a term of art that explain it without hover
+ *   undo           Ctrl+Z walks back three edits, Ctrl+Shift+Z redoes one, an Undo control is visible
+ *   destructive    removing a light or a scene can be taken back (confirm or undo)
+ *   keyboard       Tab presses from the top to PHOTO, and a visible focus ring on sampled controls
+ *   first-run      with nothing open: a call to open a file in view, words on what to do, a sample to try
+ *   phone-layout   no sideways scroll, PHOTO and the preview in view, no clipped text
+ *   load           controls on show in the rail after a part opens (20 or fewer is full marks, 60 is none)
+ *   preview-help   visible words on the preview saying how to turn and zoom the view
+ *   names          share of visible controls whose accessible name is unique
+ *
+ * The task list, the cost model, the floors and the checks were written before any UI change.
+ * Writes report.json, report.md and screenshots to tools/ui/out/usability/<label>/.
+ */
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright-core";
+import { createServer, type ViteDevServer } from "vite";
+import { CHROMIUM } from "./harness";
+
+const args = process.argv.slice(2);
+const onlyArg = args.find((a) => a.startsWith("--only="));
+/** `--only=id,id` runs just those tasks and skips the checks, for quick iteration. The score is then partial. */
+const ONLY = onlyArg === undefined ? null : new Set(onlyArg.slice(7).split(","));
+const label = args.find((a) => !a.startsWith("--")) ?? "current";
+const OUT = join(import.meta.dirname, "out", "usability", label);
+mkdirSync(OUT, { recursive: true });
+
+// ---- the cost model ------------------------------------------------------------
+
+const KLM = {
+  M: 1.2, B: 0.2, K: 0.28, H: 0.4,
+  fittsA: 0.1, fittsB: 0.15, hickB: 0.15,
+  scroll: 0.9, noScent: 3, recall: 4, smallTouch: 0.5, filePick: 3,
+} as const;
+const FLOOR_VISIBLE = 8;
+
+/** One essential operation on a big target in view: M + Hick(8) + Fitts(D = W) + B. */
+const FLOOR_POINT = KLM.M + KLM.hickB * Math.log2(FLOOR_VISIBLE + 1) + KLM.fittsA + KLM.fittsB + KLM.B;
+/** One essential keyboard shortcut: M + two keys. */
+const FLOOR_SHORTCUT = KLM.M + 2 * KLM.K;
+
+// ---- tasks ---------------------------------------------------------------------
+
+/** What a person can see: a role and its accessible name, a visible text, a section heading. */
+type Target =
+  | { readonly role: Parameters<Page["getByRole"]>[0]; readonly name: string | RegExp; readonly exact?: boolean }
+  | { readonly text: string | RegExp }
+  | { readonly summary: string | RegExp }
+  | { readonly label: string | RegExp };
+
+type Step =
+  | { readonly do: "click"; readonly by: Target }
+  | { readonly do: "type"; readonly by: Target; readonly text: string; readonly enter?: boolean; readonly recall?: boolean }
+  | { readonly do: "select"; readonly by: Target; readonly option: string }
+  | { readonly do: "file"; readonly by: Target }
+  | { readonly do: "keys"; readonly keys: string; readonly count: number }
+  | { readonly do: "drag"; readonly by: Target; readonly dx: number; readonly dy: number }
+  /** The system's time, not the person's: not costed. */
+  | { readonly do: "wait"; readonly until: string; readonly ms?: number };
+
+interface Essential { readonly points: number; readonly chars?: number; readonly shortcuts?: number; readonly files?: number }
+
+interface Task {
+  readonly id: string;
+  readonly goal: string;
+  /** The words a person scans for, lower case. A step whose visible words share none of them is a guess. */
+  readonly words: readonly string[];
+  readonly start: "empty" | "loaded";
+  /** Run in the page before the task, as Booth calls. Not costed. */
+  readonly setup?: string;
+  /** A function body over `booth` (and `extra`) that returns true once the goal is met. */
+  readonly done: string;
+  readonly essential: Essential;
+  /** The path on each viewport. A phone path may differ, for example when the rail is below the preview. */
+  readonly path: readonly Step[];
+  readonly phonePath?: readonly Step[];
+}
+
+const PICK_STL = "bracket.stl";
+const TOP = `booth.doc.studio.lights.find((l) => l.id === "top")`;
+
+/** The tasks. Written before any UI change; a path may change with the UI, a goal, its words, its check and its floor may not. */
+export const TASKS: readonly Task[] = [
+  {
+    id: "open-file", goal: "Open the STL file bracket.stl from your computer.", start: "empty",
+    words: ["open", "file", "choose", "upload", "stl", "import", "load", "drop", "browse", "add"],
+    done: `return booth.print.status === "ready";`,
+    essential: { points: 1, files: 1 },
+    path: [{ do: "file", by: { role: "button", name: "Open file" } }, { do: "wait", until: `return booth.print.status === "ready";` }],
+  },
+  {
+    id: "photo-save", goal: "Take the photo and save it as a PNG.", start: "loaded",
+    words: ["photo", "render", "take", "shoot", "capture", "save", "download", "png", "export", "picture"],
+    done: `return extra.downloads.some((n) => n.endsWith(".png"));`,
+    essential: { points: 2 },
+    path: [
+      { do: "click", by: { role: "button", name: "PHOTO" } },
+      { do: "wait", until: `return document.querySelector(".photo-card")?.textContent?.includes("Done") ?? false;`, ms: 15000 },
+      { do: "click", by: { role: "button", name: "Save" } },
+    ],
+  },
+  {
+    id: "filament-colour", goal: "Make the filament red (#d32f2f).", start: "loaded",
+    words: ["filament", "colour", "color", "material", "red", "hex", "plastic"],
+    done: `return booth.doc.filament.recipe.colorHex === "#d32f2f";`,
+    essential: { points: 1, chars: 7 },
+    path: [
+      { do: "click", by: { summary: "Filament" } },
+      { do: "type", by: { role: "textbox", name: "Colour hex", exact: true }, text: "d32f2f", enter: true },
+    ],
+  },
+  {
+    id: "material", goal: "Switch the material to PLA Matte.", start: "loaded",
+    words: ["material", "filament", "pla", "matte", "preset", "type", "plastic"],
+    done: `return booth.doc.filament.presetId === "pla-matte";`,
+    essential: { points: 2 },
+    path: [
+      { do: "click", by: { summary: "Filament" } },
+      { do: "select", by: { role: "combobox", name: "Preset", exact: true }, option: "pla-matte" },
+    ],
+  },
+  {
+    id: "look-dark", goal: "Use the Dark lighting look.", start: "loaded",
+    words: ["look", "dark", "lighting", "light", "style", "mood", "preset"],
+    done: `return booth.doc.lookBase === "dark";`,
+    essential: { points: 1 },
+    path: [{ do: "click", by: { role: "radio", name: "Dark", exact: true } }],
+  },
+  {
+    id: "portrait", goal: "Make the photo portrait, 4:5.", start: "loaded",
+    words: ["portrait", "aspect", "ratio", "4:5", "frame", "shape", "crop", "orientation", "vertical"],
+    done: `const a = booth.doc.output.aspect; return a.w * 5 === a.h * 4;`,
+    essential: { points: 1 },
+    path: [
+      { do: "click", by: { summary: "Camera" } },
+      { do: "click", by: { role: "radio", name: "4:5", exact: true } },
+    ],
+  },
+  {
+    id: "turntable", goal: "Turn the part 90 degrees so another side faces the camera.", start: "loaded",
+    words: ["turn", "rotate", "spin", "turntable", "angle", "side", "pose", "orientation", "degrees"],
+    done: `return booth.doc.pose.turntableDeg === 90;`,
+    essential: { points: 1, chars: 3 },
+    path: [
+      { do: "click", by: { summary: "Pose" } },
+      { do: "type", by: { role: "textbox", name: /^Turntable value/ }, text: "90", enter: true },
+    ],
+  },
+  {
+    id: "backdrop-white", goal: "Make the background white (#ffffff).", start: "loaded",
+    words: ["background", "backdrop", "white", "colour", "color", "wall", "sweep", "world"],
+    done: `return booth.doc.studio.backdrop.color.every((c) => c > 0.99);`,
+    essential: { points: 1, chars: 7 },
+    path: [
+      { do: "click", by: { summary: "Backdrop and world" } },
+      { do: "type", by: { role: "textbox", name: "Colour hex", exact: true }, text: "ffffff", enter: true },
+    ],
+  },
+  {
+    id: "transparent", goal: "Make the photo's background transparent, for a cut-out.", start: "loaded",
+    words: ["transparent", "background", "alpha", "cut", "cutout", "remove", "png"],
+    done: `return booth.doc.output.transparentBackground === true;`,
+    essential: { points: 1 },
+    path: [
+      { do: "click", by: { summary: "Output" } },
+      { do: "click", by: { role: "switch", name: "Transparent background" } },
+    ],
+  },
+  {
+    id: "photo-size", goal: "Make the photo 3000 px on its long edge.", start: "loaded",
+    words: ["size", "resolution", "px", "pixels", "long", "edge", "large", "big", "dimension", "width", "output"],
+    done: `return booth.doc.output.longEdgePx === 3000;`,
+    essential: { points: 1, chars: 5 },
+    path: [
+      { do: "click", by: { summary: "Output" } },
+      { do: "type", by: { role: "textbox", name: /^Long edge value/ }, text: "3000", enter: true },
+    ],
+  },
+  {
+    id: "quality", goal: "Raise the photo's quality so it has less noise.", start: "loaded",
+    words: ["quality", "noise", "noisy", "clean", "samples", "detail", "grain", "high", "best"],
+    done: `return booth.doc.output.samples >= 64;`,
+    essential: { points: 1 },
+    path: [
+      { do: "click", by: { summary: "Output" } },
+      { do: "type", by: { role: "textbox", name: /^Samples value/ }, text: "128", enter: true },
+    ],
+  },
+  {
+    id: "light-off", goal: "Switch off the top light.", start: "loaded",
+    words: ["top", "light", "off", "switch", "lamp", "softbox", "on"],
+    done: `return ${TOP}?.on === false;`,
+    essential: { points: 1 },
+    path: [{ do: "click", by: { role: "switch", name: /^Top softbox: On/ } }],
+  },
+  {
+    id: "light-brighter", goal: "Make the top light twice as bright (25 W).", start: "loaded",
+    words: ["top", "light", "bright", "brighter", "brightness", "power", "watts", "w", "intensity", "softbox"],
+    done: `return ${TOP}?.powerW === 25;`,
+    essential: { points: 1, chars: 3 },
+    path: [
+      { do: "click", by: { text: "Top softbox" } },
+      { do: "type", by: { role: "textbox", name: /^Top softbox: Power value/ }, text: "25", enter: true },
+    ],
+  },
+  {
+    id: "lens", goal: "Use a 50 mm lens.", start: "loaded",
+    words: ["lens", "mm", "focal", "zoom", "50", "camera"],
+    done: `return booth.doc.camera.focalMm === 50;`,
+    essential: { points: 1 },
+    path: [
+      { do: "click", by: { summary: "Camera" } },
+      { do: "click", by: { role: "radio", name: "50", exact: true } },
+    ],
+  },
+  {
+    id: "add-scene", goal: "Make a second version of this setup to try another look on.", start: "loaded",
+    words: ["scene", "version", "copy", "duplicate", "another", "variant", "new", "add", "setup"],
+    done: `return booth.scenes.length === 2;`,
+    essential: { points: 1 },
+    path: [{ do: "click", by: { role: "button", name: "Add scene" } }],
+  },
+  {
+    id: "reset-lights", goal: "Put the lights back the way the look had them.", start: "loaded",
+    setup: `booth.update((d) => { const t = d.studio.lights.find((l) => l.id === "top"); t.powerW = 40; t.azimuth = 70; });`,
+    words: ["reset", "restore", "back", "default", "lights", "light", "undo", "revert"],
+    done: `return extra.canon(booth.doc.studio.lights) === extra.lookLights;`,
+    essential: { points: 1 },
+    path: [{ do: "click", by: { role: "button", name: "Reset Lights" } }],
+  },
+  {
+    id: "undo-mistake", goal: "You just made the background black by mistake. Undo that last change.", start: "loaded",
+    setup: `booth.update((d) => { d.studio.backdrop.color = [0.0331, 0.0997, 0.402]; }); booth.update((d) => { d.studio.backdrop.color = [0, 0, 0]; });`,
+    words: ["undo", "back", "revert", "previous", "mistake", "restore"],
+    done: `const c = booth.doc.studio.backdrop.color; return Math.abs(c[0] - 0.0331) < 0.01 && Math.abs(c[2] - 0.402) < 0.01;`,
+    essential: { points: 0, shortcuts: 1 },
+    path: [
+      { do: "click", by: { summary: "Backdrop and world" } },
+      { do: "type", by: { role: "textbox", name: "Colour hex", exact: true }, text: "3358aa", enter: true, recall: true },
+    ],
+  },
+  {
+    id: "share", goal: "Get a link to share this setup.", start: "loaded",
+    words: ["share", "link", "url", "copy", "send"],
+    done: `return (extra.clipboard ?? "").includes("#");`,
+    essential: { points: 1 },
+    path: [
+      { do: "click", by: { summary: "Setup" } },
+      { do: "click", by: { role: "button", name: "Copy link" } },
+    ],
+  },
+  {
+    id: "view-higher", goal: "Look at the part from higher up.", start: "loaded",
+    words: ["camera", "angle", "view", "higher", "above", "orbit", "elevation", "top", "tilt"],
+    done: `return booth.doc.camera.elevation >= extra.elevation0 + 15;`,
+    essential: { points: 1 },
+    path: [
+      { do: "click", by: { summary: "Camera" } },
+      { do: "click", by: { summary: "Orbit" } },
+      { do: "type", by: { role: "textbox", name: /^Elevation value/ }, text: "45", enter: true },
+    ],
+  },
+  {
+    id: "material-shine", goal: "Make the part look glossier.", start: "loaded",
+    words: ["gloss", "glossy", "glossier", "shine", "shiny", "finish", "matte", "filament", "material", "reflective"],
+    done: `return booth.doc.filament.gloss >= extra.gloss0 + 0.2;`,
+    essential: { points: 1, chars: 3 },
+    path: [
+      { do: "click", by: { summary: "Filament" } },
+      { do: "type", by: { role: "textbox", name: /^Gloss value/ }, text: "0.9", enter: true },
+    ],
+  },
+];
+
+// ---- the browser ------------------------------------------------------------------
+
+interface View { readonly name: "desktop" | "phone"; readonly width: number; readonly height: number; readonly touch: boolean }
+const DESKTOP: View = { name: "desktop", width: 1440, height: 900, touch: false };
+const PHONE: View = { name: "phone", width: 390, height: 844, touch: true };
+
+const server: ViteDevServer = await createServer({ logLevel: "error", server: { port: 0, host: "127.0.0.1" } });
+await server.listen();
+const address = server.httpServer?.address();
+if (address === null || address === undefined || typeof address === "string") throw new Error("no port");
+const origin = `http://127.0.0.1:${address.port}`;
+const browser: Browser = await chromium.launch({ executablePath: CHROMIUM, headless: true, args: ["--no-sandbox"] });
+const axeSource = readFileSync(join(import.meta.dirname, "../../node_modules/axe-core/axe.min.js"), "utf8");
+
+interface Tab { readonly page: Page; readonly context: BrowserContext; readonly downloads: string[] }
+
+async function openTab(view: View): Promise<Tab> {
+  const context = await browser.newContext({
+    viewport: { width: view.width, height: view.height }, hasTouch: view.touch, isMobile: view.touch,
+    deviceScaleFactor: 1, acceptDownloads: true,
+  });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  const page = await context.newPage();
+  const downloads: string[] = [];
+  page.on("download", (d) => { downloads.push(d.suggestedFilename()); });
+  page.on("pageerror", (e) => { console.error(`[${view.name}] page error:`, e.message); });
+  await page.goto(`${origin}/dev/panels.html`);
+  await page.evaluate(() => { localStorage.clear(); });
+  await page.goto(`${origin}/dev/panels.html`);
+  await page.waitForSelector(".app");
+  return { page, context, downloads };
+}
+
+function stlBytes(): Buffer {
+  const bytes = new Uint8Array(84 + 50);
+  new DataView(bytes.buffer).setUint32(80, 1, true);
+  return Buffer.from(bytes);
+}
+
+async function loadPart(page: Page): Promise<void> {
+  await page.evaluate(async (name) => {
+    const bytes = new Uint8Array(84 + 50);
+    new DataView(bytes.buffer).setUint32(80, 1, true);
+    await window.booth.open(new File([bytes], name));
+  }, PICK_STL);
+  await page.waitForFunction(() => window.booth.print.status === "ready");
+  await page.waitForTimeout(150);
+}
+
+function locate(page: Page, t: Target): Locator {
+  if ("role" in t) return page.getByRole(t.role, { name: t.name, exact: t.exact });
+  if ("text" in t) return page.getByText(t.text, { exact: typeof t.text === "string" });
+  if ("label" in t) return page.getByLabel(t.label);
+  return page.locator("summary").filter({ hasText: t.summary });
+}
+
+/** The first match a person could see now: rendered, not inside a closed section. Scrolling may still be needed. */
+async function visibleOne(page: Page, t: Target): Promise<Locator | null> {
+  const all = locate(page, t);
+  const n = await all.count();
+  for (let i = 0; i < n; i++) {
+    const el = all.nth(i);
+    const how = await el.evaluate((e) => {
+      const shown = (x: Element) => x.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && x.getBoundingClientRect().width >= 4;
+      if (shown(e)) return "self";
+      // A visually hidden radio or checkbox is seen, and operated, through its label.
+      if (e instanceof HTMLInputElement && (e.type === "radio" || e.type === "checkbox")) {
+        const host = e.closest("label");
+        if (host !== null && shown(host)) return "label";
+      }
+      return "none";
+    });
+    if (how === "self") return el;
+    if (how === "label") return el.locator("xpath=ancestor::label[1]");
+  }
+  return null;
+}
+
+const INTERACTIVE = `button, input:not([type=hidden]), select, textarea, summary, a[href], [role=button], [role=switch], [role=radio], [role=tab], [role=menuitem]`;
+
+/** Interactive controls rendered and on screen now. */
+async function visibleControls(page: Page): Promise<number> {
+  return page.evaluate((sel) => {
+    let n = 0;
+    for (const el of document.querySelectorAll(sel)) {
+      if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      if (r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) continue;
+      // Count what a person sees as one control: a radio's label, a visually hidden input under a chip.
+      if (el instanceof HTMLInputElement && (el.type === "radio" || el.type === "checkbox") && r.width < 4) continue;
+      n++;
+    }
+    return n;
+  }, INTERACTIVE);
+}
+
+/** What a person reads on a control: its visible text, its accessible name and the text of the label around it. */
+async function scentText(el: Locator): Promise<string> {
+  return el.evaluate((e) => {
+    const parts = [e.textContent ?? "", e.getAttribute("aria-label") ?? ""];
+    const labelled = e.getAttribute("aria-labelledby");
+    if (labelled) for (const id of labelled.split(/\s+/)) parts.push(document.getElementById(id)?.textContent ?? "");
+    const wrap = e.closest("label, .row, .slider, .segmented, .switch, .chip");
+    if (wrap !== null) parts.push(wrap.textContent ?? "");
+    if (e instanceof HTMLInputElement && e.labels) for (const l of e.labels) parts.push(l.textContent ?? "");
+    if (e instanceof HTMLInputElement && (e.type === "text" || e.type === "range")) parts.push(e.value);
+    return parts.join(" ").toLowerCase();
+  });
+}
+
+function hasScent(text: string, words: readonly string[]): boolean {
+  const tokens = text.split(/[^a-z0-9:]+/).filter(Boolean);
+  return words.some((w) => tokens.some((t) => t === w || (w.length >= 4 && t.startsWith(w)) || (t.length >= 4 && w.startsWith(t))));
+}
+
+interface StepCost {
+  readonly step: string; readonly seconds: number;
+  readonly parts: Record<string, number>; readonly scent: boolean; readonly visible: number; readonly scrolled: number;
+}
+
+interface TaskResult {
+  readonly id: string; readonly ok: boolean; readonly seconds: number; readonly floor: number; readonly score: number;
+  readonly steps: readonly StepCost[]; readonly error?: string;
+}
+
+const describe = (t: Target): string =>
+  "role" in t ? `${t.role} "${String(t.name)}"` : "text" in t ? `text "${String(t.text)}"` : "label" in t ? `label "${String(t.label)}"` : `section "${String(t.summary)}"`;
+
+function floorOf(e: Essential): number {
+  return (e.points * FLOOR_POINT) + (e.chars ?? 0) * KLM.K + (e.shortcuts ?? 0) * FLOOR_SHORTCUT + (e.files ?? 0) * KLM.filePick
+    + (e.chars !== undefined && e.points > 0 ? KLM.H : 0);
+}
+
+async function runTask(view: View, task: Task): Promise<TaskResult> {
+  const tab = await openTab(view);
+  const { page } = tab;
+  const steps: StepCost[] = [];
+  let pointer = { x: view.width / 2, y: view.height / 2 };
+  let hand: "pointer" | "keys" = "pointer";
+  try {
+    if (task.start === "loaded") await loadPart(page);
+    if (task.setup !== undefined) await page.evaluate((body) => { new Function("booth", body)(window.booth); }, task.setup);
+    await page.waitForTimeout(100);
+    const extra = await page.evaluate(async () => {
+      const canon = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => (x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
+      const base = window.booth.doc.lookBase;
+      // @ts-expect-error: a module path the dev server serves, not one tsc resolves from here.
+      const { LOOK_PRESETS } = await import("/src/presets.ts");
+      return {
+        lookLights: base === null ? "null" : canon(LOOK_PRESETS[base].studio.lights),
+        elevation0: window.booth.doc.camera.elevation, gloss0: window.booth.doc.filament.gloss,
+      };
+    });
+
+    const path = view.name === "phone" && task.phonePath !== undefined ? task.phonePath : task.path;
+    for (const step of path) {
+      if (step.do === "wait") {
+        await page.waitForFunction(new Function(step.until) as () => boolean, undefined, { timeout: step.ms ?? 8000 });
+        continue;
+      }
+      const parts: Record<string, number> = { M: KLM.M };
+      let scent = true;
+      let visible = 0;
+      let scrolled = 0;
+      if (step.do === "keys") {
+        parts.K = KLM.K * step.count;
+        if (hand === "pointer") parts.H = KLM.H;
+        hand = "keys";
+        await page.keyboard.press(step.keys);
+        scent = true;
+      } else {
+        const el = await visibleOne(page, step.by);
+        if (el === null) throw new Error(`${step.do} ${describe(step.by)}: nothing a person can see matches`);
+        visible = await visibleControls(page);
+        parts.hick = KLM.hickB * Math.log2(visible + 1);
+        scent = hasScent(await scentText(el), task.words);
+        if (!scent) parts.noScent = KLM.noScent;
+        const before = await el.boundingBox();
+        await el.scrollIntoViewIfNeeded();
+        const box = await el.boundingBox();
+        if (before === null || box === null) throw new Error(`${describe(step.by)} has no box`);
+        const outBy = Math.abs(before.y - box.y) + Math.abs(before.x - box.x);
+        if (outBy > 0) {
+          scrolled = Math.ceil(outBy / (0.75 * view.height));
+          parts.scroll = scrolled * KLM.scroll;
+        }
+        const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+        const w = Math.max(1, Math.min(box.width, box.height));
+        const d = Math.hypot(cx - pointer.x, cy - pointer.y);
+        parts.fitts = KLM.fittsA + KLM.fittsB * Math.log2(d / w + 1);
+        parts.B = KLM.B;
+        if (view.touch && w < 32) parts.smallTouch = KLM.smallTouch;
+        if (hand === "keys") parts.H = KLM.H;
+        hand = "pointer";
+        pointer = { x: cx, y: cy };
+        if (step.do === "click") {
+          await el.click();
+        } else if (step.do === "file") {
+          const chooser = page.waitForEvent("filechooser", { timeout: 4000 });
+          await el.click();
+          await (await chooser).setFiles({ name: PICK_STL, mimeType: "model/stl", buffer: stlBytes() });
+          parts.file = KLM.filePick;
+        } else if (step.do === "drag") {
+          await page.mouse.move(cx, cy);
+          await page.mouse.down();
+          await page.mouse.move(cx + step.dx, cy + step.dy, { steps: 8 });
+          await page.mouse.up();
+          parts.drag = KLM.fittsA + KLM.fittsB * Math.log2(Math.hypot(step.dx, step.dy) / 20 + 1);
+        } else if (step.do === "select") {
+          await el.click();
+          const options = await el.evaluate((s) => (s instanceof HTMLSelectElement ? s.options.length : 1));
+          await el.selectOption(step.option);
+          await page.keyboard.press("Escape").catch(() => {});
+          parts.choose = KLM.hickB * Math.log2(options + 1) + KLM.fittsA + KLM.fittsB * Math.log2(options + 1) + KLM.B;
+        } else {
+          await el.click();
+          const selected = await el.evaluate((e) => e instanceof HTMLInputElement && e.selectionStart === 0 && e.selectionEnd === e.value.length && e.value.length > 0);
+          const keys = step.text.length + (step.enter ? 1 : 0) + (selected ? 0 : 2);
+          parts.K = KLM.K * keys;
+          parts.H = (parts.H ?? 0) + KLM.H;
+          hand = "keys";
+          if (step.recall) parts.recall = KLM.recall;
+          await el.fill(step.text);
+          if (step.enter) await el.press("Enter");
+        }
+      }
+      await page.waitForTimeout(60);
+      const seconds = Object.values(parts).reduce((a, b) => a + b, 0);
+      steps.push({ step: step.do === "keys" ? `keys ${step.keys}` : `${step.do} ${describe(step.by)}`, seconds, parts, scent, visible, scrolled });
+    }
+    const ok = await page.waitForFunction(
+      ({ body, extra, downloads }) => {
+        const clipboard = (window as unknown as { __clip?: string }).__clip;
+        const canon = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => (x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
+        return new Function("booth", "extra", body)(window.booth, { ...extra, downloads, clipboard, canon }) === true;
+      },
+      { body: task.done, extra, downloads: tab.downloads },
+      { timeout: 2500 },
+    ).then(() => true, () => false);
+    let okFinal = ok;
+    if (!ok && task.done.includes("clipboard")) {
+      const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => ""));
+      okFinal = clip.includes("#");
+    }
+    if (!ok && task.done.includes("downloads")) {
+      await page.waitForTimeout(500);
+      okFinal = tab.downloads.some((n) => n.endsWith(".png"));
+    }
+    await page.screenshot({ path: join(OUT, `${view.name}-${task.id}.png`) });
+    const seconds = steps.reduce((a, s) => a + s.seconds, 0);
+    const floor = floorOf(task.essential);
+    return { id: task.id, ok: okFinal, seconds, floor, score: okFinal ? Math.min(1, floor / Math.max(seconds, 1e-9)) : 0, steps, error: okFinal ? undefined : "the goal was not met" };
+  } catch (e) {
+    await page.screenshot({ path: join(OUT, `${view.name}-${task.id}-failed.png`) }).catch(() => {});
+    const seconds = steps.reduce((a, s) => a + s.seconds, 0);
+    return { id: task.id, ok: false, seconds, floor: floorOf(task.essential), score: 0, steps, error: e instanceof Error ? e.message.split("\n")[0] : String(e) };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+// ---- checks -----------------------------------------------------------------------
+
+interface Check { readonly id: string; readonly score: number; readonly detail: string; readonly data?: unknown }
+
+/** Opens every section, light, fold and prop row, so a check sees every control there is. */
+async function openEverything(page: Page): Promise<void> {
+  for (let pass = 0; pass < 3; pass++) {
+    await page.evaluate(() => { for (const d of document.querySelectorAll("details")) d.open = true; });
+    await page.waitForTimeout(80);
+  }
+}
+
+/** Terms of art a person new to photography or slicing may not know. Fixed before any UI change. */
+const JARGON = [
+  "azimuth", "elevation", "scrim", "radiance", "agx", "samples", "ior", "anisotropy", "subsurface", "chromatic",
+  "hdr", "aperture", "f-stop", "focal", "rest face", "turntable", "seam", "top shell", "line width", "pei",
+  "overlay", "floor cards", "key side", "far side", "long edge", "spread", "denoise", "glare", "vignette",
+  "softness", "grain", "roughness", "anisotropic", "bridges", "heat gloss", "speed gloss", "soft lines",
+];
+
+async function checkAxe(page: Page): Promise<Check> {
+  await page.addScriptTag({ content: axeSource });
+  const result = await page.evaluate(async () => {
+    const r = await (window as unknown as { axe: { run: (ctx: unknown, opts: unknown) => Promise<{ violations: { id: string; impact: string; nodes: unknown[] }[] }> } })
+      .axe.run(document, { resultTypes: ["violations"] });
+    return r.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length }));
+  });
+  const weight: Record<string, number> = { critical: 0.25, serious: 0.15, moderate: 0.05, minor: 0.02 };
+  const penalty = result.reduce((a, v) => a + (weight[v.impact] ?? 0.05) * Math.min(3, v.nodes), 0);
+  return { id: "axe", score: Math.max(0, 1 - penalty), detail: result.length === 0 ? "no violations" : result.map((v) => `${v.id} (${v.impact}, ${v.nodes})`).join("; "), data: result };
+}
+
+async function targetSizes(page: Page, min: number): Promise<{ share: number; small: string[]; total: number }> {
+  return page.evaluate(({ sel, min }) => {
+    let total = 0;
+    const small: string[] = [];
+    for (const el of document.querySelectorAll(sel)) {
+      if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+      let r = el.getBoundingClientRect();
+      // A visually hidden radio or checkbox is operated through its label.
+      if (el instanceof HTMLInputElement && (el.type === "radio" || el.type === "checkbox")) {
+        const host = el.closest("label");
+        if (host !== null) r = host.getBoundingClientRect();
+      }
+      if (r.width === 0 || r.height === 0) continue;
+      total++;
+      if (Math.min(r.width, r.height) < min) {
+        const name = el.getAttribute("aria-label") ?? el.textContent?.trim().slice(0, 30) ?? el.tagName;
+        small.push(`${name} ${Math.round(r.width)}x${Math.round(r.height)}`);
+      }
+    }
+    return { share: total === 0 ? 1 : 1 - small.length / total, small, total };
+  }, { sel: INTERACTIVE, min });
+}
+
+async function checkHoverOnly(page: Page): Promise<Check> {
+  const r = await page.evaluate(() => {
+    const texts: string[] = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) texts.push(n.textContent ?? "");
+    for (const el of document.querySelectorAll("[aria-description]")) texts.push(el.getAttribute("aria-description") ?? "");
+    const all = texts.join("\n").replace(/\s+/g, " ");
+    let reachable = 0;
+    const hoverOnly: string[] = [];
+    for (const el of document.querySelectorAll("[title]")) {
+      const title = (el.getAttribute("title") ?? "").trim();
+      if (title.length < 12) continue;
+      const name = el.getAttribute("aria-label") ?? "";
+      if (title === name) continue;
+      if (all.includes(title.replace(/\s+/g, " ").slice(0, 60))) reachable++;
+      else hoverOnly.push(title.slice(0, 50));
+    }
+    return { reachable, hoverOnly };
+  });
+  const total = r.reachable + r.hoverOnly.length;
+  return {
+    id: "hover-only", score: total === 0 ? 1 : r.reachable / total,
+    detail: `${r.hoverOnly.length} of ${total} hints only on hover`, data: r.hoverOnly,
+  };
+}
+
+async function checkJargon(page: Page): Promise<Check> {
+  const r = await page.evaluate((jargon) => {
+    const nameOf = (el: Element): string => el.getAttribute("aria-label") ?? (el instanceof HTMLInputElement ? el.labels?.[0]?.textContent : null) ?? el.textContent ?? "";
+    const controls = document.querySelectorAll("input:not([type=hidden]), select, [role=switch], fieldset.segmented, button");
+    let total = 0;
+    const unexplained: string[] = [];
+    const seen = new Set<string>();
+    for (const el of controls) {
+      if (!el.checkVisibility()) continue;
+      const name = nameOf(el).toLowerCase();
+      const term = jargon.find((j) => name.includes(j));
+      if (term === undefined) continue;
+      const key = name.replace(/ value.*$/, "");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      total++;
+      const described = (el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean)
+        .map((id) => document.getElementById(id)?.textContent ?? "").join(" ").trim();
+      const own = el.getAttribute("aria-description") ?? "";
+      if (described.length + own.length < 15) unexplained.push(key);
+    }
+    return { total, unexplained };
+  }, JARGON);
+  return {
+    id: "jargon", score: r.total === 0 ? 1 : 1 - r.unexplained.length / r.total,
+    detail: `${r.unexplained.length} of ${r.total} terms of art unexplained without hover`, data: r.unexplained,
+  };
+}
+
+async function checkUndo(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    const original = await page.evaluate(() => JSON.stringify(window.booth.doc));
+    // Three edits through the UI, as a person makes them.
+    await page.getByRole("radio", { name: "Dark", exact: true }).first().click();
+    await page.locator("summary").filter({ hasText: "Output" }).click();
+    await page.getByRole("switch", { name: "Transparent background" }).click();
+    await page.locator("summary").filter({ hasText: "Pose" }).click();
+    const turn = page.getByRole("textbox", { name: /^Turntable value/ });
+    await turn.fill("45");
+    await turn.press("Enter");
+    await page.locator("body").click({ position: { x: 300, y: 300 } }).catch(() => {});
+    await page.waitForTimeout(100);
+    const edited = await page.evaluate(() => JSON.stringify(window.booth.doc));
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    for (let i = 0; i < 3; i++) { await page.keyboard.press(`${mod}+z`); await page.waitForTimeout(60); }
+    const undone = await page.evaluate(() => JSON.stringify(window.booth.doc));
+    await page.keyboard.press(`${mod}+Shift+z`);
+    await page.waitForTimeout(60);
+    const redone = await page.evaluate(() => JSON.stringify(window.booth.doc));
+    const lookAfterRedo = await page.evaluate(() => window.booth.doc.lookBase);
+    const visibleUndo = await visibleOne(page, { role: "button", name: /undo/i }) !== null;
+    const undoOk = edited !== original && undone === original;
+    const redoOk = undoOk && redone !== original && lookAfterRedo === "dark";
+    const score = (undoOk ? 0.5 : 0) + (redoOk ? 0.25 : 0) + (visibleUndo ? 0.25 : 0);
+    return { id: "undo", score, detail: `undo of three edits ${undoOk ? "restores" : "does not restore"} the document, redo ${redoOk ? "works" : "does not work"}, undo control ${visibleUndo ? "visible" : "not visible"}` };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+async function checkDestructive(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const mod = process.platform === "darwin" ? "Meta" : "Control";
+  const outcomes: string[] = [];
+  let ok = 0;
+  try {
+    await loadPart(page);
+    // A light.
+    const lights0 = await page.evaluate(() => window.booth.doc.studio.lights.length);
+    await page.getByText("Top softbox", { exact: true }).first().click();
+    await page.getByRole("button", { name: /^Remove light/ }).first().click();
+    await page.waitForTimeout(100);
+    let lights = await page.evaluate(() => window.booth.doc.studio.lights.length);
+    if (lights === lights0) { ok++; outcomes.push("light: asked first"); }
+    else {
+      const undoButton = await visibleOne(page, { role: "button", name: /undo/i });
+      if (undoButton !== null) await undoButton.click(); else await page.keyboard.press(`${mod}+z`);
+      await page.waitForTimeout(100);
+      lights = await page.evaluate(() => window.booth.doc.studio.lights.length);
+      if (lights === lights0) { ok++; outcomes.push("light: undo brings it back"); } else outcomes.push("light: gone for good");
+    }
+    // A scene.
+    await page.getByRole("button", { name: "Add scene" }).click();
+    await page.waitForTimeout(100);
+    const scenes0 = await page.evaluate(() => window.booth.scenes.length);
+    await page.getByRole("button", { name: /^Remove/ }).filter({ hasNotText: "light" }).first().click();
+    await page.waitForTimeout(100);
+    let scenes = await page.evaluate(() => window.booth.scenes.length);
+    if (scenes === scenes0) { ok++; outcomes.push("scene: asked first"); }
+    else {
+      const undoButton = await visibleOne(page, { role: "button", name: /undo/i });
+      if (undoButton !== null) await undoButton.click(); else await page.keyboard.press(`${mod}+z`);
+      await page.waitForTimeout(100);
+      scenes = await page.evaluate(() => window.booth.scenes.length);
+      if (scenes === scenes0) { ok++; outcomes.push("scene: undo brings it back"); } else outcomes.push("scene: gone for good");
+    }
+  } catch (e) {
+    outcomes.push(`error: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "destructive", score: ok / 2, detail: outcomes.join("; ") };
+}
+
+async function checkKeyboard(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    await page.mouse.click(5, 895).catch(() => {});
+    let tabs = 0;
+    for (; tabs < 60; tabs++) {
+      await page.keyboard.press("Tab");
+      const name = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
+      if (name === "PHOTO") { tabs++; break; }
+    }
+    const reach = tabs <= 4 ? 1 : tabs >= 30 ? 0 : 1 - (tabs - 4) / 26;
+    // Focus rings: Tab through the first 25 stops and check each draws an outline or ring.
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    let ringed = 0, stops = 0;
+    for (let i = 0; i < 25; i++) {
+      await page.keyboard.press("Tab");
+      const has = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (el === null || el === document.body) return null;
+        const s = getComputedStyle(el);
+        const outline = s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 1;
+        const ring = s.boxShadow !== "none";
+        // A visually hidden input shows its ring on its label.
+        const host = el.closest("label");
+        const hostRing = host !== null && (getComputedStyle(host).outlineStyle !== "none" || getComputedStyle(host).boxShadow !== "none");
+        return outline || ring || hostRing;
+      });
+      if (has === null) continue;
+      stops++;
+      if (has) ringed++;
+    }
+    const rings = stops === 0 ? 0 : ringed / stops;
+    return { id: "keyboard", score: 0.5 * reach + 0.5 * rings, detail: `PHOTO after ${tabs} Tab presses, focus ring on ${ringed} of ${stops} stops` };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+async function checkFirstRun(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    const cta = await page.evaluate(() => [...document.querySelectorAll("button")].some((b) => {
+      const r = b.getBoundingClientRect();
+      return /open|choose|upload/i.test(b.textContent ?? "") && b.checkVisibility() && r.top >= 0 && r.bottom <= innerHeight;
+    }));
+    const words = await page.evaluate(() => /drop|open|choose/i.test(document.querySelector("main")?.textContent ?? ""));
+    const sample = (await visibleOne(page, { role: "button", name: /sample|example|try|demo/i })) !== null;
+    const score = (cta ? 0.4 : 0) + (words ? 0.2 : 0) + (sample ? 0.4 : 0);
+    return { id: "first-run", score, detail: `open call in view ${cta}, guidance ${words}, sample to try ${sample}` };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+async function checkPhoneLayout(): Promise<Check> {
+  const tab = await openTab(PHONE);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.screenshot({ path: join(OUT, "phone-loaded.png") });
+    const r = await page.evaluate(() => {
+      const sideways = document.documentElement.scrollWidth > innerWidth + 1;
+      const photo = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "PHOTO");
+      const pr = photo?.getBoundingClientRect();
+      const photoInView = pr !== undefined && pr.top >= 0 && pr.bottom <= innerHeight && pr.left >= 0 && pr.right <= innerWidth;
+      const canvas = document.querySelector(".canvas-slot")?.getBoundingClientRect();
+      const previewShare = canvas === undefined ? 0 : Math.max(0, Math.min(canvas.bottom, innerHeight) - Math.max(canvas.top, 0)) / innerHeight;
+      const clipped: string[] = [];
+      for (const el of document.querySelectorAll("body *")) {
+        if (!(el instanceof HTMLElement) || !el.checkVisibility() || el.children.length > 0) continue;
+        if ((el.textContent ?? "").trim() === "") continue;
+        if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== "visible") clipped.push((el.textContent ?? "").trim().slice(0, 30));
+      }
+      return { sideways, photoInView, previewShare, clipped };
+    });
+    const score = (r.sideways ? 0 : 0.3) + (r.photoInView ? 0.3 : 0) + Math.min(1, r.previewShare / 0.35) * 0.2 + (r.clipped.length === 0 ? 0.2 : Math.max(0, 0.2 - 0.05 * r.clipped.length));
+    return { id: "phone-layout", score, detail: `sideways scroll ${r.sideways}, PHOTO in view ${r.photoInView}, preview ${(r.previewShare * 100).toFixed(0)} percent of the screen, clipped text: ${r.clipped.join(" | ") || "none"}` };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+async function checkLoad(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.screenshot({ path: join(OUT, "desktop-loaded.png") });
+    const n = await page.evaluate((sel) => {
+      const rail = document.querySelector(".rail");
+      if (rail === null) return 0;
+      let count = 0;
+      for (const el of rail.querySelectorAll(sel)) {
+        if (!el.checkVisibility({ visibilityProperty: true })) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        if (el instanceof HTMLInputElement && (el.type === "radio" || el.type === "checkbox") && r.width < 4) continue;
+        // A slider's range and its number field are one control to a person.
+        if (el instanceof HTMLInputElement && el.type === "text" && el.closest(".slider") !== null) continue;
+        count++;
+      }
+      return count;
+    }, INTERACTIVE);
+    const score = n <= 20 ? 1 : n >= 60 ? 0 : 1 - (n - 20) / 40;
+    return { id: "load", score, detail: `${n} controls on show in the rail with a part open` };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+async function checkPreviewHelp(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    const text = await page.evaluate(() => {
+      const stage = document.querySelector("main");
+      if (stage === null) return "";
+      const parts: string[] = [];
+      const walker = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+        const host = n.parentElement;
+        if (host !== null && host.checkVisibility()) parts.push(n.textContent ?? "");
+      }
+      return parts.join(" ").toLowerCase();
+    });
+    const turn = /drag/.test(text);
+    const zoom = /(scroll|wheel|pinch|zoom)/.test(text);
+    return { id: "preview-help", score: (turn ? 0.5 : 0) + (zoom ? 0.5 : 0), detail: `drag to turn ${turn ? "explained" : "not explained"}, zoom ${zoom ? "explained" : "not explained"}` };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+async function checkNames(page: Page): Promise<Check> {
+  const r = await page.evaluate((sel) => {
+    const nameOf = (el: Element): string => el.getAttribute("aria-label") ?? (el instanceof HTMLInputElement ? el.labels?.[0]?.textContent : null) ?? el.textContent ?? "";
+    const names = new Map<string, number>();
+    for (const el of document.querySelectorAll(sel)) {
+      if (!el.checkVisibility()) continue;
+      if (el.tagName === "SUMMARY") continue;
+      const name = nameOf(el).trim();
+      if (name === "" || (el instanceof HTMLInputElement && el.type === "radio")) continue;
+      names.set(name, (names.get(name) ?? 0) + 1);
+    }
+    let total = 0, dup = 0;
+    const dups: string[] = [];
+    for (const [n, c] of names) { total += c; if (c > 1) { dup += c; dups.push(`${n} x${c}`); } }
+    return { total, dup, dups };
+  }, INTERACTIVE);
+  return { id: "names", score: r.total === 0 ? 1 : 1 - r.dup / r.total, detail: `${r.dup} of ${r.total} controls share a name: ${r.dups.slice(0, 8).join(", ") || "none"}`, data: r.dups };
+}
+
+// ---- run --------------------------------------------------------------------------
+
+const started = Date.now();
+const desktop: TaskResult[] = [];
+const phone: TaskResult[] = [];
+for (const task of TASKS) {
+  if (ONLY !== null && !ONLY.has(task.id)) continue;
+  desktop.push(await runTask(DESKTOP, task));
+  phone.push(await runTask(PHONE, task));
+  const d = desktop[desktop.length - 1]!, p = phone[phone.length - 1]!;
+  console.log(`${task.id.padEnd(16)} desktop ${d.ok ? `${d.seconds.toFixed(1)} s` : "FAIL"} (${(d.score * 10).toFixed(1)})  phone ${p.ok ? `${p.seconds.toFixed(1)} s` : "FAIL"} (${(p.score * 10).toFixed(1)})${d.error ? `  desktop: ${d.error}` : ""}${p.error ? `  phone: ${p.error}` : ""}`);
+}
+
+const checks: Check[] = [];
+if (ONLY === null) {
+  const tab = await openTab(DESKTOP);
+  await loadPart(tab.page);
+  await openEverything(tab.page);
+  checks.push(await checkAxe(tab.page));
+  const desk = await targetSizes(tab.page, 24);
+  checks.push(await checkHoverOnly(tab.page));
+  checks.push(await checkJargon(tab.page));
+  checks.push(await checkNames(tab.page));
+  await tab.context.close();
+  const ptab = await openTab(PHONE);
+  await loadPart(ptab.page);
+  await openEverything(ptab.page);
+  const touch = await targetSizes(ptab.page, 40);
+  await ptab.context.close();
+  checks.push({
+    id: "targets", score: (desk.share + touch.share) / 2,
+    detail: `desktop ${desk.small.length} of ${desk.total} under 24 px, phone ${touch.small.length} of ${touch.total} under 40 px`,
+    data: { desktop: desk.small, phone: touch.small },
+  });
+}
+if (ONLY === null) {
+  checks.push(await checkUndo());
+  checks.push(await checkDestructive());
+  checks.push(await checkKeyboard());
+  checks.push(await checkFirstRun());
+  checks.push(await checkPhoneLayout());
+  checks.push(await checkLoad());
+  checks.push(await checkPreviewHelp());
+}
+
+for (const c of checks) console.log(`${c.id.padEnd(14)} ${(c.score * 10).toFixed(1)}  ${c.detail}`);
+
+const mean = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
+const taskDesktop = mean(desktop.map((t) => t.score));
+const taskPhone = mean(phone.map((t) => t.score));
+const checkScore = mean(checks.map((c) => c.score));
+const total = 10 * (0.35 * taskDesktop + 0.15 * taskPhone + 0.5 * checkScore);
+const summary = {
+  label, total: Number(total.toFixed(2)),
+  tasksDesktop: Number((10 * taskDesktop).toFixed(2)), tasksPhone: Number((10 * taskPhone).toFixed(2)), checks: Number((10 * checkScore).toFixed(2)),
+  completed: { desktop: desktop.filter((t) => t.ok).length, phone: phone.filter((t) => t.ok).length, of: TASKS.length },
+  secondsDesktop: Number(desktop.reduce((a, t) => a + t.seconds, 0).toFixed(1)),
+  secondsPhone: Number(phone.reduce((a, t) => a + t.seconds, 0).toFixed(1)),
+  floorSeconds: Number(desktop.reduce((a, t) => a + t.floor, 0).toFixed(1)),
+  ranForS: Math.round((Date.now() - started) / 1000),
+};
+writeFileSync(join(OUT, "report.json"), JSON.stringify({ summary, klm: KLM, desktop, phone, checks }, null, 2));
+
+const md = [
+  `# Usability benchmark: ${label}`,
+  "",
+  `**${summary.total.toFixed(2)} / 10**: tasks on desktop ${summary.tasksDesktop}, on phone ${summary.tasksPhone}, checks ${summary.checks}.`,
+  `Tasks done: desktop ${summary.completed.desktop} of ${summary.completed.of}, phone ${summary.completed.phone} of ${summary.completed.of}. Predicted time for all tasks: desktop ${summary.secondsDesktop} s, phone ${summary.secondsPhone} s, floor ${summary.floorSeconds} s.`,
+  "",
+  "| Task | Desktop s | Floor s | Score | Phone s | Score | Steps (desktop) |",
+  "|---|---|---|---|---|---|---|",
+  ...TASKS.filter((t) => ONLY === null || ONLY.has(t.id)).map((t, i) => {
+    const d = desktop[i]!, p = phone[i]!;
+    const trail = d.steps.map((s) => `${s.step}${s.scent ? "" : " (no scent)"}${s.scrolled ? ` (scroll ${s.scrolled})` : ""}`).join(" → ");
+    return `| ${t.id} | ${d.ok ? d.seconds.toFixed(1) : "FAIL"} | ${d.floor.toFixed(1)} | ${(d.score * 10).toFixed(1)} | ${p.ok ? p.seconds.toFixed(1) : "FAIL"} | ${(p.score * 10).toFixed(1)} | ${trail}${d.error ? ` (${d.error})` : ""}${p.error ? ` (phone: ${p.error})` : ""} |`;
+  }),
+  "",
+  "| Check | Score | Detail |",
+  "|---|---|---|",
+  ...checks.map((c) => `| ${c.id} | ${(c.score * 10).toFixed(1)} | ${c.detail.replaceAll("|", "/")} |`),
+  "",
+].join("\n");
+writeFileSync(join(OUT, "report.md"), md);
+console.log(`\nUSABILITY ${summary.total.toFixed(2)} / 10  (tasks desktop ${summary.tasksDesktop}, phone ${summary.tasksPhone}, checks ${summary.checks})  ${join(OUT, "report.md")}`);
+
+await browser.close();
+await server.close();
