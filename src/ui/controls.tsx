@@ -15,7 +15,7 @@
  * accessible description too.
  */
 import { createContext, use, useId, useState, type KeyboardEvent, type ReactNode } from "react";
-import { HostContext } from "./hooks";
+import { HostContext, SceneKeyContext } from "./hooks";
 import { Icon } from "./icons";
 import { colourHex } from "./color";
 import { useFeedback, type SetFeedback } from "./feedback";
@@ -68,11 +68,13 @@ export function NumberField({ name, value, onChange, mapping, unit, prefix, disa
   disabled?: boolean; describedBy?: string; onFeedback: SetFeedback; className?: string;
 }) {
   // Typing in progress, with the value it was typed against: if the value changes another way, the typing is dropped.
-  const [typed, setTyped] = useState<{ text: string; base: number; invalid: boolean } | null>(null);
-  const live = typed !== null && Object.is(typed.base, value) ? typed : null;
+  // The base is the value and the scene: typing never carries over to another scene that happens to share the value.
+  const scene = use(SceneKeyContext);
+  const [typed, setTyped] = useState<{ text: string; base: number; scene: string; invalid: boolean } | null>(null);
+  const live = typed !== null && Object.is(typed.base, value) && typed.scene === scene ? typed : null;
   const draft = live?.text ?? null;
   const invalid = live?.invalid ?? false;
-  const setDraft = (text: string | null) => { setTyped(text === null ? null : { text, base: value, invalid: false }); };
+  const setDraft = (text: string | null) => { setTyped(text === null ? null : { text, base: value, scene, invalid: false }); };
   const setInvalid = (bad: boolean) => { setTyped((t) => (t === null ? t : { ...t, invalid: bad })); };
   const { range, limits } = mapping;
   // The slider's ends as values (a log or stepped slider's range is in positions, not values).
@@ -82,7 +84,7 @@ export function NumberField({ name, value, onChange, mapping, unit, prefix, disa
 
   const commit = () => {
     if (draft === null) return;
-    if (draft.trim() === "") { setDraft(null); return; }
+    if (draft.trim() === "") { setDraft(null); onFeedback(null); return; }
     const parsed = parseTyped(draft, { prefix, unit, int: mapping.int });
     if (!Number.isFinite(parsed)) {
       // The text stays in the box, marked, until it is fixed or Escape drops it.
@@ -200,7 +202,7 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
       <NumberField name={`${name} value`} value={value} onChange={onChange} mapping={mapping} unit={unit} prefix={prefix}
         disabled={disabled} describedBy={described} onFeedback={setFeedback} />
       {changed && !disabled ? (
-        <button type="button" className="icon-btn slider-reset" aria-label={`Reset ${name} to ${withUnit(defaultValue)}`}
+        <button type="button" className="icon-btn slider-reset" aria-label={`Reset ${name} to ${prefix ?? ""}${withUnit(defaultValue)}`}
           onClick={restore}>
           <Icon name="reset" />
         </button>
@@ -213,10 +215,12 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
 
 // ---- switch, select, segmented ---------------------------------------------------
 
-export function Switch({ label, checked, onChange, hint, disabled, bare }: {
+export function Switch({ label, checked, onChange, hint, disabled, bare, states }: {
   label: string; checked: boolean; onChange: (on: boolean) => void; hint?: string; disabled?: boolean;
   /** Hides the visible label. The name stays for assistive technology. */
   bare?: boolean;
+  /** Visible words for the state, such as On and Off, shown instead of the label; the name stays the label. */
+  states?: readonly [string, string];
 }) {
   const name = useName(label);
   const hintId = `${useId()}-hint`;
@@ -226,13 +230,14 @@ export function Switch({ label, checked, onChange, hint, disabled, bare }: {
         aria-describedby={hint === undefined ? undefined : hintId}
         onChange={(e) => { onChange(e.target.checked); }} />
       <span className="switch-track" aria-hidden="true" />
-      {bare ? null : <span className="switch-label">{label}</span>}
+      {bare ? null : <span className="switch-label" aria-hidden={states === undefined ? undefined : true}>{states === undefined ? label : checked ? states[0] : states[1]}</span>}
     </label>
   );
   return hint === undefined ? control : <div className="switch-row">{control}<Hint id={hintId} text={hint} /></div>;
 }
 
-export interface Option<T extends string> { readonly value: T; readonly label: string }
+/** A choice: its value, its words, and optionally what a chip shows for it (a swatch and the words). */
+export interface Option<T extends string> { readonly value: T; readonly label: string; readonly content?: ReactNode }
 
 export function Select<T extends string>({ label, value, options, onChange, hint, disabled }: {
   label: string; value: T | ""; options: readonly Option<T>[]; onChange: (value: T) => void; hint?: string; disabled?: boolean;
@@ -270,7 +275,7 @@ export function Segmented<T extends string>({ label, value, options, onChange, m
         {options.map((o) => (
           <label key={o.value} className="chip" data-marked={marked === o.value || undefined}>
             <input type="radio" name={group} value={o.value} checked={value === o.value} onChange={() => { onChange(o.value); }} />
-            <span>{o.label}</span>
+            <span>{o.content ?? o.label}</span>
           </label>
         ))}
       </div>
@@ -291,9 +296,10 @@ export function ColorField({ label, value, onChange, hint }: {
   const name = useName(label);
   const continuous = useContinuous();
   // Typing, with the colour it was typed against: a colour set another way (the swatch, a material, Undo) drops it.
-  const [typed, setTyped] = useState<{ text: string; base: string } | null>(null);
-  const draft = typed !== null && typed.base === value ? typed.text : null;
-  const setDraft = (text: string | null) => { setTyped(text === null ? null : { text, base: value }); };
+  const scene = use(SceneKeyContext);
+  const [typed, setTyped] = useState<{ text: string; base: string; scene: string } | null>(null);
+  const draft = typed !== null && typed.base === value && typed.scene === scene ? typed.text : null;
+  const setDraft = (text: string | null) => { setTyped(text === null ? null : { text, base: value, scene }); };
   const [feedback, setFeedback] = useFeedback(value);
   const commit = () => {
     if (draft === null) return;
@@ -301,7 +307,7 @@ export function ColorField({ label, value, onChange, hint }: {
     if (hex === null) {
       // The words stay in the box, marked, with what would work.
       if (draft.trim() !== "") setFeedback(`"${draft.trim()}" is not a colour. Use a hex like #d32f2f, or a name like red.`, { sticky: true, about: value });
-      else setDraft(null);
+      else { setDraft(null); setFeedback(null); }
       return;
     }
     setDraft(null);

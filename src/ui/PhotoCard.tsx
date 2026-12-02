@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Photo, StoppedBy } from "../photo/photo";
 import { downloadAs } from "./download";
-import { useHost, usePhotoSession, useScene } from "./hooks";
+import { useHost, usePhotoSession, useScene, useScenes } from "./hooks";
 import { Icon } from "./icons";
 import { QUALITY_LEVELS, formatDuration, formatEta } from "./model";
 import type { LiveProgress, Shot } from "./photo-session";
@@ -29,7 +29,11 @@ function Refining({ image }: { image: ImageBitmap | null }) {
 
 export function PhotoCard() {
   const { photos, booth } = useHost();
-  const { run, shots, shownId, open } = usePhotoSession();
+  const { run, shots, shownId, open, sceneId, batchSize, queued } = usePhotoSession();
+  const { scenes } = useScenes();
+  // While Render all runs, the card says which scene it is on and how far through the queue.
+  const sceneName = scenes.length > 1 && sceneId !== null ? scenes.find((s) => s.id === sceneId)?.name ?? null : null;
+  const batch = batchSize > 1 && run.phase === "running" ? ` · scene ${batchSize - queued.length} of ${batchSize}` : "";
   const docRev = useScene().docRev;
   const card = useRef<HTMLElement>(null);
   const shown = shots.find((s) => s.id === shownId) ?? null;
@@ -64,21 +68,6 @@ export function PhotoCard() {
     if (inside) document.querySelector<HTMLButtonElement>(".topbar .photo")?.focus();
   }, [photos]);
 
-  // Escape puts the card away; a running photo carries on and the preview's Photo button brings it back.
-  // An Escape that something nearer used (typing dropped from a field, the focus tool, a toast) has
-  // been marked done, and a dialog or another open popover takes its own Escape.
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      if (e.target instanceof HTMLSelectElement) return;
-      if (document.querySelector("dialog[open]") !== null) return;
-      if ([...document.querySelectorAll("[popover]")].some((p) => p !== card.current && p.matches(":popover-open"))) return;
-      close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => { window.removeEventListener("keydown", onKey); };
-  }, [open, close]);
 
 
   if (!open) return null;
@@ -88,7 +77,7 @@ export function PhotoCard() {
   return (
     <section ref={card} className="photo-card" popover="manual" aria-label="Your photo" data-phase={run.phase}>
       <header>
-        <h2>Your photo</h2>
+        <h2>Your photo{sceneName === null ? "" : `: ${sceneName}`}{batch}</h2>
         <span className="state" role="status">
           {progress !== null ? STATE_LABELS[progress.state]
             : run.phase === "cancelled" ? "Cancelled"
@@ -140,11 +129,12 @@ export function PhotoCard() {
         <Result key={shown.id} shot={shown} stale={shown.photo.docRev !== docRev && booth.scene.part !== null} />
       ) : null}
 
-      {shots.length > 1 ? (
+      {/* The tray shows once there is a photo to go back to: two or more, or one while another runs or after it failed. */}
+      {shots.length > 1 || (shots.length > 0 && run.phase !== "idle") ? (
         <ul className="thumbs" aria-label="Photos taken this session">
           {shots.map((shot, i) => (
             <li key={shot.id}>
-              <button type="button" aria-pressed={shot.id === shownId} aria-label={`Photo ${i + 1}, ${shot.photo.width} by ${shot.photo.height}`}
+              <button type="button" aria-pressed={run.phase === "idle" && shot.id === shownId} aria-label={`Photo ${i + 1}, ${shot.photo.width} by ${shot.photo.height}`}
                 onClick={() => { photos.show(shot.id); }}>
                 <img src={shot.url} alt="" />
               </button>

@@ -22,7 +22,7 @@ async function check(name: string, body: () => Promise<string>): Promise<void> {
     const detail = await body();
     results.push({ name, ok: true, detail });
   } catch (e) {
-    results.push({ name, ok: false, detail: e instanceof Error ? e.message : String(e) });
+    results.push({ name, ok: false, detail: e instanceof Error ? e.message.replace(/\s+/g, " ").slice(0, 900) : String(e) });
   }
   const r = results[results.length - 1];
   console.log(`${r.ok ? "PASS" : "FAIL"}  ${r.name}: ${r.detail}`);
@@ -67,7 +67,7 @@ async function lightPower(page: Page, id: string): Promise<number | null> {
 }
 
 async function expandLight(page: Page, id: string): Promise<void> {
-  await openSection(page, "look");
+  await openSection(page, "lights");
   const row = page.locator(`.light[data-light="${id}"]`);
   if ((await row.getAttribute("data-open")) === null) await row.locator(":scope > .disclosure-head .disclosure-toggle").click();
 }
@@ -127,12 +127,12 @@ try {
     const flagged = page.locator('fieldset[aria-label="Look"] .chip[data-marked]');
     await page.locator(".chip", { hasText: "Dark" }).click();
     await until("the Dark look", async () => ((await pickedLook(page)) === "dark" ? true : null));
-    const cleanAfterLook = (await flagged.count()) === 0 && (await section(page, "look").getAttribute("data-modified")) === null;
+    const cleanAfterLook = (await flagged.count()) === 0 && (await section(page, "lights").getAttribute("data-modified")) === null;
     expect(cleanAfterLook, "a freshly applied look is already marked modified");
     await expandLight(page, "top");
     await setNumber(page, "Top softbox: Power", "9");
     await until("the look chip to be flagged", async () => ((await flagged.count()) === 1 ? true : null));
-    const marked = await section(page, "look").getAttribute("data-modified");
+    const marked = await section(page, "lights").getAttribute("data-modified");
     const chip = await flagged.innerText();
     const hint = await text(page, 'fieldset[aria-label="Look"] .hint');
     expect(marked !== null && chip === "Dark" && /changed/.test(hint), `the lights section or the look chip is not marked: hint "${hint}"`);
@@ -140,19 +140,19 @@ try {
   });
 
   await check("resetting a section restores the look and clears the mark", async () => {
-    await sectionReset(page, "look", "Look and lights").click();
-    await until("the mark to clear", async () => ((await section(page, "look").getAttribute("data-modified")) === null ? true : null));
+    await sectionReset(page, "lights", "Lights").click();
+    await until("the mark to clear", async () => ((await section(page, "lights").getAttribute("data-modified")) === null ? true : null));
     const power = await lightPower(page, "top");
     expect(power === 3, `top light is ${power} W, the Dark look has 3 W`);
     expect(await page.locator('fieldset[aria-label="Look"] .chip[data-marked]').count() === 0, "the look is still flagged");
-    expect(await sectionReset(page, "look", "Look and lights").count() === 0, "the reset button stays when nothing is modified");
+    expect(await sectionReset(page, "lights", "Lights").count() === 0, "the reset button stays when nothing is modified");
 
     await openSection(page, "camera");
-    await setNumber(page, "Turntable", "45");
+    await setNumber(page, "Part angle", "45");
     await until("the camera mark", async () => ((await section(page, "camera").getAttribute("data-modified")) !== null ? true : null));
-    await sectionReset(page, "camera", "Camera and pose").click();
+    await sectionReset(page, "camera", "Camera and lens").click();
     await until("the camera mark to clear", async () => ((await section(page, "camera").getAttribute("data-modified")) === null ? true : null));
-    return `Lights reset to the Dark look (top 3 W), mark and button gone; turntable 45 -> ${await inputValue(page, "Turntable")} degrees after the camera and pose reset`;
+    return `Lights reset to the Dark look (top 3 W), mark and button gone; turntable 45 -> ${await inputValue(page, "Part angle")} degrees after the camera and lens reset`;
   });
 
   await check("an STL slicing edit shows the re-slicing state", async () => {
@@ -236,6 +236,7 @@ try {
     });
     const expected = (before.camera.distanceM * 35) / before.camera.focalMm;
     expect(Math.abs(after.camera.distanceM - expected) / expected < 0.01, `distance ${after.camera.distanceM} is not ${expected}`);
+    await openFold(page, "camera", "Any focal length");
     await setNumber(page, "Focal length", "135");
     const long = await until("the 135 mm camera", async () => {
       const r = await standIn(page);
@@ -319,7 +320,8 @@ try {
     await until("cancelled", async () => ((await text(page, ".photo-card .state").catch(() => "")) === "Cancelled" ? true : null));
     expect(await page.getByRole("button", { name: "Save" }).count() === 0, "Save is offered for a cancelled photo");
     expect(await page.locator(".topbar .photo").isEnabled(), "PHOTO stays disabled after a cancel");
-    expect(await page.locator(".photo-card .thumbs li").count() === (photosTaken > 1 ? photosTaken : 0), "a cancelled photo reached the tray");
+    // The tray stays after a cancel, so the earlier photo is one click away, but the cancelled one is not in it.
+    expect(await page.locator(".photo-card .thumbs li").count() === photosTaken, "a cancelled photo reached the tray");
     return `Finish now was enabled mid-run: ${finish}; card shows "Cancelled", no Save, PHOTO enabled again, tray still ${photosTaken}`;
   });
 
@@ -395,7 +397,7 @@ try {
   await ready(page, "bracket.stl");
 
   await check("every control in the rail is reachable with the Tab key", async () => {
-    for (const id of ["look", "photo", "filament", "camera", "world", "props", "part", "setup", "agent"]) await openSection(page, id);
+    for (const id of ["look", "photo", "filament", "lights", "camera", "world", "props", "part", "setup", "agent"]) await openSection(page, id);
     await page.evaluate(() => {
       for (const d of document.querySelectorAll("details.fold")) d.setAttribute("open", "");
       for (const b of document.querySelectorAll<HTMLButtonElement>(".light button[aria-expanded='false']")) b.click();

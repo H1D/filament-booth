@@ -89,6 +89,18 @@
  *     the view by keyboard is announced) and phone-width (no sideways scroll at 390, 360 and 320 px
  *     against the screen width; phone-layout's own test is fooled by the widened mobile viewport).
  *   - keyboard-landing accepts a modal dialog, as well as a popover, as a confirmation that took focus.
+ *
+ * VERSION 6 (after the round 5 council, before any round 6 change; round 5 was scored again with it):
+ *   - fixed: load counted visually hidden controls (1 px skip links) as on show; overwrite-wide judged a
+ *     reset's toast by its wording, so a toast with Undo that said "Put back" failed; it now also counts
+ *     an Undo offered beside the change.
+ *   - keyboard-landing gives full marks only when focus after Undo is on the light that came back.
+ *   - four more checks: keyboard-reach (key presses from Take photo to the 50 mm lens and to the
+ *     transparent background), escape-order (a message before the photo card; typing before the focus
+ *     tool), clear-and-state (an emptied box loses its error; an off light's switch says Off) and
+ *     card-edges (Save in reach at 1280x720; after a cancel, the earlier photo one click away).
+ *   - (round 6) fixed: targets measured 1 px visually hidden skip links as targets; keyboard-reach
+ *     opened any section whose name held "photo" on the way to the lens, not just the one it is in.
  * Writes report.json, report.md and screenshots to tools/ui/out/usability/<label>/.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -168,7 +180,7 @@ export const TASKS: readonly Task[] = [
     words: ["open", "file", "choose", "upload", "stl", "import", "load", "drop", "browse", "add"],
     done: `return booth.print.status === "ready";`,
     essential: { points: 1, files: 1 },
-    path: [{ do: "file", by: { role: "button", name: "Open file" } }, { do: "wait", until: `return booth.print.status === "ready";` }],
+    path: [{ do: "file", by: { role: "button", name: /^(Open file|Choose a file)$/ } }, { do: "wait", until: `return booth.print.status === "ready";` }],
   },
   {
     id: "photo-save", goal: "Take the photo and save it as a PNG.", start: "loaded",
@@ -231,7 +243,7 @@ export const TASKS: readonly Task[] = [
     words: ["transparent", "background", "alpha", "cut", "cutout", "remove", "png"],
     done: `return booth.doc.output.transparentBackground === true;`,
     essential: { points: 1 },
-    path: [{ do: "click", by: { role: "switch", name: "Transparent background" } }],
+    path: [{ do: "click", by: { role: "radio", name: /^Transparent/ } }],
   },
   {
     id: "photo-size", goal: "Make the photo 3000 px on its long edge.", start: "loaded",
@@ -286,7 +298,7 @@ export const TASKS: readonly Task[] = [
     words: ["reset", "restore", "back", "default", "lights", "light", "undo", "revert"],
     done: `return extra.canon(booth.doc.studio.lights) === extra.lookLights;`,
     essential: { points: 1 },
-    path: [{ do: "click", by: { role: "button", name: /^Reset (Lights|Look)/ } }],
+    path: [{ do: "click", by: { role: "button", name: /^Reset Lights/ } }],
   },
   {
     id: "undo-mistake", goal: "You just made the background black by mistake. Undo that last change.", start: "loaded",
@@ -309,7 +321,7 @@ export const TASKS: readonly Task[] = [
     words: ["camera", "angle", "view", "higher", "above", "orbit", "elevation", "top", "tilt"],
     done: `return booth.doc.camera.elevation >= extra.elevation0 + 15;`,
     essential: { points: 1 },
-    path: [{ do: "drag", by: { role: "img", name: /^Studio preview/ }, dx: 0, dy: 120 }],
+    path: [{ do: "drag", by: { role: "group", name: /^Preview/ }, dx: 0, dy: 120 }],
   },
   {
     id: "material-shine", goal: "Make the part look glossier.", start: "loaded",
@@ -658,7 +670,8 @@ async function targetSizes(page: Page, min: number): Promise<{ share: number; sm
       const shown = hidden ? el.closest("label") ?? el : el;
       if (!shown.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
       const r = shown.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0) continue;
+      // Visually hidden controls (1 px skip links until focused) are not targets anyone aims at.
+      if (r.width <= 1 || r.height <= 1) continue;
       total++;
       if (Math.min(r.width, r.height) < min) {
         const name = el.getAttribute("aria-label") ?? el.textContent?.trim().slice(0, 30) ?? el.tagName;
@@ -768,7 +781,7 @@ async function checkUndo(): Promise<Check> {
     await ensureOpen(page, "Output");
     await ensureOpen(page, "Photo");
     await (await visibleOne(page, { role: "switch", name: "Transparent background" }))?.click();
-    const turn = await openUntilVisible(page, { role: "textbox", name: /^Turntable value/ });
+    const turn = await openUntilVisible(page, { role: "textbox", name: /^(Turntable|Part angle) value/ });
     if (turn === null) throw new Error("no turntable field anywhere");
     await turn.fill("45");
     await turn.press("Enter");
@@ -945,6 +958,8 @@ async function checkLoad(): Promise<Check> {
         if (el instanceof HTMLInputElement && (el.type === "radio" || el.type === "checkbox") && r.width < 4) continue;
         // A slider's range and its number field are one control to a person.
         if (el instanceof HTMLInputElement && el.type === "text" && el.closest(".slider") !== null) continue;
+        // Visually hidden controls (skip links until focused) are not on show.
+        if (r.width <= 1 || r.height <= 1) continue;
         count++;
       }
       return count;
@@ -1463,7 +1478,13 @@ async function checkOverwriteWide(): Promise<Check> {
   const { page } = tab;
   const notes: string[] = [];
   let score = 0;
-  const saidSince = async (before: readonly string[]) => (await newLines(page, before)).filter((l) => /replac|lost|reset|overwr|changes|undo/i.test(l));
+  // A message that names what was replaced, or one that offers Undo outside the top bar, says so.
+  const saidSince = async (before: readonly string[]) => {
+    const said = (await newLines(page, before)).filter((l) => /replac|lost|reset|overwr|changes|undo/i.test(l));
+    const offered = await page.locator("main [role=status]").filter({ has: page.locator("xpath=..").getByRole("button", { name: /^Undo/ }) }).count()
+      + await page.locator("main").getByRole("button", { name: /^Undo/ }).count();
+    return offered > 0 ? [...said, "an Undo is offered"] : said;
+  };
   try {
     await loadPart(page);
     // Material over a hand-set gloss.
@@ -1498,7 +1519,7 @@ async function checkOverwriteWide(): Promise<Check> {
     await page.evaluate(() => { window.booth.update((d) => { const t = d.studio.lights.find((l) => l.kind === "area"); if (t !== undefined && t.kind === "area") t.powerW = 33 as never; }); });
     await page.waitForTimeout(150);
     before = await visibleLines(page);
-    const reset = await visibleOne(page, { role: "button", name: /^Reset (Lights|Look)/ });
+    const reset = await visibleOne(page, { role: "button", name: /^Reset Lights/ });
     if (reset !== null) {
       await reset.click();
       await page.waitForTimeout(250);
@@ -1631,7 +1652,8 @@ async function checkKeyboardLanding(): Promise<Check> {
     if (onUndo) await page.keyboard.press("Enter");
     await page.waitForTimeout(250);
     const after = await focusName(page);
-    if (onUndo && after !== "the page") { score += 0.25; notes.push(`after Undo, focus is on ${after}`); } else notes.push(onUndo ? "after Undo, focus falls to the page" : "focus was not on Undo after a removal");
+    if (onUndo && /top softbox/i.test(after)) { score += 0.25; notes.push(`after Undo, focus is on ${after}`); }
+    else if (onUndo && after !== "the page") { score += 0.1; notes.push(`after Undo, focus is on ${after}, not the light that came back`); } else notes.push(onUndo ? "after Undo, focus falls to the page" : "focus was not on Undo after a removal");
     // A confirmation takes focus when it opens.
     const resetAll = await openUntilVisible(page, { role: "button", name: /^Reset everything/ });
     if (resetAll !== null) {
@@ -1983,6 +2005,170 @@ async function checkPhoneWidth(): Promise<Check> {
   return { id: "phone-width", score: of === 0 ? 0 : ok / of, detail: notes.length === 0 ? "no sideways scroll at 390, 360 or 320 px" : notes.join("; ") };
 }
 
+
+// ---- version 6 checks ------------------------------------------------------------------
+
+/** Tab presses from Take photo to deep controls: the 50 mm lens chip and the transparent background. */
+async function checkKeyboardReach(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let sum = 0;
+  try {
+    await loadPart(page);
+    // A radio group is one Tab stop; inside it the arrow keys move to the choice, one press a step.
+    const radioSteps = (want: string) => `(el) => {
+      const words = (e) => ((e.closest("label")?.textContent ?? "") + " " + (e.getAttribute("aria-label") ?? "")).trim();
+      if (new RegExp(${JSON.stringify(want)}, "i").test(words(el) + " " + (el.textContent ?? ""))) return 0;
+      if (!(el instanceof HTMLInputElement) || el.type !== "radio") return -1;
+      const group = [...document.querySelectorAll('input[type=radio][name="' + el.name + '"]')];
+      const at = group.findIndex((r) => new RegExp(${JSON.stringify(want)}, "i").test(words(r)));
+      return at < 0 ? -1 : Math.abs(at - group.indexOf(el));
+    }`;
+    for (const [what, want, section] of [["the 50 mm lens", "^50\\b", "camera|lens"], ["the transparent background", "transparent", "^(jump to )?look$|backdrop"]] as const) {
+      const match = radioSteps(want);
+      await page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO }).focus();
+      // Opening a section on the way counts: Enter on a header reached by Tab, as a person does.
+      let presses = 0;
+      let found = false;
+      for (; presses < 120 && !found; presses++) {
+        await page.keyboard.press("Tab");
+        const state = await page.evaluate(({ src, section }) => {
+          const el = document.activeElement;
+          if (el === null) return "none";
+          const steps = (new Function(`return (${src})`)() as (e: Element) => number)(el);
+          if (steps >= 0) return `hit:${steps}`;
+          // A closed section header or skip link whose words name the target's section is opened.
+          // A closed header or a skip link for the section the target is in is opened, as a person would.
+          const words = (el.textContent ?? "").toLowerCase().trim();
+          if (el.matches("button[aria-expanded='false'], .skip-links button, a[href^='#']") && new RegExp(section).test(words)) return "open";
+          return "no";
+        }, { src: match, section });
+        if (state.startsWith("hit:")) { found = true; presses += Number(state.slice(4)); }
+        if (state === "open") { await page.keyboard.press("Enter"); presses++; }
+      }
+      const s = !found ? 0 : presses <= 15 ? 1 : presses >= 80 ? 0 : 1 - (presses - 15) / 65;
+      sum += s;
+      notes.push(found ? `${what}: ${presses} key presses` : `${what}: not reached in 120`);
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "keyboard-reach", score: sum / 2, detail: notes.join("; ") };
+}
+
+/** One Escape, one thing, in the order a person expects: typing, then a message, then a tool, then the photo card. */
+async function checkEscapeOrder(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  try {
+    await loadPart(page);
+    await page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO }).click();
+    await page.getByRole("button", { name: /^Save/ }).first().waitFor({ timeout: 15000 });
+    const cardShown = () => page.locator(".photo-card").evaluate((e) => e.checkVisibility()).catch(() => false);
+    // A message up (Undo's own note), focus elsewhere: Escape takes the message first, the card stays.
+    of++;
+    await page.evaluate(() => { window.booth.update((d) => { d.output.samples = 64; }); });
+    await page.locator("body").press("Control+z");
+    await page.waitForTimeout(200);
+    const toastUp = await page.locator(".toast").isVisible().catch(() => false);
+    if (toastUp) {
+      await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+      const toastGone = !(await page.locator(".toast").isVisible().catch(() => false));
+      if (toastGone && await cardShown()) { got++; notes.push("Escape takes a message before the photo card"); } else notes.push(`Escape: message gone ${toastGone}, card still up ${await cardShown()}`);
+    } else notes.push("no message after Ctrl+Z");
+    // Typing in a field with the focus tool on: Escape drops the typing only.
+    of++;
+    const focusButton = await openUntilVisible(page, { role: "button", name: /^Focus on part/ });
+    await focusButton?.click();
+    const edge = await openUntilVisible(page, { role: "textbox", name: /^Long edge value/ });
+    if (edge !== null) {
+      await edge.fill("2000");
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+      const toolOn = await page.evaluate(() => document.querySelector("[data-focus-tool]") !== null);
+      const box = await edge.inputValue();
+      if (toolOn && box !== "2000") { got++; notes.push("Escape drops the typing and leaves the focus tool on"); } else notes.push(`Escape: focus tool still on ${toolOn}, box reads ${box}`);
+      await page.keyboard.press("Escape");
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "escape-order", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** Clearing a refused box clears its error, and the state on a row's switch is written beside it. */
+async function checkClearAndState(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  try {
+    await loadPart(page);
+    const edge = await openUntilVisible(page, { role: "textbox", name: /^Long edge value/ });
+    if (edge !== null) {
+      of++;
+      await edge.fill("abc");
+      await edge.press("Enter");
+      await edge.fill("");
+      await edge.press("Enter");
+      await page.waitForTimeout(150);
+      const stuck = (await visibleLines(page)).some((l) => /is not a number/.test(l));
+      if (!stuck) { got++; notes.push("an emptied box loses its error"); } else notes.push("an emptied box keeps its error");
+    }
+    const sw = await openUntilVisible(page, { role: "switch", name: /^Top softbox: On/ });
+    if (sw !== null) {
+      of++;
+      await sw.evaluate((e) => { (e as HTMLInputElement).click(); });
+      await page.waitForTimeout(150);
+      const label = await sw.evaluate((e) => (e.closest("label")?.textContent ?? "").trim());
+      if (/off/i.test(label)) { got++; notes.push(`an off light's switch reads "${label}"`); } else notes.push(`an off light's switch reads "${label}"`);
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "clear-and-state", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** After a photo is cancelled, the one taken before is still one click away; and on a 1280x720 laptop Save is in reach. */
+async function checkCardEdges(): Promise<Check> {
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  const tab = await openTab({ name: "desktop", width: 1280, height: 720, touch: false });
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    const take = page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO });
+    await take.click();
+    const save = page.getByRole("button", { name: /^Save/ }).first();
+    await save.waitFor({ timeout: 15000 });
+    of++;
+    if (await reachable(save)) { got++; notes.push("Save in reach on a 1280x720 screen"); } else notes.push("Save out of reach on a 1280x720 screen");
+    // A second photo, cancelled.
+    await take.click();
+    await page.getByRole("button", { name: /^Cancel/ }).first().click();
+    await page.waitForTimeout(200);
+    of++;
+    const back = page.locator(".photo-card").getByRole("button", { name: /photo 1|show|back|previous/i }).first();
+    if (await back.count() > 0 && await back.isVisible()) { got++; notes.push("after a cancel, the earlier photo is one click away"); } else notes.push("after a cancel, nothing leads back to the earlier photo");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "card-edges", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
 // ---- run --------------------------------------------------------------------------
 
 const started = Date.now();
@@ -2051,6 +2237,10 @@ if (ONLY === null) {
   checks.push(await checkSafeFocus());
   checks.push(await checkOrbitSaid());
   checks.push(await checkPhoneWidth());
+  checks.push(await checkKeyboardReach());
+  checks.push(await checkEscapeOrder());
+  checks.push(await checkClearAndState());
+  checks.push(await checkCardEdges());
 }
 
 for (const c of checks) console.log(`${c.id.padEnd(14)} ${(c.score * 10).toFixed(1)}  ${c.detail}`);

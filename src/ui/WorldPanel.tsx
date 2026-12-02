@@ -1,6 +1,5 @@
 import { BOUNDS, deg, type Studio } from "../document";
-import { hexToLinear, linearToHex } from "./color";
-import { ColorField, Group, Scope, Slider, Switch } from "./controls";
+import { Group, Scope, Slider, Switch } from "./controls";
 import { linear } from "./mappings";
 import { useDoc, useEdit } from "./hooks";
 import { lookStudio } from "./model";
@@ -27,12 +26,7 @@ export function WorldPanel() {
     <>
       <Scope name="Backdrop">
         <Group title="Backdrop paper">
-          <ColorField label="Colour" value={linearToHex(backdrop.color)}
-            hint="The paper sweep behind and under the part."
-            onChange={(hex) => {
-              const rgb = hexToLinear(hex);
-              if (rgb !== null) setStudio((s) => { s.backdrop.color = rgb; });
-            }} />
+          <p className="hint">Its colour is picked under Look.</p>
           <Slider label="Roughness" mapping={ROUGHNESS} value={backdrop.roughness} defaultValue={look?.backdrop.roughness}
             hint="0 is a glossy sheet that mirrors the part, 1 is matte paper."
             onChange={(v) => { setStudio((s) => { s.backdrop.roughness = v; }); }} />

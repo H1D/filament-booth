@@ -24,8 +24,8 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
   const { shots, open: cardOpen, run } = usePhotoSession();
   const { photos } = useHost();
   useEffect(() => {
-    canvas.setAttribute("role", "img");
-    canvas.setAttribute("aria-label", "Studio preview of the part. Drag to turn the view, scroll to zoom.");
+    // The slot around the canvas is the preview's one name and role for assistive technology.
+    canvas.setAttribute("aria-hidden", "true");
     slot.current?.append(canvas);
     return () => { canvas.remove(); };
   }, [canvas]);
@@ -149,7 +149,7 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
                 <button type="button" className="btn primary" onClick={reopenLast}><Icon name="open" />Reopen {lastPart.name}</button>
               ) : null}
               <button type="button" className={lastPart !== null && missing === null ? "btn" : "btn primary"} onClick={() => { picker.current?.click(); }}>
-                <Icon name="open" />Open file
+                <Icon name="open" />Choose a file
               </button>
               <button type="button" className="btn" onClick={() => { void trySample(); }}><Icon name="sample" />Try a sample part</button>
             </div>
@@ -272,8 +272,12 @@ function Toast() {
     const timer = setTimeout(() => { ui.dismissToast(); }, TOAST_MS);
     return () => { clearTimeout(timer); };
   }, [toast, ui, held]);
+  // A toast that had focus and is replaced (Ctrl+Z pressed on its Undo) hands focus to the new one.
+  const hadFocus = useRef(false);
   useEffect(() => {
-    if (toast?.restore && (toast.take || document.activeElement === null || document.activeElement === document.body)) undo.current?.focus();
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (toast?.restore && (toast.take || lost)) undo.current?.focus();
+    else if (toast !== null && lost && hadFocus.current) box.current?.querySelector<HTMLButtonElement>("button")?.focus();
   }, [toast]);
   if (toast === null) return null;
   const restore = toast.restore;
@@ -286,7 +290,8 @@ function Toast() {
     ui.dismissToast();
     if (!inside) return;
     requestAnimationFrame(() => {
-      const to = (anchor === null ? null : document.querySelector<HTMLElement>(anchor))
+      const anchored = anchor?.map((sel) => document.querySelector<HTMLElement>(sel)).find((el) => el !== null);
+      const to = anchored
         ?? (back instanceof HTMLElement && back.isConnected ? back : null)
         ?? document.querySelector<HTMLElement>(".topbar .photo");
       to?.focus();
@@ -297,8 +302,8 @@ function Toast() {
     <div ref={box} className="pill toast"
       onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); done(); } }}
       onPointerEnter={() => { setHeld(true); }} onPointerLeave={() => { setHeld(false); }}
-      onFocus={(e) => { setHeld(true); if (!box.current?.contains(e.relatedTarget)) cameFrom.current = e.relatedTarget; }}
-      onBlur={(e) => { if (!box.current?.contains(e.relatedTarget)) setHeld(false); }}>
+      onFocus={(e) => { setHeld(true); hadFocus.current = true; if (!box.current?.contains(e.relatedTarget)) cameFrom.current = e.relatedTarget; }}
+      onBlur={(e) => { if (!box.current?.contains(e.relatedTarget)) { setHeld(false); if (e.relatedTarget !== null) hadFocus.current = false; } }}>
       <span id={message} role="status">{toast.text}</span>
       {restore !== null ? (
         <button ref={undo} type="button" className="btn quiet" aria-describedby={message} onClick={() => { restore(); done(); }}>

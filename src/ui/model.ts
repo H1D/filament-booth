@@ -12,7 +12,7 @@ import {
   DEFAULT_IMPERFECTIONS, DEFAULT_SLICE, defaultDocument,
   type BoothDocument, type LookId, type StudioLight,
 } from "../document";
-import { applyFilamentPreset, applyLook, setFocal, type Edit } from "../edits";
+import { applyFilamentPreset, setFocal, type Edit } from "../edits";
 import { LOOK_PRESETS } from "../presets";
 import type { BeadMesh, PrintSource, PrintState } from "../print";
 import { defaultFStopForPart } from "../scene";
@@ -21,12 +21,12 @@ export const SECTION_IDS = ["look", "photo", "filament", "lights", "camera", "wo
 export type SectionId = (typeof SECTION_IDS)[number];
 
 export const SECTION_TITLES: Record<SectionId, string> = {
-  look: "Look and lights",
+  look: "Look",
   photo: "Photo settings",
   filament: "Filament",
   lights: "Lights",
-  camera: "Camera and pose",
-  world: "Backdrop and environment",
+  camera: "Camera and lens",
+  world: "Backdrop paper and environment",
   props: "Props",
   part: "Part and slicing",
   setup: "Setup",
@@ -131,11 +131,19 @@ const resetFilament = (presetId: BoothDocument["filament"]["presetId"]): Edit =>
 
 const resetLights = (base: LookId): Edit => (d) => { d.studio.lights = structuredClone(LOOK_PRESETS[base].studio.lights); };
 
+/** The environment's own part: the paper's finish, the world light and the floor cards. The colour belongs to Look. */
 const resetWorld = (base: LookId): Edit => (d) => {
   const look = LOOK_PRESETS[base].studio;
-  d.studio.backdrop = structuredClone(look.backdrop);
+  d.studio.backdrop.roughness = look.backdrop.roughness;
+  d.studio.backdrop.texture = look.backdrop.texture;
   d.studio.world = structuredClone(look.world);
   d.studio.floorCards = structuredClone(look.floorCards);
+};
+
+/** The look's backdrop colour back, and the backdrop showing again. */
+const resetBackdropColour = (base: LookId): Edit => (d) => {
+  d.studio.backdrop.color = [...LOOK_PRESETS[base].studio.backdrop.color];
+  d.output.transparentBackground = DEFAULTS.output.transparentBackground;
 };
 
 function loadedMesh(print: PrintState): BeadMesh | null {
@@ -177,8 +185,8 @@ export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
       return doc.lookBase === null || look === null
         ? { modified: false, reset: null }
         : {
-          modified: !isSame(doc.studio.backdrop, look.backdrop) || !isSame(doc.studio.world, look.world)
-            || !isSame(doc.studio.floorCards, look.floorCards),
+          modified: doc.studio.backdrop.roughness !== look.backdrop.roughness || doc.studio.backdrop.texture !== look.backdrop.texture
+            || !isSame(doc.studio.world, look.world) || !isSame(doc.studio.floorCards, look.floorCards),
           reset: resetWorld(doc.lookBase),
         };
     case "camera": {
@@ -192,9 +200,13 @@ export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
       };
     }
     case "look":
+      // The look's own part is the backdrop colour and whether it shows; lights and the environment have their own sections.
       return doc.lookBase === null || look === null
         ? { modified: false, reset: null }
-        : { modified: !isSame(doc.studio, look), reset: applyLook(doc.lookBase) };
+        : {
+          modified: !isSame(doc.studio.backdrop.color, look.backdrop.color) || doc.output.transparentBackground !== DEFAULTS.output.transparentBackground,
+          reset: resetBackdropColour(doc.lookBase),
+        };
     case "photo":
       return { modified: !isSame(doc.output, DEFAULTS.output), reset: resetPhoto };
     case "props":
@@ -233,12 +245,12 @@ export const QUALITY_LEVELS = [
 
 /** The parts of the document each section's Reset writes, as dotted paths. */
 export const SECTION_PATHS: Readonly<Record<SectionId, readonly string[]>> = {
-  look: ["studio", "lookBase"],
+  look: ["studio.backdrop.color", "output.transparentBackground"],
   photo: ["output"],
   filament: ["filament"],
   lights: ["studio.lights"],
   camera: ["camera", "pose"],
-  world: ["studio.backdrop", "studio.world", "studio.floorCards"],
+  world: ["studio.backdrop.roughness", "studio.backdrop.texture", "studio.world", "studio.floorCards"],
   props: ["props"],
   part: ["slicing"],
   setup: [],

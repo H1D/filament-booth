@@ -251,7 +251,8 @@ describe("the photo section", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <PhotoPanel />);
     const switches = [...container.querySelectorAll('[role="switch"]')].map((el) => el.getAttribute("aria-label"));
-    expect(switches).toEqual(["Transparent background", "Denoise"]);
+    // The transparent background is a Backdrop chip under Look now, not a switch here.
+    expect(switches).toEqual(["Denoise"]);
     const denoise = container.querySelector<HTMLInputElement>('[role="switch"][aria-label="Denoise"]');
     expect(denoise?.checked).toBe(true);
     act(() => { denoise?.click(); });
@@ -356,13 +357,20 @@ describe("choices that replace other settings", () => {
     expect(booth.doc.lookBase).toBe("dark");
   });
 
-  test("the background chips set the backdrop, and the look's own colour is one of them", () => {
+  test("the backdrop chips set the colour, show nothing for Transparent, and open a colour field for Custom", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <LookPanel />);
-    const chips = [...container.querySelectorAll<HTMLInputElement>('fieldset[aria-label="Backdrop"] input')];
-    expect(chips.find((c) => c.checked)?.parentElement?.textContent).toBe("The look's");
-    act(() => { chips.find((c) => c.parentElement?.textContent === "White")?.click(); });
+    const chips = () => [...container.querySelectorAll<HTMLInputElement>('fieldset[aria-label="Backdrop"] input')];
+    const pick = (label: string) => { act(() => { chips().find((c) => c.parentElement?.textContent === label)?.click(); }); };
+    expect(chips().find((c) => c.checked)?.parentElement?.textContent).toBe("Look's own");
+    pick("White");
     expect(booth.doc.studio.backdrop.color).toEqual([1, 1, 1]);
+    pick("Transparent");
+    expect(booth.doc.output.transparentBackground).toBe(true);
+    expect(chips().find((c) => c.checked)?.parentElement?.textContent).toBe("Transparent");
+    pick("Custom");
+    expect(booth.doc.output.transparentBackground).toBe(false);
+    expect(container.querySelector('input[aria-label="Backdrop: Colour hex"]')).not.toBeNull();
   });
 });
 

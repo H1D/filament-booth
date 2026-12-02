@@ -57,8 +57,8 @@ export interface Toast {
    * cannot get in the way. Null for a toast that only informs.
    */
   readonly restore: (() => void) | null;
-  /** Where focus goes after Undo or Dismiss, as a selector; without one, back to where it came from. */
-  readonly anchor: string | null;
+  /** Where focus goes after Undo or Dismiss: selectors tried in order, the first that finds something wins; without one, back to where it came from. */
+  readonly anchor: readonly string[] | null;
   /** Takes focus on Undo when it appears, even if focus is still somewhere: the control that acted is about to be taken away. */
   readonly take: boolean;
   /** Tells two toasts with the same words apart, so the newer one restarts the timer. */
@@ -81,8 +81,8 @@ export class Ui {
   dismissPrintError(print: PrintState): void { this.#patch({ dismissedPrint: print }); }
   revealAgent(): void { this.#patch({ showAgent: true }); }
   setMissingPart(part: MissingSharedPart | null): void { this.#patch({ missingPart: part }); }
-  toast(text: string, restore: (() => void) | null = null, { anchor = null, take = false }: { readonly anchor?: string | null; readonly take?: boolean } = {}): void {
-    this.#patch({ toast: { text, restore, anchor, take, id: ++this.#toasts } });
+  toast(text: string, restore: (() => void) | null = null, { anchor = null, take = false }: { readonly anchor?: string | readonly string[] | null; readonly take?: boolean } = {}): void {
+    this.#patch({ toast: { text, restore, anchor: typeof anchor === "string" ? [anchor] : anchor, take, id: ++this.#toasts } });
   }
   dismissToast(): void { this.#patch({ toast: null }); }
 }

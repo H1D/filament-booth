@@ -37,7 +37,10 @@ export function LightsPanel() {
   const add = (kind: StudioLight["kind"]) => {
     const before = new Set(doc.studio.lights.map((l) => l.id));
     edit(addLight(kind));
-    setFresh(booth.doc.studio.lights.find((l) => !before.has(l.id))?.id ?? null);
+    const id = booth.doc.studio.lights.find((l) => !before.has(l.id))?.id ?? null;
+    setFresh(id);
+    // The new light opens; focus goes to it, not back to the Add button under it.
+    if (id !== null) requestAnimationFrame(() => { document.querySelector<HTMLElement>(`[data-light="${id}"] .disclosure-toggle`)?.focus(); });
   };
 
   return (
@@ -49,12 +52,13 @@ export function LightsPanel() {
           </li>
         ))}
       </ul>
-      <p className="hint" id={addHint}>Switch a light on or off, or type its watts. Open a light for where it stands and its colour. A softbox is a bright panel aimed at the part; a scrim is a large diffuser that glows from top to bottom.</p>
+      <p className="hint" id={addHint}>Switch a light on or off, or type its brightness. Open a light for where it stands and its colour.</p>
       <Fold title="Add a light">
         <div className="actions">
-          <button type="button" className="btn lights-add" aria-describedby={addHint} onClick={() => { add("area"); }}><Icon name="plus" />Add softbox</button>
-          <button type="button" className="btn" aria-describedby={addHint} onClick={() => { add("scrim"); }}><Icon name="plus" />Add scrim</button>
+          <button type="button" className="btn lights-add" aria-describedby={`${addHint}-kinds`} onClick={() => { add("area"); }}><Icon name="plus" />Add softbox</button>
+          <button type="button" className="btn" aria-describedby={`${addHint}-kinds`} onClick={() => { add("scrim"); }}><Icon name="plus" />Add scrim</button>
         </div>
+        <p className="hint" id={`${addHint}-kinds`}>A softbox is a bright panel aimed at the part. A scrim is a large diffuser that glows from top to bottom.</p>
       </Fold>
     </>
   );
@@ -70,7 +74,7 @@ function colorKindChange(light: StudioLight, kind: LightColor["kind"]): LightCol
 function LightRow({ light, base, startOpen, kindHint }: { light: StudioLight; base: LookId | null; startOpen: boolean; kindHint: string }) {
   const edit = useEdit();
   const { booth, ui } = useHost();
-  const [feedback, setFeedback] = useFeedback(light.kind === "area" ? light.powerW : null);
+  const [feedback, setFeedback] = useFeedback(light.kind === "area" ? light.powerW : light.topRadiance);
   const baseline = lookLight(base, light.id, light.kind);
   const patch = (p: LightPatch) => { edit(patchLight(light.id, p)); };
 
@@ -80,21 +84,26 @@ function LightRow({ light, base, startOpen, kindHint }: { light: StudioLight; ba
 
   // The baseline is the same kind of light, so a shared field reads the same on both.
   const was = <K extends keyof StudioLight>(key: K): StudioLight[K] | undefined => baseline?.[key];
-  const summary = light.kind === "area" ? `${formatWatts(light.powerW)} W` : "scrim";
 
   return (
-    <Disclosure className="light" open={startOpen} bodyClassName="light-body-wrap" describedBy={light.kind === "scrim" ? kindHint : undefined}
+    <Disclosure className="light" open={startOpen} bodyClassName="light-body-wrap" describedBy={light.kind === "scrim" ? `${kindHint}-kinds` : undefined}
       attrs={{ "data-light": light.id, "data-off": !light.on || undefined }}
       head={<>
         <span className="light-name">{light.name || "Unnamed light"}</span>
-        {light.kind === "scrim" ? <span className="light-meta"><span className="sr-only">, </span>{summary}</span> : null}
+        {light.kind === "scrim" ? <span className="light-meta"><span className="sr-only">, </span>scrim</span> : null}
       </>}
       below={feedback === null ? null : <Feedback id={`power-${light.id}-feedback`} text={feedback} />}
       tools={<div className="light-quick">
         {light.kind === "area" ? <PowerField light={light} onChange={(w) => { patch({ powerW: watts(w) }); }} onFeedback={setFeedback}
-          describedBy={feedback === null ? undefined : `power-${light.id}-feedback`} /> : null}
+          describedBy={feedback === null ? undefined : `power-${light.id}-feedback`} /> : (
+          // A scrim's brightness in its row too: its top, with the bottom kept in the same proportion.
+          <NumberField name={`${light.name || "Unnamed light"}: brightness`} value={light.topRadiance} mapping={RADIANCE}
+            className="light-power" onFeedback={setFeedback}
+            describedBy={feedback === null ? undefined : `power-${light.id}-feedback`}
+            onChange={(v) => { patch({ topRadiance: v, bottomRadiance: light.topRadiance > 0 ? light.bottomRadiance * (v / light.topRadiance) : light.bottomRadiance }); }} />
+        )}
         <Scope name={light.name || "Unnamed light"}>
-          <Switch label="On" checked={light.on} onChange={(on) => { patch({ on }); }} />
+          <Switch label="On" states={["On", "Off"]} checked={light.on} onChange={(on) => { patch({ on }); }} />
         </Scope>
       </div>}>
       <Scope name={light.name || "Unnamed light"}>
@@ -107,7 +116,6 @@ function LightRow({ light, base, startOpen, kindHint }: { light: StudioLight; ba
           {light.kind === "area" ? (
             <Slider label="Power" unit="W" mapping={POWER} value={light.powerW}
               defaultValue={baseline?.kind === "area" ? baseline.powerW : undefined}
-              hint="How bright the light is."
               onChange={(v) => { patch({ powerW: watts(v) }); }} />
           ) : null}
           <Slider label="Elevation" unit="°" mapping={ELEVATION} value={light.elevation} defaultValue={was("elevation")}
@@ -152,7 +160,7 @@ function LightRow({ light, base, startOpen, kindHint }: { light: StudioLight; ba
               edit(removeLight(light.id));
               ui.toast(`Removed ${light.name || "the light"}.`, () => {
                 edit((d) => { if (!d.studio.lights.some((l) => l.id === copy.id)) d.studio.lights.splice(at, 0, copy); });
-              }, { anchor: `[data-light="${copy.id}"] .disclosure-toggle, [data-section="look"] .disclosure-toggle`, take: true });
+              }, { anchor: [`[data-light="${copy.id}"] .disclosure-toggle`, ".lights-add", `[data-section="lights"] .disclosure-toggle`], take: true });
             }}>
             <Icon name="remove" />Remove light
           </button>
@@ -194,4 +202,3 @@ function PowerField({ light, onChange, onFeedback, describedBy }: {
   );
 }
 
-const formatWatts = (w: number): string => (w >= 100 ? w.toFixed(0) : w.toFixed(1).replace(/\.0$/, ""));

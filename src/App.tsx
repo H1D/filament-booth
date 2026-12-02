@@ -1,6 +1,6 @@
 import { useCallback, useEffect } from "react";
 import { useFileDrop } from "./ui/file-drop";
-import { useHost, useUi, type Host } from "./ui/hooks";
+import { useHost, type Host } from "./ui/hooks";
 import { HostProvider } from "./ui/host";
 import { PhotoCard } from "./ui/PhotoCard";
 import { Rail } from "./ui/Rail";
@@ -10,24 +10,34 @@ import { StatusLine } from "./ui/StatusLine";
 import { TopBar } from "./ui/TopBar";
 
 function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
-  const { booth, ui } = useHost();
-  const { focusTool, missingPart } = useUi();
+  const { booth, ui, photos } = useHost();
   const open = useCallback((file: File) => { void booth.open(file); }, [booth]);
   const dragging = useFileDrop(open);
   useUndoKeys(booth, ui);
 
+  // One Escape does one thing, nearest first. Typing in a field (it marks the key used), a dialog and an
+  // open menu take their own. Then the focus tool (a mode the person just entered), then a message, then
+  // the missing-file prompt, then the photo card, which gives focus back to Take photo if it had it.
   useEffect(() => {
-    if (!focusTool && missingPart === null) return;
-    // In the capture phase, so this Escape is used up here and does not also close the photo card.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      if (focusTool) ui.setFocusTool(false);
-      else if (missingPart !== null) ui.setMissingPart(null);
+      if (e.key !== "Escape" || e.defaultPrevented || e.target instanceof HTMLSelectElement) return;
+      if (document.querySelector("dialog[open]") !== null) return;
+      const card = document.querySelector(".photo-card");
+      if ([...document.querySelectorAll("[popover]")].some((p) => p !== card && p.matches(":popover-open"))) return;
+      const s = ui.state.get();
       e.preventDefault();
+      if (s.focusTool) ui.setFocusTool(false);
+      else if (s.toast !== null) ui.dismissToast();
+      else if (s.missingPart !== null) ui.setMissingPart(null);
+      else if (photos.state.get().open) {
+        const inside = card?.contains(document.activeElement) ?? false;
+        photos.dismiss();
+        if (inside) document.querySelector<HTMLButtonElement>(".topbar .photo")?.focus();
+      }
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => { window.removeEventListener("keydown", onKey, true); };
-  }, [focusTool, missingPart, ui]);
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); };
+  }, [ui, photos]);
 
   return (
     <div className="app">

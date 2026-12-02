@@ -1,20 +1,28 @@
 import type { Booth } from "../booth";
 import type { BoothDocument } from "../document";
+import { isSame } from "./model";
 import type { Ui } from "./store";
 
-/** The section a part of the document lives in, by its name in the rail. */
-function placeOf(before: Readonly<BoothDocument>, after: Readonly<BoothDocument>): string[] {
-  const places = new Set<string>();
-  if (before.slicing !== after.slicing) places.add("Part and slicing");
-  if (before.filament !== after.filament) places.add("Filament");
-  if (before.lookBase !== after.lookBase || before.studio.lights !== after.studio.lights) places.add("Look and lights");
-  if (before.studio.backdrop !== after.studio.backdrop || before.studio.world !== after.studio.world || before.studio.floorCards !== after.studio.floorCards) {
-    places.add("Backdrop and environment");
-  }
-  if (before.camera !== after.camera || before.pose !== after.pose) places.add("Camera and pose");
-  if (before.output !== after.output) places.add("Photo settings");
-  if (before.props !== after.props) places.add("Props");
-  return [...places];
+/** The sections a change touched, by their names in the rail, compared by value so one light's change names only Lights. */
+function placesOf(before: Readonly<BoothDocument>, after: Readonly<BoothDocument>): string[] {
+  const places: string[] = [];
+  const add = (changed: boolean, name: string) => { if (changed) places.push(name); };
+  const a = before.studio, b = after.studio;
+  add(before.lookBase !== after.lookBase || !isSame(a.backdrop.color, b.backdrop.color) || before.output.transparentBackground !== after.output.transparentBackground, "Look");
+  add(!isSame({ ...before.output, transparentBackground: false }, { ...after.output, transparentBackground: false }), "Photo settings");
+  add(!isSame(before.filament, after.filament), "Filament");
+  add(!isSame(a.lights, b.lights), "Lights");
+  add(!isSame(before.camera, after.camera) || !isSame(before.pose, after.pose), "Camera and lens");
+  add(a.backdrop.roughness !== b.backdrop.roughness || a.backdrop.texture !== b.backdrop.texture || !isSame(a.world, b.world) || !isSame(a.floorCards, b.floorCards), "Backdrop paper and environment");
+  add(!isSame(before.props, after.props), "Props");
+  add(!isSame(before.slicing, after.slicing), "Part and slicing");
+  return places;
+}
+
+/** "Lights", "Lights; Look", or "several sections" for a change as wide as Reset everything. */
+function list(places: readonly string[]): string {
+  if (places.length > 2) return "several sections";
+  return places.join("; ");
 }
 
 /**
@@ -26,7 +34,7 @@ export function stepHistory(booth: Booth, ui: Ui, way: "undo" | "redo"): void {
   const doc = booth.doc;
   const scenes = booth.scenes;
   if (way === "undo") booth.undo(); else booth.redo();
-  const places = booth.scenes !== scenes ? ["Scenes", ...placeOf(doc, booth.doc)] : placeOf(doc, booth.doc);
+  const places = booth.scenes !== scenes ? ["Scenes", ...placesOf(doc, booth.doc)] : placesOf(doc, booth.doc);
   const verb = way === "undo" ? "Undid" : "Redid";
-  ui.toast(places.length === 0 ? `${verb} a change.` : `${verb} a change to ${places.join(" and ")}.`);
+  ui.toast(places.length === 0 ? `${verb} a change.` : `${verb} a change in ${list(places)}.`);
 }

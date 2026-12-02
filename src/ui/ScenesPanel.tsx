@@ -17,10 +17,13 @@ export function ScenesPanel() {
   const print = usePrint();
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
+  // Typing in the name box; null shows the scene's name, so Undo of a rename shows through.
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
   const rename = (name: string) => {
-    if (active === undefined || name === active.name) return;
+    if (active === undefined || name === active.name) { setNameDraft(null); return; }
     try {
       booth.renameScene(active.id, name);
+      setNameDraft(null);
       setNameError(null);
     } catch (err) {
       setNameError(describeError(err));
@@ -28,7 +31,7 @@ export function ScenesPanel() {
   };
   // An error belongs to the box it was about: a different scene starts clean.
   const [errorScene, setErrorScene] = useState(activeId);
-  if (errorScene !== activeId) { setErrorScene(activeId); setNameError(null); }
+  if (errorScene !== activeId) { setErrorScene(activeId); setNameError(null); setNameDraft(null); }
   const hasPart = print.status === "ready" || (print.status === "error" && print.loaded !== null);
   const running = run.phase === "running";
   const active = scenes.find((s) => s.id === activeId);
@@ -94,14 +97,18 @@ export function ScenesPanel() {
           <div className="row">
             <label className="row-label" htmlFor="scene-name">Name</label>
             {/* Keyed by scene and name, so switching scenes or undoing a rename resets the draft. A refused name stays in the box, explained under it. */}
-            <input key={`${active.id}:${active.name}`} id="scene-name" type="text" className="text" spellCheck={false} defaultValue={active.name} maxLength={60}
+            <input key={active.id} id="scene-name" type="text" className="text" spellCheck={false} maxLength={60}
+              value={nameDraft ?? active.name}
               aria-invalid={nameError !== null} aria-describedby={nameError === null ? undefined : "scene-name-error"}
-              onChange={() => { if (nameError !== null) setNameError(null); }}
+              onChange={(e) => { setNameDraft(e.target.value); if (nameError !== null) setNameError(null); }}
               onBlur={(e) => { rename(e.target.value); }}
               onKeyDown={(e) => {
                 // Enter applies the name and stays in the box, so a refused name can be fixed or dropped with Escape.
                 if (e.key === "Enter") rename(e.currentTarget.value);
-                else if (e.key === "Escape") { e.preventDefault(); e.currentTarget.value = active.name; setNameError(null); }
+                else if (e.key === "Escape" && (e.currentTarget.value !== active.name || nameError !== null)) {
+                  // Escape drops a typed name; on an untouched name it is left for the photo card.
+                  e.preventDefault(); setNameDraft(null); setNameError(null);
+                }
               }} />
             {nameError === null ? null : <p className="field-feedback" id="scene-name-error" role="alert">{nameError}</p>}
           </div>
@@ -111,7 +118,7 @@ export function ScenesPanel() {
                 attempt(() => {
                   const copy = booth.sceneCopy(activeId);
                   booth.removeScene(activeId);
-                  ui.toast(`Removed ${active.name}.`, () => { booth.restoreScene(copy); }, { anchor: ".scenes button[aria-pressed='true'], .add-scene", take: true });
+                  ui.toast(`Removed ${active.name}.`, () => { booth.restoreScene(copy); }, { anchor: [".scenes button[aria-pressed='true']", ".add-scene"], take: true });
                 });
               }}>
               <Icon name="remove" />Remove

@@ -173,7 +173,9 @@ ul { list-style: none; }
 .section > .disclosure-head > .reset { margin-right: 0.75rem; flex: none; }
 .mod { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
 .reset { min-height: 1.5rem; padding: 0 0.5rem; font-size: 12px; color: var(--text-dim); }
-.hint { color: var(--text-faint); font-size: 11.5px; line-height: 1.35; max-width: 60ch; }
+.hint { color: var(--text-dim); font-size: 12.5px; line-height: 1.4; max-width: 60ch; }
+.swatch { width: 0.8rem; height: 0.8rem; border-radius: 3px; margin-right: 0.35rem; border: 1px solid var(--line); flex: none; }
+.swatch[data-none] { background: repeating-conic-gradient(var(--raised-hi) 0 25%, var(--panel) 0 50%) 0 0 / 6px 6px; }
 .slider > .hint, .slider > .field-feedback { grid-column: 1 / -1; margin-top: -0.3rem; }
 .row > .hint, .row > .field-feedback { grid-column: 2; margin-top: -0.2rem; }
 .field-feedback { color: var(--warn); font-size: 11.5px; line-height: 1.35; }
@@ -327,7 +329,8 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .lights li { background: var(--panel); }
 .light .disclosure-toggle { min-height: 2.1rem; padding: 0.2rem 0.5rem; flex-wrap: wrap; }
 .light > .field-feedback { padding: 0 0.75rem 0.35rem 2rem; }
-.light-quick .switch-label { font-size: 12px; color: var(--text-dim); }
+.light-quick .switch-label { font-size: 12px; color: var(--text-dim); min-width: 1.6rem; }
+.light[data-off] .light-power { opacity: 0.5; }
 .light-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .light-meta { color: var(--text-faint); font-variant-numeric: tabular-nums; font-size: 12px; }
 .light[data-off] .light-name, .light[data-off] .light-meta { opacity: 0.5; }
@@ -336,6 +339,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 /* ---- stage overlays --------------------------------------------------------------- */
 
 .empty { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+@media (pointer: coarse) { .empty::before { display: none; } }
 .empty::before {
   content: ""; position: absolute; inset: 1.25rem;
   border: 1px dashed var(--line); border-radius: 12px;
@@ -381,7 +385,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 
 /* Bottom right of the preview: how to move the view, and turning the part. */
 .stage-dock {
-  position: absolute; right: 0.75rem; bottom: 0.75rem;
+  position: absolute; left: 0.75rem; right: 0.75rem; bottom: 0.75rem;
   display: flex; flex-direction: column; align-items: flex-end; gap: 0.4rem; pointer-events: none;
 }
 .view-hint {
@@ -430,8 +434,8 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .photo-card {
   /* At the preview's right edge beside the rail, near Take photo and the rail where the pointer already is,
      above the turn buttons and clear of the notices along the top. */
-  position: fixed; inset: auto calc(var(--rail) + 0.75rem) calc(1.75rem + 7.5rem) auto; margin: 0; color: var(--text);
-  width: 20rem; max-width: calc(100% - 1.5rem); max-height: calc(100dvh - 16rem); overflow-y: auto;
+  position: fixed; inset: auto calc(var(--rail) + 0.75rem) calc(1.75rem + 6rem) auto; margin: 0; color: var(--text);
+  width: 20rem; max-width: calc(100% - 1.5rem); max-height: calc(100dvh - 11.5rem); overflow-y: auto;
   gap: 0.5rem; padding: 0.6rem 0.75rem 0.75rem;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   box-shadow: 0 10px 28px oklch(0 0 0 / 0.45);
@@ -446,7 +450,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .photo-body { display: grid; gap: 0.5rem; }
 .photo-frame {
   display: block; width: 100%; height: auto; border-radius: 4px; background: var(--stage);
-  max-height: min(22rem, 40dvh); object-fit: contain;
+  max-height: min(18rem, 34dvh); object-fit: contain;
 }
 .photo-frame.empty { aspect-ratio: 4 / 3; min-height: 8rem; border: 1px dashed var(--line); background: transparent; }
 .photo-zoom { display: block; padding: 0; border: 0; background: none; cursor: zoom-in; border-radius: 4px; }
@@ -536,6 +540,8 @@ progress:indeterminate::-webkit-progress-bar {
     grid-template-areas: "top" "stage" "rail" "status";
   }
   .rail { border-left: 0; border-top: 1px solid var(--line); }
+  /* While typing in the rail, the preview gives up height so the on-screen keyboard does not cover the field. */
+  .app:has(.rail input[type="text"]:focus) { grid-template-rows: auto 22vh minmax(0, 1fr) 1.75rem; }
   /* On a phone the photo is a sheet along the bottom: the picture, then Save or Cancel, all in reach. */
   .photo-card { inset: auto 0 0 0; width: auto; max-width: none; max-height: 85dvh; border-radius: 12px 12px 0 0; border-bottom: 0; }
   .photo-card .photo-frame { max-height: 36dvh; margin-inline: auto; width: auto; max-width: 100%; }
@@ -571,6 +577,11 @@ progress:indeterminate::-webkit-progress-bar {
   *, *::before, *::after, ::backdrop { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 
+/* ---- skip links: hidden until Tab reaches them, then a row of section names ---- */
+.skip-links:not(:focus-within) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip-links:focus-within { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line-soft); background: var(--raised); }
+.skip-links .btn { min-height: 1.75rem; padding: 0 0.5rem; font-size: 12px; }
+
 /* ---- scenes: a strip at the top of the rail, one line until there is a second scene ---- */
 .scene-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; padding: 0.5rem 0.75rem; }
 .scene-strip > .hint { flex: 1 1 12rem; }
@@ -597,6 +608,7 @@ progress:indeterminate::-webkit-progress-bar {
   .icon-btn.slider-reset { width: 2.5rem; height: 2.5rem; min-height: 2.5rem; }
   .chip span { min-width: 2.5rem; justify-content: center; }
   .topbar .agent-badge { min-height: 2.5rem; }
+  .skip-links .btn { min-height: 2.5rem; }
   .topbar { min-height: 3.25rem; }
 }
 

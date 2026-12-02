@@ -129,3 +129,6 @@ export function useHistory(): { canUndo: boolean; canRedo: boolean } {
   const canRedo = useSyncExternalStore(booth.subscribe, () => booth.canRedo);
   return { canUndo, canRedo };
 }
+
+/** The scene on show, for typing that must not carry over to another scene with the same value. */
+export const SceneKeyContext = createContext("");

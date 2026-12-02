@@ -6,7 +6,7 @@ import { applyOpticsPreset } from "../edits";
 import { ASPECT_PRESETS, OPTICS_PRESETS } from "../presets";
 import { Fold, Group, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
 import { linear, logarithmic } from "./mappings";
-import { useDoc, useEdit, useHost, useScene } from "./hooks";
+import { useDoc, useEdit, useHost, usePhotoSession, useScene } from "./hooks";
 import { Icon } from "./icons";
 import { DEFAULTS, QUALITY_LEVELS, formatDuration, isSame, restoreOf, titleCase } from "./model";
 
@@ -70,8 +70,8 @@ export function PosePanel() {
   const edit = useEdit();
   return (
     <>
-      <Slider label="Turntable" unit="°" mapping={TURNTABLE} value={pose.turntableDeg} defaultValue={DEFAULTS.pose.turntableDeg}
-        hint="Turns the part where it stands. The camera and lights stay put."
+      <Slider label="Part angle" unit="°" mapping={TURNTABLE} value={pose.turntableDeg} defaultValue={DEFAULTS.pose.turntableDeg}
+        hint="Which side of the part faces the camera; Turn on the preview steps it by 45°. Camera and lights stay put."
         onChange={(v) => { edit((d) => { d.pose.turntableDeg = deg(v); }); }} />
       <Select label="Rest face" value={pose.restFace} options={FACES}
         hint="Which face of the print lies on the floor."
@@ -92,6 +92,8 @@ export function PhotoPanel() {
   const edit = useEdit();
   const { booth, ui } = useHost();
   const aspect = presetOf(output.aspect);
+  const { shots } = usePhotoSession();
+  const last = shots.length === 0 ? null : shots[shots.length - 1];
   const quality = QUALITY_LEVELS.find((q) => Number(q.value) === output.samples) ?? null;
   const square = output.aspect.w === output.aspect.h;
   const portrait = output.aspect.h > output.aspect.w;
@@ -118,7 +120,7 @@ export function PhotoPanel() {
       </div>
 
       <Segmented label="Quality" value={quality?.value ?? null} options={QUALITY_LEVELS}
-        hint={`${quality === null ? `Custom, ${output.samples} samples` : `${output.samples} samples`}. Against Standard, Draft takes half the time, High 4 times and Best 16. ${limit}`}
+        hint={qualityHint(output.samples, quality?.label ?? null, last, output.timeLimitS, limit)}
         onChange={(v) => { edit((d) => { d.output.samples = Number(v); }); }} />
 
       <Slider label="Long edge" unit="px" mapping={LONG_EDGE} value={output.longEdgePx} defaultValue={DEFAULTS.output.longEdgePx}
@@ -127,9 +129,6 @@ export function PhotoPanel() {
           : "The photo's longer side. 1600 px suits a listing."}
         onChange={(v) => { edit((d) => { d.output.longEdgePx = v; }); }} />
 
-      <Switch label="Transparent background" checked={output.transparentBackground}
-        hint="Keeps the part and its shadow; drops the backdrop."
-        onChange={(on) => { edit((d) => { d.output.transparentBackground = on; }); }} />
 
       <Fold title="More photo settings">
         <Slider label="Samples" mapping={SAMPLES} value={output.samples} defaultValue={DEFAULTS.output.samples}
@@ -177,4 +176,16 @@ export function PhotoPanel() {
       </Fold>
     </>
   );
+}
+
+/**
+ * What a quality costs in time. Before the first photo, against Standard; after it, in seconds,
+ * scaled by samples from how long the last photo took here, and whether the time limit will stop it.
+ */
+function qualityHint(samples: number, level: string | null, last: { readonly seconds: number; readonly photo: { readonly samples: number; readonly width: number; readonly height: number } } | null, limitS: number, limit: string): string {
+  const named = level === null ? `Custom, ${samples} samples` : `${samples} samples`;
+  if (last === null || last.photo.samples === 0) return `${named}. Against Standard, Draft takes half the time, High 4 times and Best 16. ${limit}`;
+  const estimate = last.seconds * (samples / last.photo.samples);
+  const over = limitS > 0 && estimate > limitS;
+  return `${named}. About ${formatDuration(Math.max(1, estimate))} here, going by the last photo.${over ? ` That passes the limit, so it would stop early and be a little noisier.` : ` ${limit}`}`;
 }

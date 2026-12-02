@@ -2,7 +2,7 @@ import { BOUNDS, deg, m } from "../document";
 import { focusAt, setFocal } from "../edits";
 import { FOCAL_PRESETS_MM } from "../presets";
 import { F_STOPS, defaultFStopForPart, framePart } from "../scene";
-import { Group, Note, Segmented, Slider, type Option } from "./controls";
+import { Fold, Group, Note, Segmented, Slider, type Option } from "./controls";
 import { ladder, linear } from "./mappings";
 import { useDoc, useEdit, useHost, useScene, useUi } from "./hooks";
 import { Icon } from "./icons";
@@ -32,19 +32,30 @@ export function CameraPanel() {
 
   return (
     <>
-      <Group title="Pose">
-        <PosePanel />
+      <Group title="Lens">
+        <Segmented label="Focal length (mm)" value={FOCAL_PRESETS_MM.some((v) => v === c.focalMm) ? String(c.focalMm) : null} options={FOCALS}
+          hint="Short lenses show more around the part, long ones flatten it. The framing is kept."
+          onChange={(v) => { edit(setFocal(Number(v))); }} />
+        <Fold title="Any focal length">
+          <Slider label="Focal length" unit="mm" mapping={FOCAL} value={c.focalMm} defaultValue={DEFAULTS.camera.focalMm}
+            hint="Any lens between the ones above."
+            onChange={(v) => { edit(setFocal(v)); }} />
+        </Fold>
+        <Slider label="Aperture" prefix="f/" mapping={APERTURE} value={c.fStop}
+          defaultValue={mesh === null ? DEFAULTS.camera.fStop : defaultFStopForPart(mesh, c.focalMm, output.aspect)}
+          hint="Lower numbers blur what is out of focus. The default keeps the part sharp."
+          onChange={(v) => { edit((d) => { d.camera.fStop = v; }); }} />
       </Group>
 
       <Group title="Camera position">
         <Slider label="Azimuth" unit="°" mapping={AZIMUTH} value={c.azimuth} defaultValue={DEFAULTS.camera.azimuth}
-          hint="Angle around the part, as dragging the preview sideways."
+          hint="Angle around the part, as dragging the preview sideways. To show another side of the part itself, use Turn on the preview."
           onChange={(v) => { edit((d) => { d.camera.azimuth = deg(v); }); }} />
-        <Slider label="Elevation" unit="°" mapping={ELEVATION} value={c.elevation} defaultValue={DEFAULTS.camera.elevation}
-          hint="Angle above the floor, as dragging the preview up or down."
+        <Slider label="Height" unit="°" mapping={ELEVATION} value={c.elevation} defaultValue={DEFAULTS.camera.elevation}
+          hint="How far above the part the camera looks from. Dragging the preview down raises it."
           onChange={(v) => { edit((d) => { d.camera.elevation = deg(v); }); }} />
         <Slider label="Distance" unit="m" mapping={DISTANCE} value={c.distance}
-          hint="How far the camera stands, as scrolling over the preview."
+          hint="How far the camera stands, as scrolling or pinching the preview."
           onChange={(v) => { edit((d) => { d.camera.distance = m(v); }); }} />
         <button type="button" className="btn" disabled={mesh === null}
           onClick={() => { if (mesh !== null) edit((d) => { Object.assign(d.camera, framePart(mesh, d.camera, d.output.aspect)); }); }}>
@@ -52,17 +63,8 @@ export function CameraPanel() {
         </button>
       </Group>
 
-      <Group title="Lens">
-        <Segmented label="Focal length (mm)" value={FOCAL_PRESETS_MM.some((v) => v === c.focalMm) ? String(c.focalMm) : null} options={FOCALS}
-          hint="Short lenses show more around the part, long ones flatten it. The framing is kept."
-          onChange={(v) => { edit(setFocal(Number(v))); }} />
-        <Slider label="Focal length" unit="mm" mapping={FOCAL} value={c.focalMm} defaultValue={DEFAULTS.camera.focalMm}
-          hint="Any lens between the ones above."
-          onChange={(v) => { edit(setFocal(v)); }} />
-        <Slider label="Aperture" prefix="f/" mapping={APERTURE} value={c.fStop}
-          defaultValue={mesh === null ? DEFAULTS.camera.fStop : defaultFStopForPart(mesh, c.focalMm, output.aspect)}
-          hint="Lower numbers blur what is out of focus. The default keeps the part sharp."
-          onChange={(v) => { edit((d) => { d.camera.fStop = v; }); }} />
+      <Group title="Pose">
+        <PosePanel />
       </Group>
 
       <Group title="Focus">

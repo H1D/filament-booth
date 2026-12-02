@@ -1,6 +1,6 @@
 # Controls
 
-The React rail on the right (below the preview on a phone). A scene strip, then collapsible sections: Look and lights (the look, the backdrop and every light's on/off and watts), Photo settings, Filament (these three open), Camera and pose, Backdrop and environment, Props, Part and slicing, Setup, Agent. Every control reads `Booth` through `useSyncExternalStore` and writes through `booth.update`. Undo and redo (`booth.undo`, `booth.redo`) cover every edit and scene change; `tools/ui/usability.ts` measures how easy all of it is to use.
+The React rail on the right (below the preview on a phone). Skip links (shown when Tab reaches them), a scene strip, then collapsible sections: Look (the look and the backdrop: the look's own, a plain colour, Custom or Transparent), Photo settings, Filament, Lights (every light's On/Off and brightness in its row; these four open), Camera and lens, Backdrop paper and environment, Props, Part and slicing, Setup, Agent. Every control reads `Booth` through `useSyncExternalStore` and writes through `booth.update`. Undo and redo (`booth.undo`, `booth.redo`) cover every edit and scene change; `tools/ui/usability.ts` measures how easy all of it is to use.
 
 ```toon
 status: stable
@@ -57,7 +57,7 @@ files[41]{path,purpose}:
 - An edit that throws work away says so: removing a light, scene or prop, a section Reset, or a look, material or lens profile picked over hand edits shows a toast with Undo. Its Undo is a `restore` that writes back exactly what was replaced (`restoreOf` and `SECTION_PATHS` in `model.ts`, `booth.restoreScene`), so edits made since are kept. When the removed button takes focus with it, focus moves to Undo.
 - A note under a field is tied to the value it is about (`useFeedback(value)`), and typing is tied to the value it was typed against: when the value changes another way (the slider, Undo, a reset) both go. `parseTyped` reads a number with the field's own prefix and unit words only.
 - Slider arrow keys step the value through `mapping.nudge` (a log scale moves by about 12 percent), so every slider moves by keyboard.
-- Escape is used once: a field that drops typing, the toast, the focus tool and the missing-file prompt mark it done before the photo card sees it. Reset everything is a modal `<dialog>` that starts on Keep.
+- Escape is used once, by one handler in `App.tsx`: a field that drops typing marks it used, then the focus tool, a toast, the missing-file prompt and the photo card, in that order. Reset everything is a modal `<dialog>` that starts on Keep.
 - Typed numbers go through `NumberField` (`controls.tsx`): a refused, clamped or past-the-slider value says so under the field (`feedback.ts`). An error about text still in the box stays until it is fixed.
 - The photo card is a manual popover placed right after the top bar: top layer for paint, near in Tab order. Keyboard users are moved to Cancel while it renders and to Save when it is done.
 - Sections, light rows and prop rows are `Disclosure`s, not `<details>`: a header row with the toggle button first and its quick controls (Reset, watts, On) after it, so Tab reads left to right and never jumps back up. Folds inside a section are still `<details>`.

@@ -129,7 +129,14 @@ const UNIT_WORDS: Readonly<Record<string, readonly string[]>> = {
  */
 export function parseTyped(text: string, field: { readonly prefix?: string; readonly unit?: string; readonly int?: boolean } = {}): number {
   let t = text.trim();
-  if (field.prefix !== undefined && t.toLowerCase().startsWith(field.prefix.toLowerCase())) t = t.slice(field.prefix.length).trim();
+  // The prefix as photographers write it: "f/8", "f8" and "f 8" all mean f/8.
+  if (field.prefix !== undefined) {
+    const letters = field.prefix.replace(/[^a-z]/gi, "");
+    const written = new RegExp(`^${letters}\\s*/?\\s*`, "i");
+    if (letters !== "" && written.test(t)) t = t.replace(written, "");
+  }
+  // In a whole-number field, spaces may group thousands: "1 600".
+  if (field.int === true) t = t.replace(/^([+-]?\d{1,3})((?:[ \u00a0\u202f]\d{3})+)(?!\d)/, (_m, head: string, rest: string) => head + rest.replace(/\D/g, ""));
   const m = /^([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(.*)$/.exec(t);
   if (m === null) return Number.NaN;
   const word = m[2]!.trim().toLowerCase();

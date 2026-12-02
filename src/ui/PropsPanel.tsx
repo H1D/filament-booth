@@ -101,7 +101,8 @@ export function PropsPanel() {
             if (file !== undefined) void importFile(file, target.current);
           }} />
       </div>
-      <div id={menuId} ref={menu} popover="auto" aria-label="Add a prop" className="add-menu">
+      <div id={menuId} ref={menu} popover="auto" aria-label="Add a prop" className="add-menu"
+        onToggle={(e) => { if (e.newState === "open") e.currentTarget.querySelector<HTMLButtonElement>("button")?.focus(); }}>
         <div className="group">
           {PRIMITIVES.map((shape) => (
             <button key={shape} type="button" className="btn quiet" onClick={() => { menu.current?.hidePopover(); add(shape, shape === "plane" ? UPRIGHT_PLANE : {}); }}>
@@ -142,7 +143,7 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
       </>}
       tools={<div className="light-quick">
         <Scope name={scope}>
-          <Switch label="On" bare checked={prop.on} onChange={(on) => { patch({ on }); }} />
+          <Switch label="On" states={["On", "Off"]} checked={prop.on} onChange={(on) => { patch({ on }); }} />
         </Scope>
       </div>}>
       <Scope name={scope}>
@@ -195,7 +196,7 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
               const copy = structuredClone(prop);
               edit(removeProp(prop.id));
               ui.toast(`Removed ${label}.`, () => { edit((d) => { if (!d.props.some((p) => p.id === copy.id)) d.props.splice(at, 0, copy); }); },
-                { anchor: `[data-prop="${prop.id}"] .disclosure-toggle, .add-prop`, take: true });
+                { anchor: [`[data-prop="${prop.id}"] .disclosure-toggle`, ".add-prop"], take: true });
             }}>
             <Icon name="remove" />Remove prop
           </button>

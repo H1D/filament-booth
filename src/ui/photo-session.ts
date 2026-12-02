@@ -25,6 +25,8 @@ export type RunView =
 export interface Shot {
   readonly id: number;
   readonly photo: Photo;
+  /** How long it took, from the press to the finished PNG, for estimating the next one. */
+  readonly seconds: number;
   /** An object URL for the PNG, owned by the session. */
   readonly url: string;
 }
@@ -70,6 +72,7 @@ export class PhotoSession {
   #run: PhotoRun | null = null;
   #stopListening: (() => void) | null = null;
   #nextId = 1;
+  #startedAt = 0;
 
   /**
    * `start` photographs a scene by id, or the one on show without one.
@@ -117,6 +120,7 @@ export class PhotoSession {
     }
     this.#detach();
     this.#run = run;
+    this.#startedAt = performance.now();
     this.state.set({ ...this.state.get(), run: { phase: "running", progress: { state: "preparing", message: "Starting" } }, open: true, sceneId: sceneId ?? this.#activeScene() });
     this.#stopListening = run.onProgress((p) => { this.#onProgress(run, p); });
     // The result promise also settles on cancel. Its outcome arrives through onProgress, so this only keeps a rejection from going unhandled.
@@ -224,7 +228,7 @@ export class PhotoSession {
 
   #addShot(photo: Photo): void {
     const s = this.state.get();
-    const shot: Shot = { id: this.#nextId++, photo, url: this.#urls.create(photo.png) };
+    const shot: Shot = { id: this.#nextId++, photo, seconds: (performance.now() - this.#startedAt) / 1000, url: this.#urls.create(photo.png) };
     const all = [...s.shots, shot];
     const dropped = all.splice(0, Math.max(0, all.length - MAX_SHOTS));
     for (const old of dropped) this.#urls.revoke(old.url);
