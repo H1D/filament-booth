@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Photo, StoppedBy } from "../photo/photo";
 import { downloadAs } from "./download";
+import { howMade } from "./how-made";
 import { useHost, usePhotoSession, useScene, useScenes } from "./hooks";
 import { Icon } from "./icons";
 import { QUALITY_LEVELS, formatDuration, formatEta } from "./model";
@@ -175,6 +176,7 @@ function stopText(stoppedBy: Exclude<StoppedBy, { kind: "samples" }>): string {
 
 function Result({ shot, stale }: { shot: Shot; stale: boolean }) {
   const { photo } = shot;
+  const made = howMade(photo.engine);
   const full = useRef<HTMLDialogElement>(null);
   const [saved, setSaved] = useState(false);
   const [actual, setActual] = useState(false);
@@ -187,6 +189,7 @@ function Result({ shot, stale }: { shot: Shot; stale: boolean }) {
       <p className="readout">{photo.width} × {photo.height} px · {qualityName(photo.targetSamples)} quality</p>
       {photo.stoppedBy.kind === "samples" ? null : <p className="readout" data-stopped-by={photo.stoppedBy.kind}>{stopText(photo.stoppedBy)}</p>}
       {photo.denoising.kind === "failed" ? <p className="readout" data-denoising="failed">Not denoised: {photo.denoising.reason}.</p> : null}
+      {made.quick ? <p className="readout" data-engine="quick">{made.words.replace(/^./, (c) => c.toUpperCase())}.</p> : null}
       {stale ? <p className="readout" data-tone="accent">Settings changed since this photo. Take another to see them.</p> : null}
       <div className="actions photo-actions">
         <button type="button" className="btn primary" data-focus="save" onClick={() => { downloadAs(photo.fileName, photo.png); setSaved(true); }}>
@@ -194,7 +197,7 @@ function Result({ shot, stale }: { shot: Shot; stale: boolean }) {
         </button>
         <span className="readout" role="status">{saved ? `Saved to your downloads as ${photo.fileName}.` : ""}</span>
       </div>
-      <p className="hint">{samplesText(photo)}{photo.denoising.kind === "denoised" ? ", denoised" : ""}.{saved ? "" : ` Saves as ${photo.fileName}.`}</p>
+      <p className="hint">{samplesText(photo)}{photo.denoising.kind === "denoised" ? ", denoised" : ""}{made.quick ? "" : `, ${made.words}`}.{saved ? "" : ` Saves as ${photo.fileName}.`}</p>
       <dialog ref={full} className="photo-full" aria-label="Photo at full size" data-actual={actual || undefined}
         onClose={() => { zoom.current?.focus(); }}
         onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>

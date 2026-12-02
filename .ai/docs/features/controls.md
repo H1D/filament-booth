@@ -48,6 +48,7 @@ files[41]{path,purpose}:
   src/ui/history-note.ts,Undo and Redo with a toast naming where the change was
   src/ui/disclosure.tsx,a collapsible block whose header row is the toggle and then its quick controls
   src/ui/PhotoCard.tsx,the photo card: progress and Save and the full-size view
+  src/ui/how-made.ts,how a finished photo was made, in the card's words
   tools/ui/usability.ts,the usability benchmark: 20 tasks costed with KLM on desktop and phone and 20 checks
 ```
 
@@ -60,6 +61,7 @@ files[41]{path,purpose}:
 - Escape is used once, by one handler in `App.tsx`: a field that drops typing marks it used, then the focus tool, the photo card when focus is in it, a toast, the missing-file prompt, a notice, an error banner and the photo card, in that order. Reset everything is a modal `<dialog>` that starts on Keep.
 - Typed numbers go through `NumberField` (`controls.tsx`): a refused, clamped or past-the-slider value says so under the field (`feedback.ts`). An error about text still in the box stays until it is fixed.
 - The photo card is a manual popover placed right after the top bar: top layer for paint, near in Tab order. Keyboard users are moved to Cancel while it renders and to Save when it is done.
+- A finished photo says how it was made (`howMade`, src/ui/how-made.ts): path traced on the graphics card or in Blender Cycles in the line under Save, and a quick render from the raster fallback as its own line above Save, since its light is simpler than the settings describe.
 - Sections, light rows and prop rows are `Disclosure`s, not `<details>`: a header row with the toggle button first and its quick controls (Reset, watts, On) after it, so Tab reads left to right and never jumps back up. Folds inside a section are still `<details>`.
 - `booth.continuous(fn)` marks edits from a drag (a range thumb, an orbit, typing a name) so they make one undo step; every other edit is its own step.
 - A typed value that is refused or clamped says why under the field (`role="alert"`). Colour fields take hex or CSS colour names.
