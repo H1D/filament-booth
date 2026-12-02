@@ -45,6 +45,12 @@
  *   names          share of visible controls whose accessible name is unique
  *
  * The task list, the cost model, the floors and the checks were written before any UI change.
+ * Since then only paths (which follow the UI) and these measurement bugs have changed, and the
+ * baseline was scored again after each fix:
+ *   - scent read nothing from a visually hidden switch operated through its label; it now
+ *     reads the input's own accessible name.
+ *   - the focus-ring check missed a ring drawn on the control's wrapper (a number field's box).
+ *   - the clipped-text check counted visually hidden text (1 px boxes for screen readers).
  * Writes report.json, report.md and screenshots to tools/ui/out/usability/<label>/.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -58,6 +64,8 @@ const onlyArg = args.find((a) => a.startsWith("--only="));
 /** `--only=id,id` runs just those tasks and skips the checks, for quick iteration. The score is then partial. */
 const ONLY = onlyArg === undefined ? null : new Set(onlyArg.slice(7).split(","));
 const label = args.find((a) => !a.startsWith("--")) ?? "current";
+/** `--checks` runs only the checks, for quick iteration. The score is then partial. */
+const CHECKS_ONLY = args.includes("--checks");
 const OUT = join(import.meta.dirname, "out", "usability", label);
 mkdirSync(OUT, { recursive: true });
 
@@ -140,20 +148,14 @@ export const TASKS: readonly Task[] = [
     words: ["filament", "colour", "color", "material", "red", "hex", "plastic"],
     done: `return booth.doc.filament.recipe.colorHex === "#d32f2f";`,
     essential: { points: 1, chars: 7 },
-    path: [
-      { do: "click", by: { summary: "Filament" } },
-      { do: "type", by: { role: "textbox", name: "Colour hex", exact: true }, text: "d32f2f", enter: true },
-    ],
+    path: [{ do: "type", by: { role: "textbox", name: "Filament: Colour hex", exact: true }, text: "d32f2f", enter: true }],
   },
   {
     id: "material", goal: "Switch the material to PLA Matte.", start: "loaded",
     words: ["material", "filament", "pla", "matte", "preset", "type", "plastic"],
     done: `return booth.doc.filament.presetId === "pla-matte";`,
     essential: { points: 2 },
-    path: [
-      { do: "click", by: { summary: "Filament" } },
-      { do: "select", by: { role: "combobox", name: "Preset", exact: true }, option: "pla-matte" },
-    ],
+    path: [{ do: "select", by: { role: "combobox", name: "Filament: Material", exact: true }, option: "pla-matte" }],
   },
   {
     id: "look-dark", goal: "Use the Dark lighting look.", start: "loaded",
@@ -167,10 +169,7 @@ export const TASKS: readonly Task[] = [
     words: ["portrait", "aspect", "ratio", "4:5", "frame", "shape", "crop", "orientation", "vertical"],
     done: `const a = booth.doc.output.aspect; return a.w * 5 === a.h * 4;`,
     essential: { points: 1 },
-    path: [
-      { do: "click", by: { summary: "Camera" } },
-      { do: "click", by: { role: "radio", name: "4:5", exact: true } },
-    ],
+    path: [{ do: "click", by: { role: "radio", name: "4:5", exact: true } }],
   },
   {
     id: "turntable", goal: "Turn the part 90 degrees so another side faces the camera.", start: "loaded",
@@ -178,8 +177,8 @@ export const TASKS: readonly Task[] = [
     done: `return booth.doc.pose.turntableDeg === 90;`,
     essential: { points: 1, chars: 3 },
     path: [
-      { do: "click", by: { summary: "Pose" } },
-      { do: "type", by: { role: "textbox", name: /^Turntable value/ }, text: "90", enter: true },
+      { do: "click", by: { role: "button", name: "Turn the part right 45°" } },
+      { do: "click", by: { role: "button", name: "Turn the part right 45°" } },
     ],
   },
   {
@@ -188,8 +187,8 @@ export const TASKS: readonly Task[] = [
     done: `return booth.doc.studio.backdrop.color.every((c) => c > 0.99);`,
     essential: { points: 1, chars: 7 },
     path: [
-      { do: "click", by: { summary: "Backdrop and world" } },
-      { do: "type", by: { role: "textbox", name: "Colour hex", exact: true }, text: "ffffff", enter: true },
+      { do: "click", by: { summary: "Background" } },
+      { do: "type", by: { role: "textbox", name: "Backdrop: Colour hex", exact: true }, text: "ffffff", enter: true },
     ],
   },
   {
@@ -197,37 +196,31 @@ export const TASKS: readonly Task[] = [
     words: ["transparent", "background", "alpha", "cut", "cutout", "remove", "png"],
     done: `return booth.doc.output.transparentBackground === true;`,
     essential: { points: 1 },
-    path: [
-      { do: "click", by: { summary: "Output" } },
-      { do: "click", by: { role: "switch", name: "Transparent background" } },
-    ],
+    path: [{ do: "click", by: { role: "switch", name: "Transparent background" } }],
   },
   {
     id: "photo-size", goal: "Make the photo 3000 px on its long edge.", start: "loaded",
     words: ["size", "resolution", "px", "pixels", "long", "edge", "large", "big", "dimension", "width", "output"],
     done: `return booth.doc.output.longEdgePx === 3000;`,
     essential: { points: 1, chars: 5 },
-    path: [
-      { do: "click", by: { summary: "Output" } },
-      { do: "type", by: { role: "textbox", name: /^Long edge value/ }, text: "3000", enter: true },
-    ],
+    path: [{ do: "type", by: { role: "textbox", name: /^Long edge value/ }, text: "3000", enter: true }],
   },
   {
     id: "quality", goal: "Raise the photo's quality so it has less noise.", start: "loaded",
     words: ["quality", "noise", "noisy", "clean", "samples", "detail", "grain", "high", "best"],
     done: `return booth.doc.output.samples >= 64;`,
     essential: { points: 1 },
-    path: [
-      { do: "click", by: { summary: "Output" } },
-      { do: "type", by: { role: "textbox", name: /^Samples value/ }, text: "128", enter: true },
-    ],
+    path: [{ do: "click", by: { role: "radio", name: "High", exact: true } }],
   },
   {
     id: "light-off", goal: "Switch off the top light.", start: "loaded",
     words: ["top", "light", "off", "switch", "lamp", "softbox", "on"],
     done: `return ${TOP}?.on === false;`,
     essential: { points: 1 },
-    path: [{ do: "click", by: { role: "switch", name: /^Top softbox: On/ } }],
+    path: [
+      { do: "click", by: { summary: "Lights" } },
+      { do: "click", by: { role: "switch", name: /^Top softbox: On/ } },
+    ],
   },
   {
     id: "light-brighter", goal: "Make the top light twice as bright (25 W).", start: "loaded",
@@ -235,6 +228,7 @@ export const TASKS: readonly Task[] = [
     done: `return ${TOP}?.powerW === 25;`,
     essential: { points: 1, chars: 3 },
     path: [
+      { do: "click", by: { summary: "Lights" } },
       { do: "click", by: { text: "Top softbox" } },
       { do: "type", by: { role: "textbox", name: /^Top softbox: Power value/ }, text: "25", enter: true },
     ],
@@ -270,41 +264,28 @@ export const TASKS: readonly Task[] = [
     words: ["undo", "back", "revert", "previous", "mistake", "restore"],
     done: `const c = booth.doc.studio.backdrop.color; return Math.abs(c[0] - 0.0331) < 0.01 && Math.abs(c[2] - 0.402) < 0.01;`,
     essential: { points: 0, shortcuts: 1 },
-    path: [
-      { do: "click", by: { summary: "Backdrop and world" } },
-      { do: "type", by: { role: "textbox", name: "Colour hex", exact: true }, text: "3358aa", enter: true, recall: true },
-    ],
+    path: [{ do: "keys", keys: "Control+z", count: 2 }],
   },
   {
     id: "share", goal: "Get a link to share this setup.", start: "loaded",
     words: ["share", "link", "url", "copy", "send"],
     done: `return (extra.clipboard ?? "").includes("#");`,
     essential: { points: 1 },
-    path: [
-      { do: "click", by: { summary: "Setup" } },
-      { do: "click", by: { role: "button", name: "Copy link" } },
-    ],
+    path: [{ do: "click", by: { role: "button", name: /^Share/ } }],
   },
   {
     id: "view-higher", goal: "Look at the part from higher up.", start: "loaded",
     words: ["camera", "angle", "view", "higher", "above", "orbit", "elevation", "top", "tilt"],
     done: `return booth.doc.camera.elevation >= extra.elevation0 + 15;`,
     essential: { points: 1 },
-    path: [
-      { do: "click", by: { summary: "Camera" } },
-      { do: "click", by: { summary: "Orbit" } },
-      { do: "type", by: { role: "textbox", name: /^Elevation value/ }, text: "45", enter: true },
-    ],
+    path: [{ do: "drag", by: { role: "img", name: /^Studio preview/ }, dx: 0, dy: -120 }],
   },
   {
     id: "material-shine", goal: "Make the part look glossier.", start: "loaded",
     words: ["gloss", "glossy", "glossier", "shine", "shiny", "finish", "matte", "filament", "material", "reflective"],
     done: `return booth.doc.filament.gloss >= extra.gloss0 + 0.2;`,
     essential: { points: 1, chars: 3 },
-    path: [
-      { do: "click", by: { summary: "Filament" } },
-      { do: "type", by: { role: "textbox", name: /^Gloss value/ }, text: "0.9", enter: true },
-    ],
+    path: [{ do: "type", by: { role: "textbox", name: /^Filament: Gloss value/ }, text: "0.9", enter: true }],
   },
 ];
 
@@ -409,6 +390,8 @@ async function visibleControls(page: Page): Promise<number> {
 async function scentText(el: Locator): Promise<string> {
   return el.evaluate((e) => {
     const parts = [e.textContent ?? "", e.getAttribute("aria-label") ?? ""];
+    // A visually hidden input operated through its label is named by its own aria-label.
+    for (const inner of e.querySelectorAll("input[aria-label]")) parts.push(inner.getAttribute("aria-label") ?? "");
     const labelled = e.getAttribute("aria-labelledby");
     if (labelled) for (const id of labelled.split(/\s+/)) parts.push(document.getElementById(id)?.textContent ?? "");
     const wrap = e.closest("label, .row, .slider, .segmented, .switch, .chip");
@@ -680,6 +663,12 @@ async function checkJargon(page: Page): Promise<Check> {
   };
 }
 
+/** Opens a rail section by its heading when it is closed. */
+async function ensureOpen(page: Page, title: string): Promise<void> {
+  const details = page.locator("details.section").filter({ has: page.locator("summary h2", { hasText: new RegExp(`^${title}$`) }) });
+  if ((await details.count()) > 0 && (await details.first().getAttribute("open")) === null) await details.first().locator("> summary").click();
+}
+
 async function checkUndo(): Promise<Check> {
   const tab = await openTab(DESKTOP);
   const { page } = tab;
@@ -687,10 +676,11 @@ async function checkUndo(): Promise<Check> {
     await loadPart(page);
     const original = await page.evaluate(() => JSON.stringify(window.booth.doc));
     // Three edits through the UI, as a person makes them.
-    await page.getByRole("radio", { name: "Dark", exact: true }).first().click();
-    await page.locator("summary").filter({ hasText: "Output" }).click();
-    await page.getByRole("switch", { name: "Transparent background" }).click();
-    await page.locator("summary").filter({ hasText: "Pose" }).click();
+    await (await visibleOne(page, { role: "radio", name: "Dark", exact: true }))?.click();
+    await ensureOpen(page, "Output");
+    await ensureOpen(page, "Photo");
+    await (await visibleOne(page, { role: "switch", name: "Transparent background" }))?.click();
+    await ensureOpen(page, "Pose");
     const turn = page.getByRole("textbox", { name: /^Turntable value/ });
     await turn.fill("45");
     await turn.press("Enter");
@@ -724,8 +714,9 @@ async function checkDestructive(): Promise<Check> {
     await loadPart(page);
     // A light.
     const lights0 = await page.evaluate(() => window.booth.doc.studio.lights.length);
+    await ensureOpen(page, "Lights");
     await page.getByText("Top softbox", { exact: true }).first().click();
-    await page.getByRole("button", { name: /^Remove light/ }).first().click();
+    await page.getByRole("button", { name: /^Remove (light|Top softbox)/ }).first().click();
     await page.waitForTimeout(100);
     let lights = await page.evaluate(() => window.booth.doc.studio.lights.length);
     if (lights === lights0) { ok++; outcomes.push("light: asked first"); }
@@ -743,6 +734,7 @@ async function checkDestructive(): Promise<Check> {
     await page.getByRole("button", { name: /^Remove/ }).filter({ hasNotText: "light" }).first().click();
     await page.waitForTimeout(100);
     let scenes = await page.evaluate(() => window.booth.scenes.length);
+    outcomes.push(`scenes ${scenes0} -> ${scenes}`);
     if (scenes === scenes0) { ok++; outcomes.push("scene: asked first"); }
     else {
       const undoButton = await visibleOne(page, { role: "button", name: /undo/i });
@@ -785,9 +777,9 @@ async function checkKeyboard(): Promise<Check> {
         const outline = s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 1;
         const ring = s.boxShadow !== "none";
         // A visually hidden input shows its ring on its label.
-        const host = el.closest("label");
-        const hostRing = host !== null && (getComputedStyle(host).outlineStyle !== "none" || getComputedStyle(host).boxShadow !== "none");
-        return outline || ring || hostRing;
+        const ringed = (x: Element | null) => x !== null && (getComputedStyle(x).outlineStyle !== "none" || getComputedStyle(x).boxShadow !== "none");
+        // A ring drawn on the control's own wrapper (a chip's label, a number field's box) counts.
+        return outline || ring || ringed(el.closest("label")) || ringed(el.parentElement);
       });
       if (has === null) continue;
       stops++;
@@ -833,6 +825,9 @@ async function checkPhoneLayout(): Promise<Check> {
       const clipped: string[] = [];
       for (const el of document.querySelectorAll("body *")) {
         if (!(el instanceof HTMLElement) || !el.checkVisibility() || el.children.length > 0) continue;
+        // Visually hidden text (a screen reader's name) is not text a person sees clipped.
+        const box = el.getBoundingClientRect();
+        if (box.width <= 1 || box.height <= 1) continue;
         if ((el.textContent ?? "").trim() === "") continue;
         if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== "visible") clipped.push((el.textContent ?? "").trim().slice(0, 30));
       }
@@ -922,7 +917,7 @@ const started = Date.now();
 const desktop: TaskResult[] = [];
 const phone: TaskResult[] = [];
 for (const task of TASKS) {
-  if (ONLY !== null && !ONLY.has(task.id)) continue;
+  if (CHECKS_ONLY || (ONLY !== null && !ONLY.has(task.id))) continue;
   desktop.push(await runTask(DESKTOP, task));
   phone.push(await runTask(PHONE, task));
   const d = desktop[desktop.length - 1]!, p = phone[phone.length - 1]!;
@@ -987,7 +982,7 @@ const md = [
   "",
   "| Task | Desktop s | Floor s | Score | Phone s | Score | Steps (desktop) |",
   "|---|---|---|---|---|---|---|",
-  ...TASKS.filter((t) => ONLY === null || ONLY.has(t.id)).map((t, i) => {
+  ...TASKS.filter((t) => !CHECKS_ONLY && (ONLY === null || ONLY.has(t.id))).map((t, i) => {
     const d = desktop[i]!, p = phone[i]!;
     const trail = d.steps.map((s) => `${s.step}${s.scent ? "" : " (no scent)"}${s.scrolled ? ` (scroll ${s.scrolled})` : ""}`).join(" → ");
     return `| ${t.id} | ${d.ok ? d.seconds.toFixed(1) : "FAIL"} | ${d.floor.toFixed(1)} | ${(d.score * 10).toFixed(1)} | ${p.ok ? p.seconds.toFixed(1) : "FAIL"} | ${(p.score * 10).toFixed(1)} | ${trail}${d.error ? ` (${d.error})` : ""}${p.error ? ` (phone: ${p.error})` : ""} |`;

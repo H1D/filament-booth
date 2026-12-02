@@ -1094,3 +1094,113 @@ describe("dispose", () => {
     expect(rig.booth.scene.part).toBeNull();
   });
 });
+
+describe("undo and redo", () => {
+  function timed() {
+    let now = 0;
+    const rig = setup({ now: () => now });
+    return { ...rig, tick: (ms: number) => { now += ms; } };
+  }
+
+  test("undo walks back separate edits one at a time and redo walks forward again", () => {
+    const { booth, tick } = timed();
+    const original = booth.doc;
+    booth.update(applyLook("dark"));
+    tick(10);
+    booth.update((d) => { d.output.transparentBackground = true; });
+    tick(10);
+    booth.update((d) => { d.pose.turntableDeg = deg(45); });
+    expect(booth.canUndo).toBe(true);
+    booth.undo();
+    expect(booth.doc.pose.turntableDeg).toBe(0);
+    expect(booth.doc.output.transparentBackground).toBe(true);
+    booth.undo();
+    booth.undo();
+    expect(booth.doc).toEqual(original);
+    expect(booth.canUndo).toBe(false);
+    booth.redo();
+    expect(booth.doc.lookBase).toBe("dark");
+    expect(booth.doc.output.transparentBackground).toBe(false);
+    expect(booth.canRedo).toBe(true);
+  });
+
+  test("a continuous run of edits to the same setting is one step, so a slider drag undoes in one go", () => {
+    const { booth, tick } = timed();
+    for (let w = 13; w <= 30; w++) {
+      booth.continuous(() => { booth.update(patchLight("top", { powerW: w as never })); });
+      tick(16);
+    }
+    booth.undo();
+    expect(booth.doc.studio.lights.find((l) => l.id === "top")?.powerW).toBe(defaultDocument().studio.lights.find((l) => l.id === "top")?.powerW);
+    expect(booth.canUndo).toBe(false);
+  });
+
+  test("the same setting dragged again after a pause is a new step", () => {
+    const { booth, tick } = timed();
+    booth.continuous(() => { booth.update((d) => { d.camera.fStop = 4; }); });
+    tick(1500);
+    booth.continuous(() => { booth.update((d) => { d.camera.fStop = 8; }); });
+    booth.undo();
+    expect(booth.doc.camera.fStop).toBe(4);
+  });
+
+  test("two separate edits to the same setting are two steps, however close together", () => {
+    const { booth } = timed();
+    booth.update((d) => { d.camera.fStop = 4; });
+    booth.update((d) => { d.camera.fStop = 8; });
+    booth.undo();
+    expect(booth.doc.camera.fStop).toBe(4);
+  });
+
+  test("a new edit after an undo clears what redo would bring back", () => {
+    const { booth, tick } = timed();
+    booth.update((d) => { d.camera.fStop = 4; });
+    tick(10);
+    booth.undo();
+    booth.update((d) => { d.pose.turntableDeg = deg(90); });
+    expect(booth.canRedo).toBe(false);
+  });
+
+  test("removing a scene can be undone, and the scene comes back with its own settings", () => {
+    const { booth } = setup();
+    const first = booth.activeSceneId;
+    const second = booth.addScene();
+    booth.update((d) => { d.camera.fStop = 11; });
+    booth.switchScene(first);
+    booth.removeScene(second);
+    expect(booth.scenes).toHaveLength(1);
+    booth.undo();
+    expect(booth.scenes.map((s) => s.id)).toEqual([first, second]);
+    booth.switchScene(second);
+    expect(booth.doc.camera.fStop).toBe(11);
+  });
+
+  test("undo of an added scene removes it and shows the scene it was copied from", () => {
+    const { booth } = setup();
+    const first = booth.activeSceneId;
+    booth.addScene();
+    booth.undo();
+    expect(booth.scenes.map((s) => s.id)).toEqual([first]);
+    expect(booth.activeSceneId).toBe(first);
+  });
+
+  test("undoing a slicing edit re-slices", async () => {
+    const rig = setup({ now: () => 0 });
+    await openPart(rig, binaryStl());
+    rig.booth.update((d) => { d.slicing.wallCount = 4; });
+    rig.clock.advance(300);
+    await untilCalls(rig, 2);
+    rig.booth.undo();
+    rig.clock.advance(300);
+    await untilCalls(rig, 3);
+    expect(lastCall(rig).settings.wallCount).toBe(defaultDocument().slicing.wallCount);
+  });
+
+  test("opening a part starts the history afresh", async () => {
+    const rig = setup();
+    rig.booth.update((d) => { d.camera.fStop = 4; });
+    expect(rig.booth.canUndo).toBe(true);
+    await openPart(rig, binaryStl());
+    expect(rig.booth.canUndo).toBe(false);
+  });
+});

@@ -29,8 +29,11 @@ const BEDS: Option<FilamentChoice["bed"]>[] = [
 ];
 const OVERLAY_OPTIONS: Option<FilamentChoice["imperfections"]["overlay"]>[] = OVERLAYS.map((value) => ({ value, label: titleCase(value) }));
 
-const FEATURES: readonly { code: FeatureCode; label: string }[] = [
-  { code: 0, label: "Walls" }, { code: 1, label: "Top surface" }, { code: 2, label: "Bridges" }, { code: 3, label: "Bottom" },
+const FEATURES: readonly { code: FeatureCode; label: string; hint: string }[] = [
+  { code: 0, label: "Walls", hint: "The sides of the print." },
+  { code: 1, label: "Top surface", hint: "The topmost solid layers." },
+  { code: 2, label: "Bridges", hint: "Lines printed across gaps in mid-air." },
+  { code: 3, label: "Bottom", hint: "Downward faces above the bed." },
 ];
 
 export function FilamentPanel() {
@@ -42,19 +45,21 @@ export function FilamentPanel() {
   const setImperfection = (change: (x: FilamentChoice["imperfections"]) => void) => { edit((d) => { change(d.filament.imperfections); }); };
 
   return (
-    <>
-      <Select label="Preset" value={f.presetId ?? ""} options={PRESETS}
-        hint="Copies the preset's colour, finish and gloss in. Edits afterwards keep the preset as the thing to reset to. An estimate has not been matched to a photograph of the real filament."
+    <Scope name="Filament">
+      <Select label="Material" value={f.presetId ?? ""} options={PRESETS}
+        hint={f.presetId !== null && !FILAMENT_PRESETS[f.presetId].calibrated
+          ? "Colour, finish and gloss of a real filament. This one is an estimate, not yet matched to a photo."
+          : "Colour, finish and gloss of a real filament."}
         onChange={(id) => { edit(applyFilamentPreset(id)); }} />
       <ColorField label="Colour" value={f.recipe.colorHex} onChange={(hex) => { setRecipe((r) => { r.colorHex = hex; }); }} />
       <Slider label="Gloss" mapping={GLOSS} value={f.gloss} defaultValue={DEFAULT_GLOSS}
-        hint="Shifts every roughness below on one curve. The middle leaves the preset as calibrated."
+        hint="Matte to shiny. The middle is the material as measured."
         onChange={(v) => { setFilament((x) => { x.gloss = v; }); }} />
 
       <Fold title="Advanced">
-        <Group title="Material">
+        <Group title="Surface">
           <Slider label="IOR" mapping={IOR} value={f.recipe.ior} defaultValue={preset?.ior}
-            hint="Index of refraction. 1.46 to 1.57 covers common filaments."
+            hint="Index of refraction: how strongly the plastic reflects. 1.46 to 1.57 covers common filaments."
             onChange={(v) => { setRecipe((r) => { r.ior = v; }); }} />
           <Slider label="Anisotropy" mapping={ANISOTROPY} value={f.recipe.anisotropy} defaultValue={preset?.anisotropy}
             hint="Stretches highlights along the print lines."
@@ -63,14 +68,16 @@ export function FilamentPanel() {
             hint="How much the sheen differs from layer to layer."
             onChange={(v) => { setRecipe((r) => { r.vary = v; }); }} />
           <Slider label="Subsurface" mapping={SUBSURFACE} value={f.recipe.subsurface} defaultValue={preset?.subsurface}
-            hint="Polymer translucency on light or thin-walled prints. Zero on opaque black."
+            hint="Light glowing through the plastic on pale or thin prints. Zero for opaque black."
             onChange={(v) => { setRecipe((r) => { r.subsurface = v; }); }} />
         </Group>
 
         <Scope name="Roughness">
           <Group title="Roughness by feature">
-            {FEATURES.map(({ code, label }) => (
+            <p className="hint">How blurred reflections are on each kind of surface: 0 is a mirror, 1 is chalk.</p>
+            {FEATURES.map(({ code, label, hint }) => (
               <Slider key={code} label={label} mapping={ROUGHNESS} value={f.recipe.roughness[code]} defaultValue={preset?.roughness[code]}
+                hint={hint}
                 onChange={(v) => { setRecipe((r) => { r.roughness[code] = v; }); }} />
             ))}
           </Group>
@@ -82,9 +89,10 @@ export function FilamentPanel() {
               hint="The plate face of the print takes its texture from the bed."
               onChange={(bed) => { setFilament((x) => { x.bed = bed; }); }} />
             <Slider label="Roughness" mapping={ROUGHNESS} value={f.recipe.peiRough} defaultValue={preset?.peiRough}
+              hint="How blurred reflections are on the face that touched the bed."
               onChange={(v) => { setRecipe((r) => { r.peiRough = v; }); }} />
             <Slider label="Far roughness" mapping={ROUGHNESS} value={f.recipe.peiFarRough} defaultValue={preset?.peiFarRough}
-              hint="The plate face's roughness at grazing angles."
+              hint="The same, seen at a grazing angle."
               onChange={(v) => { setRecipe((r) => { r.peiFarRough = v; }); }} />
           </Group>
         </Scope>
@@ -92,13 +100,13 @@ export function FilamentPanel() {
         <Scope name="Imperfections">
           <Group title="Print imperfections">
             <Slider label="Heat gloss" mapping={IMPERFECTION} value={f.imperfections.heatGloss} defaultValue={DEFAULT_IMPERFECTIONS.heatGloss}
-              hint="Layers that stayed warm come out glossier."
+              hint="Layers that stayed warm while printing come out glossier."
               onChange={(v) => { setImperfection((x) => { x.heatGloss = v; }); }} />
             <Slider label="Soft lines" mapping={IMPERFECTION} value={f.imperfections.softLines} defaultValue={DEFAULT_IMPERFECTIONS.softLines}
-              hint="Warm layers get shallower grooves."
+              hint="Layers that stayed warm get shallower grooves between lines."
               onChange={(v) => { setImperfection((x) => { x.softLines = v; }); }} />
             <Slider label="Speed gloss" mapping={IMPERFECTION} value={f.imperfections.speedGloss} defaultValue={DEFAULT_IMPERFECTIONS.speedGloss}
-              hint="Fast walls come out rougher."
+              hint="Walls printed fast come out rougher."
               onChange={(v) => { setImperfection((x) => { x.speedGloss = v; }); }} />
             <Slider label="Cooling time" unit="s" mapping={COOLING_TAU} value={f.imperfections.tauS} defaultValue={DEFAULT_IMPERFECTIONS.tauS}
               onChange={(v) => { setImperfection((x) => { x.tauS = v; }); }} />
@@ -111,11 +119,11 @@ export function FilamentPanel() {
               hint="Sparse matte dust specks settled mostly on upward-facing surfaces."
               onChange={(v) => { setImperfection((x) => { x.dust = v; }); }} />
             <Select label="Overlay" value={f.imperfections.overlay} options={OVERLAY_OPTIONS}
-              hint="A false-colour view of the heat or speed model. The preview only: a photo is never overlaid."
+              hint="Colours the preview by heat or speed, to see where the effects above land. Never in a photo."
               onChange={(overlay) => { setImperfection((x) => { x.overlay = overlay; }); }} />
           </Group>
         </Scope>
       </Fold>
-    </>
+    </Scope>
   );
 }

@@ -8,11 +8,12 @@
  * slow on purpose, so a test can observe "re-slicing" and a photo in flight.
  */
 import type { PrintPort } from "../src/booth";
-import { mm, type BedType, type SliceSettings } from "../src/document";
+import { deg, m, mm, type BedType, type SliceSettings } from "../src/document";
 import { PhotoCancelled, type Photo, type PhotoProgress, type PhotoRun } from "../src/photo/photo";
 import { packBeadWord, type BeadMesh, type LoadedPrint, type PrintSource, type SlicedPrint } from "../src/print";
 import type { Scene } from "../src/scene";
 import type { ViewportLike } from "../src/ui/wire";
+import { orbitOf } from "../src/viewport/frame";
 import type { ViewportEvents } from "../src/viewport/viewport";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
@@ -276,6 +277,21 @@ export class StandInViewport implements ViewportLike {
     this.#events = events;
     canvas.addEventListener("click", () => {
       if (this.#focusTool) events.onFocusPicked([0.004, -0.012, 0.02]);
+    });
+    // Dragging orbits as OrbitControls does: sideways turns about the part, up raises the camera.
+    let drag: { x: number; y: number } | null = null;
+    canvas.addEventListener("pointerdown", (e) => { if (!this.#focusTool && e.button === 0) drag = { x: e.clientX, y: e.clientY }; });
+    window.addEventListener("pointerup", () => { drag = null; });
+    canvas.addEventListener("pointermove", (e) => {
+      const scene = this.#scene;
+      if (drag === null || scene === null) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      drag = { x: e.clientX, y: e.clientY };
+      const o = orbitOf(scene.camera.position, scene.camera.target);
+      events.onCameraEdited({
+        azimuth: deg(o.azimuth - dx * 0.4), elevation: deg(Math.max(-89, Math.min(89, o.elevation - dy * 0.4))),
+        distance: o.distance, target: [m(scene.camera.target[0]), m(scene.camera.target[1]), m(scene.camera.target[2])],
+      });
     });
     new ResizeObserver(() => { this.#draw(); }).observe(canvas);
   }

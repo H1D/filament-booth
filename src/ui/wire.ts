@@ -155,7 +155,7 @@ export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "
 export function viewportEvents(booth: Booth, ui: Ui): ViewportEvents {
   return {
     onCameraEdited: (camera) => {
-      booth.update((draft) => { Object.assign(draft.camera, camera); });
+      booth.continuous(() => { booth.update((draft) => { Object.assign(draft.camera, camera); }); });
     },
     onFocusPicked: (point) => {
       booth.update(focusAt([m(point[0]), m(point[1]), m(point[2])]));

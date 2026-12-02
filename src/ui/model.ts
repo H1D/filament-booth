@@ -17,19 +17,18 @@ import { LOOK_PRESETS } from "../presets";
 import type { BeadMesh, PrintSource, PrintState } from "../print";
 import { defaultFStopForPart } from "../scene";
 
-export const SECTION_IDS = ["scenes", "part", "filament", "lights", "props", "world", "camera", "pose", "output", "setup", "agent"] as const;
+export const SECTION_IDS = ["photo", "filament", "lights", "camera", "pose", "world", "props", "part", "setup", "agent"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
 
 export const SECTION_TITLES: Record<SectionId, string> = {
-  scenes: "Scenes",
-  part: "Part and slicing",
+  photo: "Photo",
   filament: "Filament",
   lights: "Lights",
-  props: "Props",
-  world: "Backdrop and world",
   camera: "Camera",
   pose: "Pose",
-  output: "Output",
+  world: "Background",
+  props: "Props",
+  part: "Part and slicing",
   setup: "Setup",
   agent: "Agent",
 };
@@ -122,8 +121,6 @@ export interface SectionState {
   readonly reset: Edit | null;
 }
 
-const outputWithoutAspect = (o: BoothDocument["output"]) => ({ ...o, aspect: null });
-
 const resetSlicing: Edit = (d) => { d.slicing = { ...DEFAULT_SLICE }; };
 
 const resetFilament = (presetId: BoothDocument["filament"]["presetId"]): Edit => (d) => {
@@ -152,15 +149,11 @@ const resetCamera = (defaultFStop: number): Edit => (d) => {
   setFocal(DEFAULTS.camera.focalMm)(d);
   d.camera.fStop = defaultFStop;
   d.camera.focusPartPoint = null;
-  d.output.aspect = { ...DEFAULTS.output.aspect };
 };
 
 const resetPose: Edit = (d) => { d.pose = { ...DEFAULTS.pose }; };
 
-const resetOutput: Edit = (d) => {
-  const { aspect } = d.output;
-  d.output = { ...structuredClone(DEFAULTS.output), aspect };
-};
+const resetPhoto: Edit = (d) => { d.output = structuredClone(DEFAULTS.output); };
 
 export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
   const { doc } = ctx;
@@ -192,21 +185,16 @@ export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
       const c = doc.camera;
       const d = DEFAULTS.camera;
       const mesh = loadedMesh(ctx.print);
-      const defaultFStop = mesh === null ? d.fStop : defaultFStopForPart(mesh, d.focalMm, DEFAULTS.output.aspect);
+      const defaultFStop = mesh === null ? d.fStop : defaultFStopForPart(mesh, d.focalMm, doc.output.aspect);
       return {
-        modified: c.focalMm !== d.focalMm || c.fStop !== defaultFStop || c.focusPartPoint !== null
-          || !isSame(doc.output.aspect, DEFAULTS.output.aspect),
+        modified: c.focalMm !== d.focalMm || c.fStop !== defaultFStop || c.focusPartPoint !== null,
         reset: resetCamera(defaultFStop),
       };
     }
     case "pose":
       return { modified: !isSame(doc.pose, DEFAULTS.pose), reset: resetPose };
-    case "output":
-      return {
-        modified: !isSame(outputWithoutAspect(doc.output), outputWithoutAspect(DEFAULTS.output)),
-        reset: resetOutput,
-      };
-    case "scenes":
+    case "photo":
+      return { modified: !isSame(doc.output, DEFAULTS.output), reset: resetPhoto };
     case "props":
     case "setup":
     case "agent":

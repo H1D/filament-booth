@@ -46,12 +46,21 @@ export interface UiState {
   readonly showAgent: boolean;
   /** A shared link named a model file that was not in local cache: prompt the user to drop it. */
   readonly missingPart: MissingSharedPart | null;
+  /** A short message about something just done that undo can take back, such as a removal. */
+  readonly toast: Toast | null;
+}
+
+export interface Toast {
+  readonly text: string;
+  /** Tells two toasts with the same words apart, so the newer one restarts the timer. */
+  readonly id: number;
 }
 
 export class Ui {
   readonly state = new Store<UiState>({
-    focusTool: false, viewportStatus: "", notice: null, dismissedPrint: null, showAgent: false, missingPart: null,
+    focusTool: false, viewportStatus: "", notice: null, dismissedPrint: null, showAgent: false, missingPart: null, toast: null,
   });
+  #toasts = 0;
 
   #patch(patch: Partial<UiState>): void {
     this.state.set({ ...this.state.get(), ...patch });
@@ -63,4 +72,6 @@ export class Ui {
   dismissPrintError(print: PrintState): void { this.#patch({ dismissedPrint: print }); }
   revealAgent(): void { this.#patch({ showAgent: true }); }
   setMissingPart(part: MissingSharedPart | null): void { this.#patch({ missingPart: part }); }
+  toast(text: string): void { this.#patch({ toast: { text, id: ++this.#toasts } }); }
+  dismissToast(): void { this.#patch({ toast: null }); }
 }

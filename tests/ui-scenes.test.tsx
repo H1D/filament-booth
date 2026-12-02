@@ -49,8 +49,10 @@ const nameInput = (c: HTMLElement): HTMLInputElement => {
 test("add, rename, switch and remove scenes from the panel", () => {
   const { booth } = boothWith();
   const { container } = mount(booth);
-  expect(sceneButtons(container).map((b) => b.textContent)).toEqual(["1Scene 1"]);
-  expect(button(container, "remove-scene").disabled).toBe(true);
+  expect(sceneButtons(container).map((b) => b.textContent)).toEqual(["Scene 1"]);
+  // With one scene there is nothing to name, remove or render together, so only Add scene shows.
+  expect(container.querySelector("button.remove-scene")).toBeNull();
+  expect(container.querySelector("#scene-name")).toBeNull();
 
   act(() => { button(container, "add-scene").click(); });
   expect(sceneButtons(container).map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true"]);
@@ -69,7 +71,7 @@ test("add, rename, switch and remove scenes from the panel", () => {
 
   act(() => { button(container, "remove-scene").click(); });
   expect(booth.scenes.map((s) => s.name)).toEqual(["Hero shot"]);
-  expect(button(container, "remove-scene").disabled).toBe(true);
+  expect(container.querySelector("button.remove-scene")).toBeNull();
 });
 
 test("a refused name lands in the notice", () => {
@@ -88,6 +90,7 @@ test("a refused name lands in the notice", () => {
 test("with no part and no photos, Render all and Download all are off", () => {
   const { booth } = boothWith();
   const { container } = mount(booth);
+  act(() => { button(container, "add-scene").click(); });
   expect(button(container, "render-all").disabled).toBe(true);
   expect(button(container, "download-all").disabled).toBe(true);
 });

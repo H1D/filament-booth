@@ -45,65 +45,67 @@ export function ScenesPanel() {
     }
   };
 
+  const many = scenes.length > 1;
+
   return (
-    <>
-      <ul className="scenes" aria-label="Scenes">
-        {scenes.map((scene, i) => {
-          const state = scene.id === rendering ? "rendering"
-            : queued.includes(scene.id) ? "queued"
-              : byScene.has(scene.id) ? "photo" : null;
-          return (
-            <li key={scene.id}>
-              <button type="button" className="btn scene" aria-pressed={scene.id === activeId}
-                onClick={() => { attempt(() => { booth.switchScene(scene.id); }); }}>
-                <span className="scene-index" aria-hidden="true">{i + 1}</span>
-                <span className="scene-name">{scene.name}</span>
-                {state === null ? null : (
-                  <span className="tag" data-tone={state === "photo" ? undefined : "accent"} data-state={state}>
-                    {state === "photo" ? "photo" : state === "queued" ? "queued" : "rendering"}
-                  </span>
-                )}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-
-      {active === undefined ? null : (
-        <div className="row">
-          <label className="row-label" htmlFor="scene-name">Name</label>
-          {/* Keyed by scene, so switching scenes resets the draft. A refused name stays in the box with the notice. */}
-          <input key={active.id} id="scene-name" type="text" className="text" spellCheck={false} defaultValue={active.name} maxLength={60}
-            onBlur={(e) => { if (e.target.value !== active.name) attempt(() => { booth.renameScene(active.id, e.target.value); }); }}
-            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
-        </div>
-      )}
-
-      <div className="actions">
-        <button type="button" className="btn add-scene" onClick={() => { attempt(() => { booth.addScene(); }); }}
-          title="A copy of this scene, to change from here">
+    <section className="scene-strip" aria-label="Scenes">
+      <div className="scene-row">
+        <ul className="scenes" aria-label="Scenes">
+          {scenes.map((scene) => {
+            const state = scene.id === rendering ? "rendering"
+              : queued.includes(scene.id) ? "queued"
+                : byScene.has(scene.id) ? "photo" : null;
+            return (
+              <li key={scene.id}>
+                <button type="button" className="btn scene" aria-pressed={scene.id === activeId}
+                  onClick={() => { attempt(() => { booth.switchScene(scene.id); }); }}>
+                  <span className="scene-name">{scene.name}</span>
+                  {state === null ? null : (
+                    <span className="tag" data-tone={state === "photo" ? undefined : "accent"} data-state={state}>
+                      {state === "photo" ? "photo" : state === "queued" ? "queued" : "rendering"}
+                    </span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        <button type="button" className="btn quiet add-scene" aria-describedby="scene-hint"
+          onClick={() => { attempt(() => { booth.addScene(); }); }}>
           <Icon name="plus" />Add scene
         </button>
-        <button type="button" className="btn quiet danger remove-scene" disabled={scenes.length === 1}
-          onClick={() => { attempt(() => { booth.removeScene(activeId); }); }}>
-          <Icon name="remove" />Remove
-        </button>
       </div>
 
-      <div className="actions">
-        <button type="button" className="btn render-all" disabled={!hasPart || running}
-          title={!hasPart ? "Open a part first" : running ? "A photo is rendering" : "Render a photo of every scene, one after another"}
-          onClick={() => { photos.takeAll(scenes.map((s) => s.id)); }}>
-          <Icon name="camera" />Render all
-        </button>
-        <button type="button" className="btn download-all" disabled={photographed.length === 0 || saving}
-          onClick={() => { void downloadAll(); }}>
-          <Icon name="save" />Download all{photographed.length > 0 ? ` (${photographed.length})` : ""}
-        </button>
-      </div>
+      {many && active !== undefined ? (
+        <div className="scene-tools">
+          <div className="row">
+            <label className="row-label" htmlFor="scene-name">Name</label>
+            {/* Keyed by scene, so switching scenes resets the draft. A refused name stays in the box with the notice. */}
+            <input key={active.id} id="scene-name" type="text" className="text" spellCheck={false} defaultValue={active.name} maxLength={60}
+              onBlur={(e) => { if (e.target.value !== active.name) attempt(() => { booth.renameScene(active.id, e.target.value); }); }}
+              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+          </div>
+          <div className="actions">
+            <button type="button" className="btn quiet danger remove-scene" aria-label={`Remove ${active.name}`}
+              onClick={() => { attempt(() => { booth.removeScene(activeId); ui.toast(`Removed ${active.name}.`); }); }}>
+              <Icon name="remove" />Remove
+            </button>
+            <button type="button" className="btn render-all" disabled={!hasPart || running}
+              onClick={() => { photos.takeAll(scenes.map((s) => s.id)); }}>
+              <Icon name="camera" />Render all
+            </button>
+            <button type="button" className="btn download-all" disabled={photographed.length === 0 || saving}
+              onClick={() => { void downloadAll(); }}>
+              <Icon name="save" />Download all{photographed.length > 0 ? ` (${photographed.length})` : ""}
+            </button>
+          </div>
+        </div>
+      ) : null}
       {batchSize > 0 && running
-        ? <p className="note" role="status">Rendering scene {queuePosition} of {batchSize}. Cancel in the photo card stops the rest.</p>
-        : <p className="note">Each scene keeps its own lights, camera, props and output. Download all saves the newest photo of each scene in one ZIP.</p>}
-    </>
+        ? <p className="hint" role="status">Rendering scene {queuePosition} of {batchSize}. Cancel in the photo card stops the rest.</p>
+        : <p className="hint" id="scene-hint">{many
+          ? "Each scene keeps its own look, camera and photo settings. Download all saves each scene's newest photo in one ZIP."
+          : "A scene is a copy of this setup to try another look on."}</p>}
+    </section>
   );
 }

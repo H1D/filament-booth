@@ -1,7 +1,6 @@
-import { useId, useRef, useState } from "react";
+import { useId, useRef } from "react";
 import { defaultDocument } from "../document";
 import { framePart } from "../scene";
-import { encodeShareUrl } from "../share";
 import { downloadAs } from "./download";
 import { describeError, useEdit, useHost } from "./hooks";
 import { Icon } from "./icons";
@@ -14,22 +13,6 @@ export function SetupPanel() {
   const input = useRef<HTMLInputElement>(null);
   const confirm = useRef<HTMLDivElement>(null);
   const confirmId = useId();
-  const [copied, setCopied] = useState(false);
-
-  const copyLink = async () => {
-    try {
-      const base = `${location.origin}${location.pathname}`;
-      const url = await encodeShareUrl(base, booth.doc, booth.partMeta);
-      history.replaceState(null, "", new URL(url).hash);
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => { setCopied(false); }, 1800);
-      ui.setNotice(null);
-    } catch (e) {
-      ui.setNotice(`Could not copy share link. ${describeError(e)}`);
-    }
-  };
-
   const importFile = async (file: File) => {
     try {
       booth.importJson(await file.text());
@@ -52,9 +35,6 @@ export function SetupPanel() {
   return (
     <>
       <div className="actions">
-        <button type="button" className="btn" onClick={() => { void copyLink(); }}>
-          <Icon name="link" />{copied ? "Copied link" : "Copy link"}
-        </button>
         <button type="button" className="btn" onClick={() => { downloadAs(SETUP_FILE, new Blob([booth.exportJson()], { type: "application/json" })); }}>
           <Icon name="save" />Export JSON
         </button>
@@ -68,7 +48,7 @@ export function SetupPanel() {
             if (file !== undefined) void importFile(file);
           }} />
       </div>
-      <p className="note">Every setting encodes into the URL hash for sharing and saves in this browser. Big 3D models stay in this browser's local cache; on another machine, drop the model file to keep the link's exact camera.</p>
+      <p className="hint">Settings save in this browser as you go. Share, in the top bar, copies a link with every setting; whoever opens it on another machine drops the same model file in.</p>
       <div className="actions">
         <button type="button" className="btn danger reset-all" popoverTarget={confirmId} popoverTargetAction="toggle">
           Reset everything

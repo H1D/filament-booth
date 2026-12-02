@@ -42,8 +42,9 @@ describe("section state", () => {
     ["world", (b) => { b.update((d) => { d.studio.backdrop.roughness = 0.9; }); }],
     ["camera", (b) => { b.update((d) => { d.camera.fStop = 4; }); }],
     ["pose", (b) => { b.update((d) => { d.pose.turntableDeg = deg(30); }); }],
-    ["output", (b) => { b.update((d) => { d.output.samples = 1024; }); }],
-    ["output", (b) => { b.update((d) => { d.output.timeLimitS = 0; }); }],
+    ["photo", (b) => { b.update((d) => { d.output.samples = 1024; }); }],
+    ["photo", (b) => { b.update((d) => { d.output.timeLimitS = 0; }); }],
+    ["photo", (b) => { b.update((d) => { d.output.aspect = { w: 4, h: 5 }; }); }],
   ])("%s is marked after an edit and its reset restores it", (id, edit) => {
     const { booth } = boothWith();
     edit(booth);
@@ -54,9 +55,10 @@ describe("section state", () => {
     expect(stateOf(booth, empty, id).modified).toBe(false);
   });
 
-  test("the camera is marked by focal length, aperture, focus or aspect, but not by orbiting", () => {
+  test("the camera is marked by focal length, aperture or focus, but not by orbiting or the photo's shape", () => {
     const { booth } = boothWith();
     booth.update((d) => { d.camera.azimuth = deg(40); d.camera.elevation = deg(10); d.camera.distance = m(1.2); });
+    booth.update((d) => { d.output.aspect = { w: 16, h: 9 }; });
     expect(stateOf(booth, empty, "camera").modified).toBe(false);
     booth.update(setFocal(50));
     expect(stateOf(booth, empty, "camera").modified).toBe(true);
@@ -87,14 +89,15 @@ describe("section state", () => {
     expect(stateOf(booth, open, "camera").modified).toBe(false);
   });
 
-  test("the output section ignores the aspect, which the camera section owns", () => {
+  test("the photo section owns the shape: its reset brings the square back and leaves the camera alone", () => {
     const { booth } = boothWith();
+    booth.update(setFocal(50));
     booth.update((d) => { d.output.aspect = { w: 16, h: 9 }; });
-    const output = stateOf(booth, empty, "output");
-    expect(output.modified).toBe(false);
-    expect(stateOf(booth, empty, "camera").modified).toBe(true);
-    if (output.reset !== null) booth.update(output.reset);
-    expect(booth.doc.output.aspect).toEqual({ w: 16, h: 9 });
+    const photo = stateOf(booth, empty, "photo");
+    expect(photo.modified).toBe(true);
+    if (photo.reset !== null) booth.update(photo.reset);
+    expect(booth.doc.output.aspect).toEqual(DEFAULTS.output.aspect);
+    expect(booth.doc.camera.focalMm).toBe(50);
   });
 
   test("lights and world are compared with the look the studio came from, not with the default", () => {

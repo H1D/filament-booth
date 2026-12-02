@@ -9,8 +9,13 @@
  * A control's name for assistive technology is its visible label, prefixed by
  * the scope it sits in (a light's name), so five lights do not all announce
  * "Elevation".
+ *
+ * A hint is a line of text under the control, never a hover tooltip: a touch
+ * screen has no hover and a keyboard user never sees one. It is the control's
+ * accessible description too.
  */
 import { createContext, use, useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import { HostContext } from "./hooks";
 import { Icon } from "./icons";
 import { clamp, formatValue, parseTyped, type Mapping } from "./mappings";
 
@@ -26,6 +31,21 @@ export function Scope({ name, children }: { name: string; children: ReactNode })
 function useName(label: string): string {
   const scope = use(ScopeContext);
   return scope === null ? label : `${scope}: ${label}`;
+}
+
+// ---- undo grouping ------------------------------------------------------------
+
+/** Runs a change from a drag (a range thumb, a colour picker) as one undo step with the rest of the drag. */
+function useContinuous(): (run: () => void) => void {
+  const host = use(HostContext);
+  return host === null ? (run) => { run(); } : (run) => { host.booth.continuous(run); };
+}
+
+// ---- hint ---------------------------------------------------------------------
+
+/** The hint under a control, or nothing. Its id goes on the control's aria-describedby. */
+function Hint({ id, text }: { id: string; text: string | undefined }) {
+  return text === undefined ? null : <p className="hint" id={id}>{text}</p>;
 }
 
 // ---- slider -------------------------------------------------------------------
@@ -48,11 +68,13 @@ export interface SliderProps {
 
 export function Slider({ label, value, onChange, mapping, unit, prefix, defaultValue, hint, disabled, track }: SliderProps) {
   const id = useId();
+  const hintId = `${id}-hint`;
   const name = useName(label);
+  const continuous = useContinuous();
   const [draft, setDraft] = useState<string | null>(null);
   const { range, limits } = mapping;
   const changed = defaultValue !== undefined && Math.abs(value - defaultValue) > 1e-9;
-  const restoreHint = defaultValue === undefined ? "" : " Double-click or press Delete to reset.";
+  const described = hint === undefined ? undefined : hintId;
   const pos = mapping.toRange(value);
   const percent = ((pos - range.min) / (range.max - range.min)) * 100;
   const text = formatValue(value, mapping.digits);
@@ -85,17 +107,17 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
   };
 
   return (
-    <div className="slider" data-changed={changed || undefined} title={hint === undefined ? undefined : hint + restoreHint}>
+    <div className="slider" data-changed={changed || undefined}>
       <label className="slider-label" htmlFor={id}>{label}</label>
       <input
-        id={id} type="range" className="range" aria-label={name} aria-valuetext={spoken} disabled={disabled}
+        id={id} type="range" className="range" aria-label={name} aria-valuetext={spoken} aria-describedby={described} disabled={disabled}
         min={range.min} max={range.max} step={range.step} value={pos}
         ref={(el) => {
           el?.style.setProperty("--pos", `${percent}%`);
           if (track !== undefined) el?.style.setProperty("--track", track);
         }}
         data-track={track === undefined ? undefined : "custom"}
-        onChange={(e) => { onChange(mapping.fromRange(Number(e.target.value))); }}
+        onChange={(e) => { continuous(() => { onChange(mapping.fromRange(Number(e.target.value))); }); }}
         onDoubleClick={restore}
         onKeyDown={(e) => { if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); restore(); } }}
       />
@@ -103,7 +125,8 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
         {prefix === undefined ? null : <span className="num-affix" aria-hidden="true">{prefix}</span>}
         <input
           type="text" inputMode="decimal" autoComplete="off" spellCheck={false} disabled={disabled}
-          aria-label={`${name} value${unit === undefined ? "" : `, ${unit}`}`}
+          aria-label={`${name} value${unit === undefined ? "" : `, ${unit}`}`} aria-describedby={described}
+          data-editing={draft === null ? undefined : ""} data-app-undo=""
           value={draft ?? text}
           onFocus={(e) => { e.currentTarget.select(); }}
           onChange={(e) => { setDraft(e.target.value); }}
@@ -111,6 +134,7 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
         />
         {unit === undefined ? null : <span className="num-affix" aria-hidden="true">{unit}</span>}
       </span>
+      <Hint id={hintId} text={hint} />
     </div>
   );
 }
@@ -123,14 +147,17 @@ export function Switch({ label, checked, onChange, hint, disabled, bare }: {
   bare?: boolean;
 }) {
   const name = useName(label);
-  return (
-    <label className="switch" title={hint} data-bare={bare || undefined}>
+  const hintId = `${useId()}-hint`;
+  const control = (
+    <label className="switch" data-bare={bare || undefined}>
       <input type="checkbox" role="switch" aria-label={name} checked={checked} disabled={disabled}
+        aria-describedby={hint === undefined ? undefined : hintId}
         onChange={(e) => { onChange(e.target.checked); }} />
       <span className="switch-track" aria-hidden="true" />
       {bare ? null : <span className="switch-label">{label}</span>}
     </label>
   );
+  return hint === undefined ? control : <div className="switch-row">{control}<Hint id={hintId} text={hint} /></div>;
 }
 
 export interface Option<T extends string> { readonly value: T; readonly label: string }
@@ -141,9 +168,9 @@ export function Select<T extends string>({ label, value, options, onChange, hint
   const id = useId();
   const name = useName(label);
   return (
-    <div className="row" title={hint}>
+    <div className="row">
       <label className="row-label" htmlFor={id}>{label}</label>
-      <select id={id} aria-label={name} value={value} disabled={disabled}
+      <select id={id} aria-label={name} value={value} disabled={disabled} aria-describedby={hint === undefined ? undefined : `${id}-hint`}
         onChange={(e) => {
           const picked = options.find((o) => o.value === e.target.value);
           if (picked !== undefined) onChange(picked.value);
@@ -151,6 +178,7 @@ export function Select<T extends string>({ label, value, options, onChange, hint
         {value === "" ? <option value="" disabled>Custom</option> : null}
         {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
+      <Hint id={`${id}-hint`} text={hint} />
     </div>
   );
 }
@@ -164,7 +192,7 @@ export function Segmented<T extends string>({ label, value, options, onChange, m
   const group = useId();
   const name = useName(label);
   return (
-    <fieldset className="segmented" title={hint} aria-label={name}>
+    <fieldset className="segmented" aria-label={name} aria-describedby={hint === undefined ? undefined : `${group}-hint`}>
       <legend className={hideLabel ? "sr-only" : "row-label"}>{label}</legend>
       <div className="chips">
         {options.map((o) => (
@@ -174,6 +202,7 @@ export function Segmented<T extends string>({ label, value, options, onChange, m
           </label>
         ))}
       </div>
+      <Hint id={`${group}-hint`} text={hint} />
     </fieldset>
   );
 }
@@ -188,6 +217,7 @@ export function ColorField({ label, value, onChange, hint }: {
 }) {
   const id = useId();
   const name = useName(label);
+  const continuous = useContinuous();
   const [draft, setDraft] = useState<string | null>(null);
   const commit = () => {
     if (draft === null) return;
@@ -198,18 +228,21 @@ export function ColorField({ label, value, onChange, hint }: {
       if (hex !== value) onChange(hex);
     }
   };
+  const described = hint === undefined ? undefined : `${id}-hint`;
   return (
-    <div className="row" title={hint}>
+    <div className="row">
       <label className="row-label" htmlFor={id}>{label}</label>
       <span className="color">
-        <input id={id} type="color" aria-label={name} value={value} onChange={(e) => { onChange(e.target.value); }} />
-        <input type="text" className="hex" spellCheck={false} autoComplete="off" aria-label={`${name} hex`}
+        <input id={id} type="color" aria-label={name} aria-describedby={described} value={value} onChange={(e) => { const hex = e.target.value; continuous(() => { onChange(hex); }); }} />
+        <input type="text" className="hex" spellCheck={false} autoComplete="off" aria-label={`${name} hex`} aria-describedby={described}
+          data-editing={draft === null ? undefined : ""} data-app-undo=""
           value={draft ?? value}
           onFocus={(e) => { e.currentTarget.select(); }}
           onChange={(e) => { setDraft(e.target.value); }}
           onBlur={commit}
           onKeyDown={(e) => { if (e.key === "Enter") commit(); else if (e.key === "Escape") setDraft(null); }} />
       </span>
+      <Hint id={`${id}-hint`} text={hint} />
     </div>
   );
 }

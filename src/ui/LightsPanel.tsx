@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import { BOUNDS, LOOK_IDS, deg, kelvin, m, watts, type LightColor, type LookId, type StudioLight } from "../document";
-import { addLight, applyLook, patchLight, removeLight, type LightPatch } from "../edits";
-import { LOOK_PRESETS } from "../presets";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { BOUNDS, deg, kelvin, m, watts, type LightColor, type LookId, type StudioLight } from "../document";
+import { addLight, patchLight, removeLight, type LightPatch } from "../edits";
 import { kelvinToRgb } from "../scene";
 import { kelvinTrack, hexToLinear, linearToHex, nearestKelvin } from "./color";
 import { ColorField, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
 import { linear } from "./mappings";
-import { useDoc, useEdit, useHost, useLookModified } from "./hooks";
+import { useDoc, useEdit, useHost } from "./hooks";
 import { Icon } from "./icons";
 import { lookLight } from "./model";
+import { revealOnClick } from "./reveal";
 
 const AZIMUTH = linear(BOUNDS.azimuth);
 const ELEVATION = linear(BOUNDS.elevation);
@@ -23,7 +23,6 @@ const KELVIN_TRACK = kelvinTrack(
   BOUNDS.kelvin.slider.min, BOUNDS.kelvin.slider.max,
 );
 
-const LOOKS: Option<LookId>[] = LOOK_IDS.map((id) => ({ value: id, label: LOOK_PRESETS[id].label }));
 const SHAPES: Option<StudioLight["shape"]>[] = [{ value: "rect", label: "Rectangle" }, { value: "ellipse", label: "Ellipse" }];
 const COLOR_KINDS: Option<LightColor["kind"]>[] = [{ value: "kelvin", label: "Temperature" }, { value: "rgb", label: "Colour" }];
 
@@ -31,8 +30,8 @@ export function LightsPanel() {
   const doc = useDoc();
   const { booth } = useHost();
   const edit = useEdit();
-  const modified = useLookModified();
   const [fresh, setFresh] = useState<string | null>(null);
+  const addHint = useId();
 
   const add = (kind: StudioLight["kind"]) => {
     const before = new Set(doc.studio.lights.map((l) => l.id));
@@ -42,12 +41,6 @@ export function LightsPanel() {
 
   return (
     <>
-      <div className="look-row">
-        <Segmented label="Look" value={doc.lookBase} options={LOOKS} marked={modified ? doc.lookBase : null}
-          hint="A look replaces the lights, backdrop and world together."
-          onChange={(id) => { edit(applyLook(id)); }} />
-        {modified ? <span className="tag" data-tone="accent" title="The studio no longer matches this look">modified</span> : null}
-      </div>
       <ul className="lights" aria-label="Lights">
         {doc.studio.lights.map((light) => (
           <li key={light.id}>
@@ -56,9 +49,10 @@ export function LightsPanel() {
         ))}
       </ul>
       <div className="actions">
-        <button type="button" className="btn" onClick={() => { add("area"); }}><Icon name="plus" />Add softbox</button>
-        <button type="button" className="btn" onClick={() => { add("scrim"); }}><Icon name="plus" />Add scrim</button>
+        <button type="button" className="btn" aria-describedby={addHint} onClick={() => { add("area"); }}><Icon name="plus" />Add softbox</button>
+        <button type="button" className="btn" aria-describedby={addHint} onClick={() => { add("scrim"); }}><Icon name="plus" />Add scrim</button>
       </div>
+      <p className="hint" id={addHint}>A softbox is a bright panel aimed at the part. A scrim is a large diffuser that glows from top to bottom.</p>
     </>
   );
 }
@@ -72,6 +66,8 @@ function colorKindChange(light: StudioLight, kind: LightColor["kind"]): LightCol
 
 function LightRow({ light, base, startOpen }: { light: StudioLight; base: LookId | null; startOpen: boolean }) {
   const edit = useEdit();
+  const { booth, ui } = useHost();
+  const reveal = useMemo(() => revealOnClick(), []);
   const ref = useRef<HTMLDetailsElement>(null);
   const baseline = lookLight(base, light.id, light.kind);
   const patch = (p: LightPatch) => { edit(patchLight(light.id, p)); };
@@ -85,41 +81,44 @@ function LightRow({ light, base, startOpen }: { light: StudioLight; base: LookId
   const summary = light.kind === "area" ? `${formatWatts(light.powerW)} W` : "scrim";
 
   return (
-    <details className="light" ref={ref} open={startOpen} data-off={!light.on || undefined} data-light={light.id}>
-      <summary>
+    <div className="light-wrap">
+    <details className="light" ref={ref} open={startOpen} data-off={!light.on || undefined} data-light={light.id} {...reveal.details}>
+      <summary {...reveal.summary}>
         <Icon name="chevron" />
         <span className="light-name">{light.name || "Unnamed light"}</span>
-        <span className="light-meta">{summary}</span>
-        <Scope name={light.name}>
-          <Switch label="On" bare checked={light.on} onChange={(on) => { patch({ on }); }} />
-        </Scope>
+        <span className="light-meta">{light.on ? summary : "off"}</span>
       </summary>
       <Scope name={light.name || "Light"}>
         <div className="light-body">
           <div className="row">
             <label className="row-label" htmlFor={`name-${light.id}`}>Name</label>
-            <input id={`name-${light.id}`} type="text" className="text" value={light.name} spellCheck={false}
-              aria-label={`${light.name}: name`} onChange={(e) => { patch({ name: e.target.value }); }} />
+            <input id={`name-${light.id}`} type="text" className="text" value={light.name} spellCheck={false} data-app-undo=""
+              aria-label={`${light.name}: name`} onChange={(e) => { const name = e.target.value; booth.continuous(() => { patch({ name }); }); }} />
           </div>
-          <Slider label="Elevation" unit="°" mapping={ELEVATION} value={light.elevation} defaultValue={was("elevation")}
-            hint="Up from the floor, about the part."
-            onChange={(v) => { patch({ elevation: deg(v) }); }} />
-          <Slider label="Azimuth" unit="°" mapping={AZIMUTH} value={light.azimuth} defaultValue={was("azimuth")}
-            hint="Around the part. 0 is the camera's side, 90 is to its right."
-            onChange={(v) => { patch({ azimuth: deg(v) }); }} />
-          <Slider label="Distance" unit="m" mapping={DISTANCE} value={light.distance} defaultValue={was("distance")}
-            onChange={(v) => { patch({ distance: m(v) }); }} />
           {light.kind === "area" ? (
             <Slider label="Power" unit="W" mapping={POWER} value={light.powerW}
               defaultValue={baseline?.kind === "area" ? baseline.powerW : undefined}
+              hint="How bright the light is."
               onChange={(v) => { patch({ powerW: watts(v) }); }} />
-          ) : (
+          ) : null}
+          <Slider label="Elevation" unit="°" mapping={ELEVATION} value={light.elevation} defaultValue={was("elevation")}
+            hint="Angle above the floor. 90 is straight overhead."
+            onChange={(v) => { patch({ elevation: deg(v) }); }} />
+          <Slider label="Azimuth" unit="°" mapping={AZIMUTH} value={light.azimuth} defaultValue={was("azimuth")}
+            hint="Angle around the part. 0 is beside the camera, 90 to its right."
+            onChange={(v) => { patch({ azimuth: deg(v) }); }} />
+          <Slider label="Distance" unit="m" mapping={DISTANCE} value={light.distance} defaultValue={was("distance")}
+            hint="Closer is brighter and softer."
+            onChange={(v) => { patch({ distance: m(v) }); }} />
+          {light.kind === "area" ? null : (
             <>
               <Slider label="Top radiance" mapping={RADIANCE} value={light.topRadiance}
                 defaultValue={baseline?.kind === "scrim" ? baseline.topRadiance : undefined}
+                hint="Brightness at the top edge of the scrim."
                 onChange={(v) => { patch({ topRadiance: v }); }} />
               <Slider label="Bottom radiance" mapping={RADIANCE} value={light.bottomRadiance}
                 defaultValue={baseline?.kind === "scrim" ? baseline.bottomRadiance : undefined}
+                hint="Brightness at the bottom edge of the scrim."
                 onChange={(v) => { patch({ bottomRadiance: v }); }} />
             </>
           )}
@@ -131,18 +130,23 @@ function LightRow({ light, base, startOpen }: { light: StudioLight; base: LookId
           {light.kind === "area" ? (
             <Slider label="Spread" unit="°" mapping={SPREAD} value={light.spreadDeg}
               defaultValue={baseline?.kind === "area" ? baseline.spreadDeg : undefined}
-              hint="How wide the beam fans out. 180 is a full hemisphere, lower is a tighter grid."
+              hint="How wide the beam fans out. 180 is a full half sphere; lower is tighter."
               onChange={(v) => { patch({ spreadDeg: deg(v) }); }} />
           ) : null}
           <LightColorControls light={light} onColor={(color) => { patch({ color }); }} />
           <Switch label="Part only" checked={light.partOnly} onChange={(partOnly) => { patch({ partOnly }); }}
             hint="Lights the part but not the backdrop. For rim strips that should not wash the sweep." />
-          <button type="button" className="btn quiet danger" onClick={() => { edit(removeLight(light.id)); }}>
+          <button type="button" className="btn quiet danger" aria-label={`Remove ${light.name || "this light"}`}
+            onClick={() => { edit(removeLight(light.id)); ui.toast(`Removed ${light.name || "the light"}.`); }}>
             <Icon name="remove" />Remove light
           </button>
         </div>
       </Scope>
     </details>
+    <Scope name={light.name || "Light"}>
+      <Switch label="On" bare checked={light.on} onChange={(on) => { patch({ on }); }} />
+    </Scope>
+    </div>
   );
 }
 
@@ -154,7 +158,7 @@ function LightColorControls({ light, onColor }: { light: StudioLight; onColor: (
         onChange={(kind) => { onColor(colorKindChange(light, kind)); }} />
       {color.kind === "kelvin" ? (
         <Slider label="Temperature" unit="K" mapping={KELVIN} value={color.kelvin} track={KELVIN_TRACK}
-          hint="Warm is low, daylight is about 5600 K."
+          hint="Colour temperature. Warm is low, daylight is about 5600 K."
           onChange={(v) => { onColor({ kind: "kelvin", kelvin: kelvin(v) }); }} />
       ) : (
         <ColorField label="Colour" value={linearToHex(color.rgb)}

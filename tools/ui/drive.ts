@@ -44,6 +44,19 @@ async function until<T>(what: string, probe: () => Promise<T | null | false>, ms
 
 const text = (page: Page, selector: string): Promise<string> => page.locator(selector).first().innerText();
 
+/** A section's reset sits beside its summary, in the section's wrapper. */
+const sectionReset = (page: Page, id: string, title: string) => page.locator(`[data-section-wrap="${id}"] > button.reset`).and(page.getByRole("button", { name: `Reset ${title}` }));
+
+/** The look picked in the Photo section. */
+const pickedLook = (page: Page): Promise<string> => page.locator('fieldset[aria-label="Look"] input:checked').inputValue().catch(() => "");
+
+/** Opens "More photo settings" (or any fold) by its title, with its section. */
+async function openFold(page: Page, section: string, title: string): Promise<void> {
+  const s = await openSection(page, section);
+  const fold = s.locator("details.fold").filter({ has: page.locator(":scope > summary", { hasText: title }) }).first();
+  if ((await fold.getAttribute("open")) === null) await fold.locator(":scope > summary").click();
+}
+
 async function inputValue(page: Page, name: string): Promise<string> {
   return numberField(page, name).inputValue();
 }
@@ -54,6 +67,7 @@ async function lightPower(page: Page, id: string): Promise<number | null> {
 }
 
 async function expandLight(page: Page, id: string): Promise<void> {
+  await openSection(page, "lights");
   const row = page.locator(`details.light[data-light="${id}"]`);
   if ((await row.getAttribute("open")) === null) await row.locator("> summary").click();
 }
@@ -110,32 +124,33 @@ try {
   });
 
   await check("a look then an edit shows the modified mark", async () => {
-    const tag = page.locator(".look-pick .tag");
+    const flagged = page.locator('fieldset[aria-label="Look"] .chip[data-marked]');
     await page.locator(".chip", { hasText: "Dark" }).click();
-    await until("the Dark look", async () => ((await page.locator("#look-select").inputValue()) === "dark" ? true : null));
-    const cleanAfterLook = (await tag.count()) === 0 && (await section(page, "lights").getAttribute("data-modified")) === null;
+    await until("the Dark look", async () => ((await pickedLook(page)) === "dark" ? true : null));
+    const cleanAfterLook = (await flagged.count()) === 0 && (await section(page, "lights").getAttribute("data-modified")) === null;
     expect(cleanAfterLook, "a freshly applied look is already marked modified");
     await expandLight(page, "top");
     await setNumber(page, "Top softbox: Power", "9");
-    await until("the modified tag", async () => ((await tag.count()) === 1 ? true : null));
+    await until("the look chip to be flagged", async () => ((await flagged.count()) === 1 ? true : null));
     const marked = await section(page, "lights").getAttribute("data-modified");
-    const chip = await page.locator(".chip[data-marked]").innerText();
-    expect(marked !== null && chip === "Dark", "the lights section or the look chip is not marked");
-    return `Dark applied clean; after editing, top bar tag "${await tag.innerText()}", Lights section marked, chip "${chip}" flagged`;
+    const chip = await flagged.innerText();
+    const hint = await text(page, 'fieldset[aria-label="Look"] .hint');
+    expect(marked !== null && chip === "Dark" && /differ/.test(hint), "the lights section or the look chip is not marked");
+    return `Dark applied clean; after editing, Lights section marked, chip "${chip}" flagged, the look's hint reads "${hint}"`;
   });
 
   await check("resetting a section restores the look and clears the mark", async () => {
-    await section(page, "lights").getByRole("button", { name: "Reset Lights" }).click();
+    await sectionReset(page, "lights", "Lights").click();
     await until("the mark to clear", async () => ((await section(page, "lights").getAttribute("data-modified")) === null ? true : null));
     const power = await lightPower(page, "top");
     expect(power === 3, `top light is ${power} W, the Dark look has 3 W`);
-    expect(await page.locator(".look-pick .tag").count() === 0, "the top bar still says modified");
-    expect(await section(page, "lights").getByRole("button", { name: "Reset Lights" }).count() === 0, "the reset button stays when nothing is modified");
+    expect(await page.locator('fieldset[aria-label="Look"] .chip[data-marked]').count() === 0, "the look is still flagged");
+    expect(await sectionReset(page, "lights", "Lights").count() === 0, "the reset button stays when nothing is modified");
 
     await openSection(page, "pose");
     await setNumber(page, "Turntable", "45");
     await until("the pose mark", async () => ((await section(page, "pose").getAttribute("data-modified")) !== null ? true : null));
-    await section(page, "pose").getByRole("button", { name: "Reset Pose" }).click();
+    await sectionReset(page, "pose", "Pose").click();
     await until("the pose mark to clear", async () => ((await section(page, "pose").getAttribute("data-modified")) === null ? true : null));
     return `Lights reset to the Dark look (top 3 W), mark and button gone; Pose 45 -> ${await inputValue(page, "Turntable")} degrees after reset`;
   });
@@ -164,7 +179,7 @@ try {
     const facts = await part.locator('dl[aria-label="Slicing settings from the file"]').innerText();
     expect(sliders === 0, `${sliders} sliders are still in the slicing section`);
     expect(/from the G-code file/i.test(note), `no read-only note: ${note}`);
-    expect(await part.getByRole("button", { name: /Reset/ }).count() === 0, "a reset button is offered for read-only slicing");
+    expect(await page.locator('[data-section-wrap="part"] > button.reset').count() === 0, "a reset button is offered for read-only slicing");
     return `0 sliders; note "${note}"; file values ${facts.replace(/\n/g, " ")}`;
   });
 
@@ -200,7 +215,7 @@ try {
 
   await check("a filament preset nobody calibrated is marked as an estimate", async () => {
     const filament = await openSection(page, "filament");
-    const select = filament.locator('select[aria-label="Preset"]');
+    const select = filament.locator('select[aria-label="Filament: Material"]');
     const labels = await select.locator("option").allInnerTexts();
     expect(labels.join("|") === "PETG Basic|PLA Basic (estimate)|PLA Matte|PLA Silk (estimate)", `the presets read ${labels.join(", ")}`);
     await select.selectOption("pla-silk");
@@ -320,8 +335,8 @@ try {
   });
 
   await check("the time limit offers nine choices and starts at 5 minutes", async () => {
-    const output = await openSection(page, "output");
-    const limit = output.getByRole("combobox", { name: "Time limit", exact: true });
+    await openFold(page, "photo", "More photo settings");
+    const limit = section(page, "photo").getByRole("combobox", { name: "Time limit", exact: true });
     const offered = await limit.locator("option").allInnerTexts();
     expect(offered.length === 9 && offered[0] === "No limit" && offered[8] === "1 hour", `options: ${offered.join(", ")}`);
     expect((await limit.inputValue()) === "300", `the limit starts at ${await limit.inputValue()} s`);
@@ -331,7 +346,7 @@ try {
   });
 
   await check("export then import restores an edited value", async () => {
-    await openSection(page, "output");
+    await openFold(page, "photo", "More photo settings");
     await setNumber(page, "Samples", "777");
     await openSection(page, "setup");
     const download = page.waitForEvent("download");
@@ -368,9 +383,9 @@ try {
     await new Promise((r) => setTimeout(r, 800));
     await page.reload();
     await page.waitForSelector(".app");
-    await openSection(page, "output");
+    await openFold(page, "photo", "More photo settings");
     const samples = await inputValue(page, "Samples");
-    const lookTag = await page.locator("#look-select").inputValue();
+    const lookTag = await pickedLook(page);
     expect(samples === "777", `samples read ${samples} after the reload`);
     return `samples ${samples} and look "${lookTag}" survived the reload`;
   });
@@ -379,7 +394,7 @@ try {
   await ready(page, "bracket.stl");
 
   await check("every control in the rail is reachable with the Tab key", async () => {
-    for (const id of ["part", "filament", "lights", "props", "world", "camera", "pose", "output", "setup", "agent"]) await openSection(page, id);
+    for (const id of ["photo", "filament", "lights", "camera", "pose", "world", "props", "part", "setup", "agent"]) await openSection(page, id);
     await page.evaluate(() => {
       for (const d of document.querySelectorAll("details.light, details.fold")) d.setAttribute("open", "");
     });
@@ -492,7 +507,7 @@ try {
     await until("the note to go", async () => ((await reopened.locator(".note", { hasText: "again to show it" }).count()) === 0 ? true : null));
     await dropFile(page, "bracket.stl", "stl");
     await ready(page, "bracket.stl");
-    await openSection(page, "output"); // the reload folded it, and the next check reads Samples
+    await openFold(page, "photo", "More photo settings"); // the reload folded it, and the next check reads Samples
     return `Cylinder and Cube added from the popover and it closed after each; location and rotation typed; segments only on the cylinder; off switch marks the row; battery.stl added, after a reload the note "${missing}" and importing the same file cleared it`;
   });
 

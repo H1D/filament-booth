@@ -4,6 +4,7 @@ import { useHost, useUi, type Host } from "./ui/hooks";
 import { HostProvider } from "./ui/host";
 import { Rail } from "./ui/Rail";
 import { Stage } from "./ui/Stage";
+import { useUndoKeys } from "./ui/shortcuts";
 import { StatusLine } from "./ui/StatusLine";
 import { TopBar } from "./ui/TopBar";
 
@@ -12,6 +13,7 @@ function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
   const { focusTool, missingPart } = useUi();
   const open = useCallback((file: File) => { void booth.open(file); }, [booth]);
   const dragging = useFileDrop(open);
+  useUndoKeys(booth);
 
   useEffect(() => {
     if (!focusTool && missingPart === null) return;

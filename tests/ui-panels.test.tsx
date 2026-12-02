@@ -3,10 +3,9 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test } from "vitest";
 import type { Booth } from "../src/booth";
-import { CameraPanel } from "../src/ui/CameraPanel";
 import { FilamentPanel } from "../src/ui/FilamentPanel";
 import { LightsPanel } from "../src/ui/LightsPanel";
-import { OutputPanel } from "../src/ui/OutputPanels";
+import { PhotoPanel } from "../src/ui/OutputPanels";
 import { PartPanel } from "../src/ui/PartPanel";
 import { Section } from "../src/ui/Section";
 import { Stage } from "../src/ui/Stage";
@@ -70,13 +69,11 @@ describe("the lights section", () => {
     const { container } = mount(booth, <Section id="lights" open><LightsPanel /></Section>);
     const section = container.querySelector('details[data-section="lights"]');
     expect(section?.hasAttribute("data-modified")).toBe(false);
-    expect(container.querySelector(".look-row .tag")).toBeNull();
 
     typeInto(input(container, "Top softbox: Power value, W"), "20");
     const top = booth.doc.studio.lights.find((l) => l.id === "top");
     expect(top?.kind === "area" && top.powerW).toBe(20);
     expect(section?.hasAttribute("data-modified")).toBe(true);
-    expect(container.querySelector(".look-row .tag")?.textContent).toBe("modified");
     expect(booth.lookModified).toBe(true);
 
     const reset = container.querySelector('button[aria-label="Reset Lights"]');
@@ -183,9 +180,9 @@ describe("the part section with nothing open", () => {
 describe("the camera section", () => {
   test("from the square default an aspect preset is taken as labelled, and then keeps the frame's orientation", () => {
     const { booth } = boothWith();
-    const { container } = mount(booth, <CameraPanel />);
+    const { container } = mount(booth, <PhotoPanel />);
     const pick = (label: string) => {
-      const radio = container.querySelector(`fieldset[aria-label="Aspect ratio"] input[value="${label}"]`);
+      const radio = container.querySelector(`fieldset[aria-label="Shape"] input[value="${label}"]`);
       if (!(radio instanceof HTMLInputElement)) throw new Error(`no ${label} radio`);
       act(() => { radio.click(); });
     };
@@ -200,18 +197,18 @@ describe("the camera section", () => {
   });
 });
 
-describe("the output section", () => {
+describe("the photo section", () => {
   test("shows the pixel size the photo will have and follows the long edge", () => {
     const { booth } = boothWith();
-    const { container } = mount(booth, <OutputPanel />);
-    expect(container.querySelector(".readout.size")?.textContent).toContain("1600 by 1600 px");
+    const { container } = mount(booth, <PhotoPanel />);
+    expect(container.textContent).toContain("1600 by 1600 px");
     typeInto(input(container, "Long edge value, px"), "1000");
-    expect(container.querySelector(".readout.size")?.textContent).toContain("1000 by 1000 px");
+    expect(container.textContent).toContain("1000 by 1000 px");
   });
 
   test("the time limit offers No limit, 30 seconds and 1 to 60 minutes, and starts at 5 minutes", () => {
     const { booth } = boothWith();
-    const { container } = mount(booth, <OutputPanel />);
+    const { container } = mount(booth, <PhotoPanel />);
     const limit = select(container, "Time limit");
     expect(optionLabels(limit)).toEqual(["No limit", "30 seconds", "1 minute", "2 minutes", "5 minutes", "10 minutes", "20 minutes", "30 minutes", "1 hour"]);
     expect(limit.value).toBe("300");
@@ -219,7 +216,7 @@ describe("the output section", () => {
 
   test("choosing a time limit edits the document, and No limit stores 0", () => {
     const { booth } = boothWith();
-    const { container } = mount(booth, <OutputPanel />);
+    const { container } = mount(booth, <PhotoPanel />);
     const limit = select(container, "Time limit");
     act(() => { limit.value = "1200"; limit.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(booth.doc.output.timeLimitS).toBe(1200);
@@ -231,7 +228,7 @@ describe("the output section", () => {
   test("a limit that is not on offer, from an imported setup, still shows and is not changed", () => {
     const { booth } = boothWith();
     booth.update((d) => { d.output.timeLimitS = 90; });
-    const { container } = mount(booth, <OutputPanel />);
+    const { container } = mount(booth, <PhotoPanel />);
     const limit = select(container, "Time limit");
     expect(limit.value).toBe("90");
     expect(optionLabels(limit)).toContain("1 min 30 s");
@@ -241,8 +238,8 @@ describe("the output section", () => {
   test("the section is marked when only the time limit changed, and its reset brings back 5 minutes", () => {
     const { booth } = boothWith();
     booth.update((d) => { d.output.timeLimitS = 0; });
-    const { container } = mount(booth, <Section id="output" open><OutputPanel /></Section>);
-    const reset = container.querySelector<HTMLButtonElement>('button[aria-label="Reset Output"]');
+    const { container } = mount(booth, <Section id="photo" open><PhotoPanel /></Section>);
+    const reset = container.querySelector<HTMLButtonElement>('button[aria-label="Reset Photo"]');
     expect(reset).not.toBeNull();
     act(() => { reset?.click(); });
     expect(booth.doc.output.timeLimitS).toBe(300);
@@ -250,7 +247,7 @@ describe("the output section", () => {
 
   test("offers a denoise switch, on by default, that writes the document", () => {
     const { booth } = boothWith();
-    const { container } = mount(booth, <OutputPanel />);
+    const { container } = mount(booth, <PhotoPanel />);
     const switches = [...container.querySelectorAll('[role="switch"]')].map((el) => el.getAttribute("aria-label"));
     expect(switches).toEqual(["Transparent background", "Denoise"]);
     const denoise = container.querySelector<HTMLInputElement>('[role="switch"][aria-label="Denoise"]');
@@ -261,7 +258,7 @@ describe("the output section", () => {
 
   test("lens and film profiles start at Studio camera, copy values into output.optics, and editing switches to Custom", () => {
     const { booth } = boothWith();
-    const { container } = mount(booth, <Section id="output" open><OutputPanel /></Section>);
+    const { container } = mount(booth, <Section id="photo" open><PhotoPanel /></Section>);
     const profile = select(container, "Lens and film: Profile");
     expect(optionLabels(profile)).toEqual(["Clean", "Studio camera", "Macro lens", "Desk / phone"]);
     expect(profile.value).toBe("studio-dslr");
@@ -275,7 +272,7 @@ describe("the output section", () => {
     expect(booth.doc.output.optics.grain).toBe(0.55);
     expect(profile.value).toBe("");
 
-    const reset = container.querySelector<HTMLButtonElement>('button[aria-label="Reset Output"]');
+    const reset = container.querySelector<HTMLButtonElement>('button[aria-label="Reset Photo"]');
     expect(reset).not.toBeNull();
     act(() => { reset?.click(); });
     expect(profile.value).toBe("studio-dslr");
@@ -287,7 +284,7 @@ describe("the filament section", () => {
   test("marks the presets no still has been matched to as estimates", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <FilamentPanel />);
-    expect(optionLabels(select(container, "Preset"))).toEqual(["PETG Basic", "PLA Basic (estimate)", "PLA Matte", "PLA Silk (estimate)"]);
+    expect(optionLabels(select(container, "Filament: Material"))).toEqual(["PETG Basic", "PLA Basic (estimate)", "PLA Matte", "PLA Silk (estimate)"]);
   });
 });
 

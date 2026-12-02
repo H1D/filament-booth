@@ -108,3 +108,11 @@ export function useAttempt(): (action: () => void) => void {
     }
   }, [ui]);
 }
+
+/** Whether undo and redo have anything to do. */
+export function useHistory(): { canUndo: boolean; canRedo: boolean } {
+  const { booth } = useHost();
+  const canUndo = useSyncExternalStore(booth.subscribe, () => booth.canUndo);
+  const canRedo = useSyncExternalStore(booth.subscribe, () => booth.canRedo);
+  return { canUndo, canRedo };
+}

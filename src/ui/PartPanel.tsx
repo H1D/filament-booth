@@ -39,7 +39,7 @@ export function PartPanel() {
       </div>
       <dl className="facts">
         <dt>File</dt>
-        <dd title={source === null ? undefined : sourceName(source)}>{source === null ? "None open" : sourceName(source)}</dd>
+        <dd>{source === null ? "None open" : sourceName(source)}</dd>
         <dt>Geometry</dt>
         <dd>{mesh === null ? "None" : `${count.format(mesh.tris)} triangles, ${count.format(mesh.layerCount)} layers`}</dd>
         {sliced?.filamentName ? <><dt>In the file</dt><dd>{sliced.filamentName}</dd></> : null}
@@ -63,16 +63,20 @@ function SlicingControls() {
         hint="Thinner layers show finer grooves and take longer to slice."
         onChange={(v) => { set((x) => { x.layerHeight = mm(v); }); }} />
       <Slider label="Outer line width" unit="mm" mapping={LINE_WIDTH} value={s.outerLineWidth} defaultValue={d.outerLineWidth}
+        hint="Width of the outermost line, the one you see."
         onChange={(v) => { set((x) => { x.outerLineWidth = mm(v); }); }} />
       <Slider label="Inner line width" unit="mm" mapping={LINE_WIDTH} value={s.innerLineWidth} defaultValue={d.innerLineWidth}
+        hint="Width of the lines inside the outer wall."
         onChange={(v) => { set((x) => { x.innerLineWidth = mm(v); }); }} />
       <Slider label="Walls" mapping={WALLS} value={s.wallCount} defaultValue={d.wallCount}
         onChange={(v) => { set((x) => { x.wallCount = v; }); }} />
       <Slider label="Top shell layers" mapping={TOP_SHELL} value={s.topShellLayers} defaultValue={d.topShellLayers}
+        hint="Solid layers that close the top of the print."
         onChange={(v) => { set((x) => { x.topShellLayers = v; }); }} />
       <Select label="Top pattern" options={PATTERNS} value={s.topSurfacePattern}
         onChange={(v) => { set((x) => { x.topSurfacePattern = v; }); }} />
       <Select label="Seam position" options={SEAMS} value={s.seamPosition}
+        hint="Where each layer starts and ends, leaving a small seam."
         onChange={(v) => { set((x) => { x.seamPosition = v; }); }} />
     </Group>
   );
