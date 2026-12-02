@@ -1,11 +1,11 @@
-import { LOOK_IDS, type LookId } from "../document";
+import { LOOK_IDS, type LookId, type Studio } from "../document";
 import { applyLook } from "../edits";
 import { LOOK_PRESETS } from "../presets";
 import { hexToLinear, linearToHex } from "./color";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ColorField, Scope, Segmented, type Option } from "./controls";
-import { useDoc, useEdit, useHost, useLookModified } from "./hooks";
-import { restoreOf } from "./model";
+import { useDoc, useEdit, useHost, useLookModified, useScenes } from "./hooks";
+import { isSame, restoreOf } from "./model";
 
 const LOOKS: Option<LookId>[] = LOOK_IDS.map((id) => ({ value: id, label: LOOK_PRESETS[id].label }));
 
@@ -38,40 +38,56 @@ export function LookPanel() {
   const { booth, ui } = useHost();
   const edit = useEdit();
   const modified = useLookModified();
+  const { activeId } = useScenes();
   const backdrop = linearToHex(doc.studio.backdrop.color);
   const lookBackdrop = doc.lookBase === null ? null : linearToHex(LOOK_PRESETS[doc.lookBase].studio.backdrop.color);
-  const [customOpen, setCustomOpen] = useState(false);
+  // Custom stays picked only for the colour it was picked with, in its scene: a new look, scene, Reset
+  // or Undo that changes the colour lets it go, and the row shows what the backdrop really is.
+  const [custom, setCustom] = useState<{ scene: string; hex: string } | null>(null);
+  const customOpen = custom !== null && custom.scene === activeId && custom.hex === backdrop;
+  // A look's replacement note keeps its Undo while the arrow keys walk on through the looks.
+  const lookToast = useRef<{ id: number; undo: ReturnType<typeof restoreOf>; was: string } | null>(null);
   const plain = BACKDROPS.find((b) => b.value === backdrop)?.value ?? null;
   const picked = doc.output.transparentBackground ? TRANSPARENT
     : customOpen ? CUSTOM
       : backdrop === lookBackdrop ? LOOKS_OWN : plain ?? CUSTOM;
-  const swatch = (hex: string | null, label: string): ReactNode => (
-    <><span className="swatch" aria-hidden="true" style={hex === null ? undefined : { background: hex }} data-none={hex === null || undefined} />{label}</>
+  const swatch = (hex: string | null, label: string, any = false): ReactNode => (
+    <><span className="swatch" aria-hidden="true" style={hex === null ? undefined : { background: hex }}
+      data-none={(hex === null && !any) || undefined} data-any={(hex === null && any) || undefined} />{label}</>
   );
   const options: Option<string>[] = [
     ...(lookBackdrop === null ? [] : [{ value: LOOKS_OWN, label: "Look's own", content: swatch(lookBackdrop, "Look's own") }]),
     ...BACKDROPS.map((b) => ({ value: b.value, label: b.label, content: swatch(b.value, b.label) })),
     { value: TRANSPARENT, label: "Transparent", content: swatch(null, "Transparent") },
-    { value: CUSTOM, label: "Custom", content: swatch(picked === CUSTOM ? backdrop : null, "Custom") },
+    { value: CUSTOM, label: "Custom", content: swatch(picked === CUSTOM ? backdrop : null, "Custom", true) },
   ];
   const note = doc.lookBase === null ? "Your own setup, not one of the looks." : LOOK_NOTES[doc.lookBase];
+  const changed = doc.lookBase === null ? "" : changedSince(doc.studio, LOOK_PRESETS[doc.lookBase].studio);
+  const stays = doc.output.transparentBackground ? " The background stays transparent: Backdrop below changes that." : "";
 
   return (
     <>
       <Segmented label="Look" hideLabel value={doc.lookBase} options={LOOKS} marked={modified ? doc.lookBase : null}
-        hint={modified ? `${note} You have changed its lights or backdrop since.` : note}
+        hint={`${note}${modified && changed !== "" ? ` You have changed its ${changed} since.` : ""}${stays}`}
         onChange={(id) => {
-          const undo = restoreOf(booth.doc, ["studio", "lookBase"]);
-          const custom = doc.lookBase === null;
+          const own = doc.lookBase === null;
+          const prior = lookToast.current;
+          const live = prior !== null && ui.state.get().toast?.id === prior.id;
+          const undo = live ? prior.undo : restoreOf(booth.doc, ["studio", "lookBase"]);
           edit(applyLook(id));
-          if (modified || custom) ui.toast(`Switched to ${LOOK_PRESETS[id].label}. It replaced your ${custom ? "own" : "changed"} lights and backdrop.`, () => { edit(undo); });
+          if (modified || own || live) {
+            const was = live ? prior.was : own ? "own" : "changed";
+            ui.toast(`Switched to ${LOOK_PRESETS[id].label}. It replaced your ${was} lights and backdrop.`, () => { edit(undo); });
+            const t = ui.state.get().toast;
+            lookToast.current = t === null ? null : { id: t.id, undo, was };
+          }
         }} />
       <Segmented label="Backdrop" value={picked} options={options}
         hint={picked === TRANSPARENT ? "No backdrop: the photo keeps the part and its shadow on a see-through background, for a cut-out."
           : picked === CUSTOM ? "Any colour for the paper behind the part."
             : "The paper behind and under the part."}
         onChange={(v) => {
-          setCustomOpen(v === CUSTOM);
+          setCustom(v === CUSTOM ? { scene: activeId, hex: backdrop } : null);
           if (v === CUSTOM) { edit((d) => { d.output.transparentBackground = false; }); return; }
           if (v === TRANSPARENT) { edit((d) => { d.output.transparentBackground = true; }); return; }
           const rgb = hexToLinear(v === LOOKS_OWN ? lookBackdrop ?? backdrop : v);
@@ -82,10 +98,21 @@ export function LookPanel() {
           <ColorField label="Colour" value={backdrop}
             onChange={(hex) => {
               const rgb = hexToLinear(hex);
-              if (rgb !== null) edit((d) => { d.studio.backdrop.color = rgb; });
+              if (rgb === null) return;
+              edit((d) => { d.studio.backdrop.color = rgb; });
+              setCustom({ scene: activeId, hex: linearToHex(rgb) });
             }} />
         </Scope>
       ) : null}
     </>
   );
+}
+
+/** What was changed since the look, in words: "lights", "backdrop", "environment", or a list of them. */
+function changedSince(now: Studio, look: Studio): string {
+  const parts: string[] = [];
+  if (!isSame(now.lights, look.lights)) parts.push("lights");
+  if (!isSame(now.backdrop, look.backdrop)) parts.push("backdrop");
+  if (!isSame(now.world, look.world) || !isSame(now.floorCards, look.floorCards)) parts.push("environment");
+  return parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }

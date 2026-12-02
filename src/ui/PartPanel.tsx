@@ -69,11 +69,13 @@ function SlicingControls() {
         hint="Width of the lines inside the outer wall."
         onChange={(v) => { set((x) => { x.innerLineWidth = mm(v); }); }} />
       <Slider label="Walls" mapping={WALLS} value={s.wallCount} defaultValue={d.wallCount}
+        hint="How many lines make up each side of the print. Only the outer one shows."
         onChange={(v) => { set((x) => { x.wallCount = v; }); }} />
       <Slider label="Top shell layers" mapping={TOP_SHELL} value={s.topShellLayers} defaultValue={d.topShellLayers}
         hint="Solid layers that close the top of the print."
         onChange={(v) => { set((x) => { x.topShellLayers = v; }); }} />
       <Select label="Top pattern" options={PATTERNS} value={s.topSurfacePattern}
+        hint="How the lines run across the top surface, which catches the light."
         onChange={(v) => { set((x) => { x.topSurfacePattern = v; }); }} />
       <Select label="Seam position" options={SEAMS} value={s.seamPosition}
         hint="Where each layer starts and ends, leaving a small seam."

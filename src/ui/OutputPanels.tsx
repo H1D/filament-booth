@@ -2,7 +2,9 @@ import {
   AGX_LOOKS, BOUNDS, OPTICS_PRESET_IDS, REST_FACES, deg,
   type AgxLook, type FilmOptics, type OpticsPresetId, type Pose,
 } from "../document";
-import { applyOpticsPreset } from "../edits";
+import { applyOpticsPreset, type Edit } from "../edits";
+import type { BeadMesh } from "../print";
+import { defaultFStopForPart } from "../scene";
 import { ASPECT_PRESETS, OPTICS_PRESETS } from "../presets";
 import { Fold, Group, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
 import { linear, logarithmic } from "./mappings";
@@ -61,6 +63,20 @@ function applyAspect(label: string, current: Aspect): Aspect {
   return current.w > current.h ? { w: long, h: short } : { w: short, h: long };
 }
 
+/**
+ * A change of the frame's shape. An aperture left at the part's default follows the frame, as opening
+ * the part set it; one chosen by hand stays.
+ */
+function reshape(next: (a: Aspect) => Aspect, mesh: BeadMesh | null): Edit {
+  return (d) => {
+    const before = d.output.aspect;
+    d.output.aspect = next(before);
+    if (mesh !== null && d.camera.fStop === defaultFStopForPart(mesh, d.camera.focalMm, before)) {
+      d.camera.fStop = defaultFStopForPart(mesh, d.camera.focalMm, d.output.aspect);
+    }
+  };
+}
+
 const orientation = (a: Aspect): string => (a.w === a.h ? "square" : a.w > a.h ? "landscape" : "portrait");
 
 // ---- panels -----------------------------------------------------------------------
@@ -88,7 +104,8 @@ export function PosePanel() {
 export function PhotoPanel() {
   const doc = useDoc();
   const { output } = doc;
-  const { film } = useScene();
+  const { film, part } = useScene();
+  const mesh = part?.mesh ?? null;
   const edit = useEdit();
   const { booth, ui } = useHost();
   const aspect = presetOf(output.aspect);
@@ -110,17 +127,17 @@ export function PhotoPanel() {
       <div className="shape-row">
         <Segmented label="Shape" value={aspect} options={shapes}
           hint={`${orientation(output.aspect)}, ${film.width} by ${film.height} px.`.replace(/^./, (c) => c.toUpperCase())}
-          onChange={(label) => { edit((d) => { d.output.aspect = applyAspect(label, d.output.aspect); }); }} />
+          onChange={(label) => { edit(reshape((a) => applyAspect(label, a), mesh)); }} />
         {square ? null : (
           <button type="button" className="btn rotate-frame"
-            onClick={() => { edit((d) => { d.output.aspect = { w: d.output.aspect.h, h: d.output.aspect.w }; }); }}>
+            onClick={() => { edit(reshape((a) => ({ w: a.h, h: a.w }), mesh)); }}>
             <Icon name="rotate" />{portrait ? "Make landscape" : "Make portrait"}
           </button>
         )}
       </div>
 
       <Segmented label="Quality" value={quality?.value ?? null} options={QUALITY_LEVELS}
-        hint={qualityHint(output.samples, quality?.label ?? null, last, output.timeLimitS, limit)}
+        hint={qualityHint(output.samples, quality?.label ?? null, last, film.width * film.height, output.timeLimitS, limit)}
         onChange={(v) => { edit((d) => { d.output.samples = Number(v); }); }} />
 
       <Slider label="Long edge" unit="px" mapping={LONG_EDGE} value={output.longEdgePx} defaultValue={DEFAULTS.output.longEdgePx}
@@ -182,10 +199,11 @@ export function PhotoPanel() {
  * What a quality costs in time. Before the first photo, against Standard; after it, in seconds,
  * scaled by samples from how long the last photo took here, and whether the time limit will stop it.
  */
-function qualityHint(samples: number, level: string | null, last: { readonly seconds: number; readonly photo: { readonly samples: number; readonly width: number; readonly height: number } } | null, limitS: number, limit: string): string {
+function qualityHint(samples: number, level: string | null, last: { readonly seconds: number; readonly photo: { readonly samples: number; readonly width: number; readonly height: number } } | null, pixels: number, limitS: number, limit: string): string {
   const named = level === null ? `Custom, ${samples} samples` : `${samples} samples`;
   if (last === null || last.photo.samples === 0) return `${named}. Against Standard, Draft takes half the time, High 4 times and Best 16. ${limit}`;
-  const estimate = last.seconds * (samples / last.photo.samples);
+  // The time grows with both the samples and the pixels, against the last photo's.
+  const estimate = last.seconds * (samples / last.photo.samples) * (pixels / Math.max(1, last.photo.width * last.photo.height));
   const over = limitS > 0 && estimate > limitS;
   return `${named}. About ${formatDuration(Math.max(1, estimate))} here, going by the last photo.${over ? ` That passes the limit, so it would stop early and be a little noisier.` : ` ${limit}`}`;
 }

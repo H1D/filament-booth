@@ -15,7 +15,7 @@ import {
 import { applyFilamentPreset, setFocal, type Edit } from "../edits";
 import { LOOK_PRESETS } from "../presets";
 import type { BeadMesh, PrintSource, PrintState } from "../print";
-import { defaultFStopForPart } from "../scene";
+import { defaultFStopForPart, framePart } from "../scene";
 
 export const SECTION_IDS = ["look", "photo", "filament", "lights", "camera", "world", "props", "part", "setup", "agent"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
@@ -152,16 +152,25 @@ function loadedMesh(print: PrintState): BeadMesh | null {
   return null;
 }
 
-/** The focal length goes through setFocal, so resetting it keeps the framing like the slider does. */
-const resetCamera = (defaultFStop: number): Edit => (d) => {
+/**
+ * The lens, aperture, focus, pose and where the camera stands, back to how a
+ * part opens: the default angles, and the part framed as on opening.
+ */
+const resetCamera = (defaultFStop: number, mesh: BeadMesh | null): Edit => (d) => {
   setFocal(DEFAULTS.camera.focalMm)(d);
   d.camera.fStop = defaultFStop;
   d.camera.focusPartPoint = null;
+  d.camera.azimuth = DEFAULTS.camera.azimuth;
+  d.camera.elevation = DEFAULTS.camera.elevation;
+  if (mesh !== null) Object.assign(d.camera, framePart(mesh, d.camera, d.output.aspect));
   d.pose = { ...DEFAULTS.pose };
 };
 
+/** The photo's own settings. Whether the background shows belongs to Look, so it is left as it is. */
+const resetPhoto: Edit = (d) => { d.output = { ...structuredClone(DEFAULTS.output), transparentBackground: d.output.transparentBackground }; };
 
-const resetPhoto: Edit = (d) => { d.output = structuredClone(DEFAULTS.output); };
+/** The output, less what Look owns. */
+const photoPart = (output: BoothDocument["output"]) => ({ ...output, transparentBackground: false });
 
 export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
   const { doc } = ctx;
@@ -195,8 +204,9 @@ export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
       const mesh = loadedMesh(ctx.print);
       const defaultFStop = mesh === null ? d.fStop : defaultFStopForPart(mesh, d.focalMm, doc.output.aspect);
       return {
-        modified: c.focalMm !== d.focalMm || c.fStop !== defaultFStop || c.focusPartPoint !== null || !isSame(doc.pose, DEFAULTS.pose),
-        reset: resetCamera(defaultFStop),
+        modified: c.focalMm !== d.focalMm || c.fStop !== defaultFStop || c.focusPartPoint !== null || !isSame(doc.pose, DEFAULTS.pose)
+          || c.azimuth !== d.azimuth || c.elevation !== d.elevation,
+        reset: resetCamera(defaultFStop, mesh),
       };
     }
     case "look":
@@ -208,7 +218,7 @@ export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
           reset: resetBackdropColour(doc.lookBase),
         };
     case "photo":
-      return { modified: !isSame(doc.output, DEFAULTS.output), reset: resetPhoto };
+      return { modified: !isSame(photoPart(doc.output), photoPart(DEFAULTS.output)), reset: resetPhoto };
     case "props":
     case "setup":
     case "agent":
@@ -246,7 +256,7 @@ export const QUALITY_LEVELS = [
 /** The parts of the document each section's Reset writes, as dotted paths. */
 export const SECTION_PATHS: Readonly<Record<SectionId, readonly string[]>> = {
   look: ["studio.backdrop.color", "output.transparentBackground"],
-  photo: ["output"],
+  photo: Object.keys(DEFAULTS.output).filter((k) => k !== "transparentBackground").map((k) => `output.${k}`),
   filament: ["filament"],
   lights: ["studio.lights"],
   camera: ["camera", "pose"],

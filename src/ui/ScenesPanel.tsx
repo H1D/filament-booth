@@ -29,9 +29,10 @@ export function ScenesPanel() {
       setNameError(describeError(err));
     }
   };
-  // An error belongs to the box it was about: a different scene starts clean.
-  const [errorScene, setErrorScene] = useState(activeId);
-  if (errorScene !== activeId) { setErrorScene(activeId); setNameError(null); setNameDraft(null); }
+  // An error belongs to the box it was about: a different scene, or a name changed another way (Undo), starts clean.
+  const shownName = scenes.find((s) => s.id === activeId)?.name ?? null;
+  const [errorFor, setErrorFor] = useState({ scene: activeId, name: shownName });
+  if (errorFor.scene !== activeId || errorFor.name !== shownName) { setErrorFor({ scene: activeId, name: shownName }); setNameError(null); setNameDraft(null); }
   const hasPart = print.status === "ready" || (print.status === "error" && print.loaded !== null);
   const running = run.phase === "running";
   const active = scenes.find((s) => s.id === activeId);
@@ -87,7 +88,15 @@ export function ScenesPanel() {
           })}
         </ul> : null}
         <button type="button" className="btn quiet add-scene" aria-describedby="scene-hint"
-          onClick={() => { attempt(() => { booth.addScene(); }); }}>
+          onClick={() => {
+            attempt(() => {
+              const from = active?.name ?? "the first scene";
+              booth.addScene();
+              // Said, since the strip is the only other sign that every change now goes somewhere new.
+              const added = booth.scenes.find((s) => s.id === booth.activeSceneId)?.name ?? "a scene";
+              ui.toast(`Added ${added}, a copy to change. ${from} stays as it was.`);
+            });
+          }}>
           <Icon name="plus" />Add scene
         </button>
       </div>

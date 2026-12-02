@@ -86,19 +86,19 @@ describe("the lights section", () => {
     expect(booth.lookModified).toBe(false);
   });
 
-  test("each light's controls are named with the light, so five lights do not all say Elevation", () => {
+  test("each light's controls are named with the light, so five lights do not all say the same", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <LightsPanel />);
     const names = [...container.querySelectorAll('input[type="range"]')].map((r) => r.getAttribute("aria-label"));
-    expect(names).toContain("Top softbox: Elevation");
-    expect(names).toContain("Left strip: Elevation");
+    expect(names).toContain("Top softbox: Height angle");
+    expect(names).toContain("Left strip: Height angle");
     expect(new Set(names).size).toBe(names.length);
   });
 
-  test("a light switches off with its own switch, and the row shows it", () => {
+  test("a light switches off with its own switch, named for the light and not for a state, and the row shows it", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <LightsPanel />);
-    const sw = input(container, "Top softbox: On");
+    const sw = input(container, "Top softbox");
     act(() => { sw.click(); });
     expect(booth.doc.studio.lights.find((l) => l.id === "top")?.on).toBe(false);
     expect(container.querySelector('[data-light="top"]')?.hasAttribute("data-off")).toBe(true);

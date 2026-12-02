@@ -48,13 +48,14 @@ export function CameraPanel() {
       </Group>
 
       <Group title="Camera position">
-        <Slider label="Azimuth" unit="°" mapping={AZIMUTH} value={c.azimuth} defaultValue={DEFAULTS.camera.azimuth}
-          hint="Angle around the part, as dragging the preview sideways. To show another side of the part itself, use Turn on the preview."
+        <Slider label="Angle around" unit="°" mapping={AZIMUTH} value={c.azimuth} defaultValue={DEFAULTS.camera.azimuth}
+          hint="Where around the part the camera stands, as dragging the preview sideways. To show another side of the part itself, use Turn on the preview."
           onChange={(v) => { edit((d) => { d.camera.azimuth = deg(v); }); }} />
-        <Slider label="Height" unit="°" mapping={ELEVATION} value={c.elevation} defaultValue={DEFAULTS.camera.elevation}
-          hint="How far above the part the camera looks from. Dragging the preview down raises it."
+        <Slider label="Height angle" unit="°" mapping={ELEVATION} value={c.elevation} defaultValue={DEFAULTS.camera.elevation}
+          hint="How high the camera looks down from: 0 is level with the floor, 90 straight down. Dragging the preview down raises it."
           onChange={(v) => { edit((d) => { d.camera.elevation = deg(v); }); }} />
         <Slider label="Distance" unit="m" mapping={DISTANCE} value={c.distance}
+          defaultValue={mesh === null ? undefined : framePart(mesh, c, output.aspect).distance}
           hint="How far the camera stands, as scrolling or pinching the preview."
           onChange={(v) => { edit((d) => { d.camera.distance = m(v); }); }} />
         <button type="button" className="btn" disabled={mesh === null}
@@ -91,7 +92,7 @@ export function CameraPanel() {
           {ui.focusTool
             ? "Click the part in the preview. Escape cancels."
             : point === null
-              ? "Focused on the orbit target."
+              ? "Focused on the middle of the view."
               : `Focused on the part at x ${mmText(point[0])}, y ${mmText(point[1])}, z ${mmText(point[2])} mm.`}
         </Note>
       </Group>

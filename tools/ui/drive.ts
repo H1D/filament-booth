@@ -279,7 +279,7 @@ try {
     await page.getByRole("button", { name: "Clear focus" }).click();
     const cleared = await until("focus cleared", async () => {
       const t = await text(page, '[data-section="camera"] .note');
-      return /orbit target/.test(t) ? t : null;
+      return /middle of the view/.test(t) ? t : null;
     });
     return `pick -> "${note}"; Clear -> "${cleared}"`;
   });
@@ -487,9 +487,9 @@ try {
     await props.locator('[data-prop="prop-1"] .disclosure-toggle').click();
     expect(await props.locator('input[aria-label="Cylinder: Segments"]').count() === 1, "a cylinder offers no segments");
     await props.locator('[data-prop="prop-1"] .disclosure-toggle').click();
-    await props.locator('label.switch:has(input[aria-label="Cylinder: On"])').click();
+    await props.locator('label.switch:has(input[aria-label="Cylinder"])').click();
     expect(await props.locator('[data-prop="prop-1"][data-off]').count() === 1, "the row does not show the prop is off");
-    await props.locator('label.switch:has(input[aria-label="Cylinder: On"])').click();
+    await props.locator('label.switch:has(input[aria-label="Cylinder"])').click();
     await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
     await props.screenshot({ path: join(OUT, "props-section.png") });
 

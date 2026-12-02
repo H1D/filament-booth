@@ -16,8 +16,9 @@ function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
   useUndoKeys(booth, ui);
 
   // One Escape does one thing, nearest first. Typing in a field (it marks the key used), a dialog and an
-  // open menu take their own. Then the focus tool (a mode the person just entered), then a message, then
-  // the missing-file prompt, then the photo card, which gives focus back to Take photo if it had it.
+  // open menu take their own. Then the focus tool (a mode the person just entered); then the photo card
+  // when focus is in it; then a message, the missing-file prompt, a notice and an error banner; then the
+  // photo card, which gives focus back to Take photo if it had it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.target instanceof HTMLSelectElement) return;
@@ -25,15 +26,20 @@ function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
       const card = document.querySelector(".photo-card");
       if ([...document.querySelectorAll("[popover]")].some((p) => p !== card && p.matches(":popover-open"))) return;
       const s = ui.state.get();
+      const cardOpen = photos.state.get().open;
+      const inCard = cardOpen && (card?.contains(document.activeElement) ?? false);
+      const error = document.querySelector<HTMLButtonElement>(".stage .banner[role=alert] .icon-btn");
       e.preventDefault();
       if (s.focusTool) ui.setFocusTool(false);
+      else if (inCard) {
+        photos.dismiss();
+        document.querySelector<HTMLButtonElement>(".topbar .photo")?.focus();
+      }
       else if (s.toast !== null) ui.dismissToast();
       else if (s.missingPart !== null) ui.setMissingPart(null);
-      else if (photos.state.get().open) {
-        const inside = card?.contains(document.activeElement) ?? false;
-        photos.dismiss();
-        if (inside) document.querySelector<HTMLButtonElement>(".topbar .photo")?.focus();
-      }
+      else if (s.notice !== null) ui.setNotice(null);
+      else if (error !== null) error.click();
+      else if (cardOpen) photos.dismiss();
     };
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("keydown", onKey); };

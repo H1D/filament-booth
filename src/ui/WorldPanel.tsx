@@ -31,7 +31,7 @@ export function WorldPanel() {
             hint="0 is a glossy sheet that mirrors the part, 1 is matte paper."
             onChange={(v) => { setStudio((s) => { s.backdrop.roughness = v; }); }} />
           <Slider label="Texture" mapping={TEXTURE} value={backdrop.texture} defaultValue={look?.backdrop.texture}
-            hint="Paper grain and faint tone changes on the sweep."
+            hint="Paper grain and faint tone changes on the backdrop paper."
             onChange={(v) => { setStudio((s) => { s.backdrop.texture = v; }); }} />
         </Group>
       </Scope>

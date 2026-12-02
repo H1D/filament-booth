@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { AgentPanel } from "./AgentPanel";
 import { CameraPanel } from "./CameraPanel";
 import { FilamentPanel } from "./FilamentPanel";
@@ -41,24 +42,62 @@ export function Rail() {
   );
 }
 
+const JUMPS = ["look", "photo", "filament", "lights", "camera", "world", "props", "part", "setup", "agent"] as const satisfies readonly SectionId[];
+
+/** The first control a person works in a section's body, or its header when the body has none. */
+function firstControl(id: SectionId): HTMLElement | null {
+  const section = document.querySelector(`[data-section="${id}"]`);
+  const body = section?.querySelector<HTMLElement>(".section-body");
+  const first = body?.querySelector<HTMLElement>("input:not([type=hidden]):not(:disabled), select:not(:disabled), button:not(:disabled), summary, textarea") ?? null;
+  // A row of choices is entered at the one chosen, as Tab enters it.
+  const inBody = first instanceof HTMLInputElement && first.type === "radio"
+    ? body?.querySelector<HTMLElement>(`input[type=radio][name="${CSS.escape(first.name)}"]:checked`) ?? first
+    : first;
+  return inBody !== null && inBody.checkVisibility() ? inBody : section?.querySelector<HTMLElement>(".disclosure-toggle") ?? null;
+}
+
 /**
  * Skip links for the keyboard: hidden until Tab reaches them at the top of the
- * rail, then a row of section names. One opens its section and takes focus
- * there, instead of a Tab through every control on the way.
+ * rail, then a row of section names over the top of the rail. The row is one
+ * Tab stop, as a toolbar: the arrow keys choose a section and Enter opens it
+ * and puts focus on its first control, instead of a Tab through every control
+ * on the way.
  */
 function SkipLinks() {
+  const [at, setAt] = useState(0);
+  const bar = useRef<HTMLDivElement>(null);
   const jump = (id: SectionId) => {
     const toggle = document.querySelector<HTMLButtonElement>(`[data-section="${id}"] .disclosure-toggle`);
     if (toggle === null) return;
     if (toggle.getAttribute("aria-expanded") === "false") toggle.click();
-    toggle.focus();
-    toggle.scrollIntoView({ block: "start" });
+    // The body renders open on the next frame; then its first control takes focus.
+    requestAnimationFrame(() => {
+      const to = firstControl(id) ?? toggle;
+      to.focus();
+      toggle.scrollIntoView({ block: "start" });
+    });
+  };
+  const move = (to: number) => {
+    const n = (to + JUMPS.length) % JUMPS.length;
+    setAt(n);
+    bar.current?.querySelectorAll<HTMLButtonElement>("button")[n]?.focus();
   };
   return (
-    <nav className="skip-links" aria-label="Jump to a section">
-      {(["look", "photo", "filament", "lights", "camera", "world", "props", "part", "setup", "agent"] as const).map((id) => (
-        <button key={id} type="button" className="btn quiet" onClick={() => { jump(id); }}><span className="sr-only">Jump to </span>{SECTION_TITLES[id]}</button>
+    <div ref={bar} className="skip-links" role="toolbar" aria-label="Jump to a section" aria-describedby="skip-help"
+      onKeyDown={(e) => {
+        const next = e.key === "ArrowRight" || e.key === "ArrowDown" ? at + 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? at - 1
+          : e.key === "Home" ? 0 : e.key === "End" ? JUMPS.length - 1 : null;
+        if (next === null) return;
+        e.preventDefault();
+        move(next);
+      }}>
+      {JUMPS.map((id, i) => (
+        <button key={id} type="button" className="btn quiet" tabIndex={i === at ? 0 : -1}
+          onFocus={() => { setAt(i); }} onClick={() => { jump(id); }}>
+          <span className="sr-only">Jump to </span>{SECTION_TITLES[id]}
+        </button>
       ))}
-    </nav>
+      <p className="skip-help" id="skip-help">Arrow keys choose a section, Enter goes there, Tab passes by.</p>
+    </div>
   );
 }

@@ -140,11 +140,11 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
         {/* The shape, unless the name already says it ("Cube 2"). */}
         {!loaded || !label.startsWith(SHAPE_LABELS[prop.shape])
           ? <span className="light-meta"><span className="sr-only">, </span>{loaded ? SHAPE_LABELS[prop.shape] : "not loaded"}</span> : null}
+        <span className="sr-only"> settings</span>
       </>}
       tools={<div className="light-quick">
-        <Scope name={scope}>
-          <Switch label="On" states={["On", "Off"]} checked={prop.on} onChange={(on) => { patch({ on }); }} />
-        </Scope>
+        {/* Named for the prop alone: the visible On or Off is its state, which the switch already says. */}
+        <Switch label={scope} states={["On", "Off"]} checked={prop.on} onChange={(on) => { patch({ on }); }} />
       </div>}>
       <Scope name={scope}>
         <div className="light-body">

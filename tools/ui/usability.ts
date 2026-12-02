@@ -101,6 +101,22 @@
  *     card-edges (Save in reach at 1280x720; after a cancel, the earlier photo one click away).
  *   - (round 6) fixed: targets measured 1 px visually hidden skip links as targets; keyboard-reach
  *     opened any section whose name held "photo" on the way to the lens, not just the one it is in.
+ *
+ * VERSION 7 (after the round 6 council, before any round 7 change; round 6 was scored again with it):
+ *   - fixed: undo looked for the transparent switch removed in round 6, so it undid two edits, not three;
+ *     jargon counted an explanation hidden in a closed fold as read. "sweep" and "orbit" join the terms.
+ *   - thirteen more checks on what the judges found: section-scope (a section's marker and Reset cover only
+ *     what is in it), stale-choice (no picked chip or typed name outlives a look, a scene, an Undo; a scrim
+ *     at 0 and back keeps its fade), state-names (no switch named with a state it is not in), live-ready
+ *     (a message lands in a live region that was already there), escape-in-card (Escape closes what focus
+ *     is in; a banner before the card), focus-home (focus stays on screen after a removal's message goes),
+ *     phone-tap (a tap right after typing lands), tab-tax (Tab stops between the preview and the rail),
+ *     estimate (the quality's time follows the photo's size), states-axe (axe with lights off and a custom
+ *     backdrop), undo-says (Undo of a look names it), swatches (small, steady on hover, Custom unlike
+ *     Transparent) and tray-live (a thumbnail never does nothing while another photo renders).
+ *   - keyboard-reach arrows along a toolbar (one Tab stop, arrow keys inside) to the section's button, as a
+ *     person does; before, only a row of separate Tab stops was followed. Where a jump puts focus is looked
+ *     at before the next Tab (it may land on a control in the section, not on its header).
  * Writes report.json, report.md and screenshots to tools/ui/out/usability/<label>/.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -264,7 +280,7 @@ export const TASKS: readonly Task[] = [
     words: ["top", "light", "off", "switch", "lamp", "softbox", "on"],
     done: `return ${TOP}?.on === false;`,
     essential: { points: 1 },
-    path: [{ do: "click", by: { role: "switch", name: /^Top softbox: On/ } }],
+    path: [{ do: "click", by: { role: "switch", name: /^Top softbox(: On)?$/ } }],
   },
   {
     id: "light-brighter", goal: "Make the top light twice as bright (25 W).", start: "loaded",
@@ -646,6 +662,8 @@ const JARGON = [
   "hdr", "aperture", "f-stop", "focal", "rest face", "turntable", "seam", "top shell", "line width", "pei",
   "overlay", "floor cards", "key side", "far side", "long edge", "spread", "denoise", "glare", "vignette",
   "softness", "grain", "roughness", "anisotropic", "bridges", "heat gloss", "speed gloss", "soft lines",
+  // v7
+  "sweep", "orbit",
 ];
 
 async function checkAxe(page: Page): Promise<Check> {
@@ -724,8 +742,10 @@ async function checkJargon(page: Page): Promise<Check> {
       if (seen.has(key)) continue;
       seen.add(key);
       total++;
+      // v7: an explanation counts only when it is on screen too, not hidden in a closed fold.
       const described = (el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean)
-        .map((id) => document.getElementById(id)?.textContent ?? "").join(" ").trim();
+        .map((id) => document.getElementById(id)).filter((d) => d !== null && d.checkVisibility())
+        .map((d) => d?.textContent ?? "").join(" ").trim();
       const own = el.getAttribute("aria-description") ?? "";
       if (described.length + own.length < 15) unexplained.push(key);
     }
@@ -780,7 +800,10 @@ async function checkUndo(): Promise<Check> {
     await (await visibleOne(page, { role: "radio", name: "Dark", exact: true }))?.click();
     await ensureOpen(page, "Output");
     await ensureOpen(page, "Photo");
-    await (await visibleOne(page, { role: "switch", name: "Transparent background" }))?.click();
+    // v7: the transparent background moved from a switch to a Backdrop choice in round 6; a missed click made this two edits.
+    const transparent = await visibleOne(page, { role: "switch", name: "Transparent background" }) ?? await visibleOne(page, { role: "radio", name: /^Transparent/ });
+    if (transparent === null) throw new Error("no transparent background control");
+    await transparent.click();
     const turn = await openUntilVisible(page, { role: "textbox", name: /^(Turntable|Part angle) value/ });
     if (turn === null) throw new Error("no turntable field anywhere");
     await turn.fill("45");
@@ -2042,10 +2065,32 @@ async function checkKeyboardReach(): Promise<Check> {
           // A closed header or a skip link for the section the target is in is opened, as a person would.
           const words = (el.textContent ?? "").toLowerCase().trim();
           if (el.matches("button[aria-expanded='false'], .skip-links button, a[href^='#']") && new RegExp(section).test(words)) return "open";
+          // v7: in a toolbar (one Tab stop, arrows inside) a person arrows to the section's button, a press a step.
+          const bar = el.closest("[role=toolbar]");
+          if (bar !== null) {
+            const items = [...bar.querySelectorAll("button")];
+            const at = items.findIndex((b) => new RegExp(section).test((b.textContent ?? "").toLowerCase().trim()));
+            if (at >= 0) return `bar:${at - items.indexOf(el as HTMLButtonElement)}`;
+          }
           return "no";
         }, { src: match, section });
         if (state.startsWith("hit:")) { found = true; presses += Number(state.slice(4)); }
         if (state === "open") { await page.keyboard.press("Enter"); presses++; }
+        if (state.startsWith("bar:")) {
+          const steps = Number(state.slice(4));
+          for (let k = 0; k < Math.abs(steps); k++) await page.keyboard.press(steps > 0 ? "ArrowRight" : "ArrowLeft");
+          await page.keyboard.press("Enter");
+          presses += Math.abs(steps) + 1;
+        }
+        // v7: a jump may put focus straight on a control in the section; where it lands is looked at before the next Tab.
+        if (state === "open" || state.startsWith("bar:")) {
+          await page.waitForTimeout(50);
+          const landed = await page.evaluate((src) => {
+            const el = document.activeElement;
+            return el === null ? -1 : (new Function(`return (${src})`)() as (e: Element) => number)(el);
+          }, match);
+          if (landed >= 0) { found = true; presses += landed; }
+        }
       }
       const s = !found ? 0 : presses <= 15 ? 1 : presses >= 80 ? 0 : 1 - (presses - 15) / 65;
       sum += s;
@@ -2124,7 +2169,7 @@ async function checkClearAndState(): Promise<Check> {
       const stuck = (await visibleLines(page)).some((l) => /is not a number/.test(l));
       if (!stuck) { got++; notes.push("an emptied box loses its error"); } else notes.push("an emptied box keeps its error");
     }
-    const sw = await openUntilVisible(page, { role: "switch", name: /^Top softbox: On/ });
+    const sw = await openUntilVisible(page, { role: "switch", name: /^Top softbox(: On)?$/ });
     if (sw !== null) {
       of++;
       await sw.evaluate((e) => { (e as HTMLInputElement).click(); });
@@ -2167,6 +2212,497 @@ async function checkCardEdges(): Promise<Check> {
     await tab.context.close();
   }
   return { id: "card-edges", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+
+// ---- version 7 checks ------------------------------------------------------------------
+
+/** A section header's own Reset, shown only while the section differs from its default. */
+const headerReset = (page: Page, id: string): Locator => page.locator(`[data-section="${id}"] > .disclosure-head button.reset`);
+const resetShows = async (page: Page, id: string): Promise<boolean> => (await headerReset(page, id).count()) > 0 && await headerReset(page, id).first().isVisible();
+
+/** The sample part, a real mesh with a size, for checks where the part's size matters (the aperture). */
+async function loadSample(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const bytes = await (await fetch("/samples/twist.stl")).arrayBuffer();
+    await window.booth.open(new File([bytes], "twist.stl"));
+  });
+  await page.waitForFunction(() => window.booth.print.status === "ready");
+  await page.waitForTimeout(150);
+}
+
+/** Each section's marker and Reset cover what is in that section and nothing else. */
+async function checkSectionScope(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  try {
+    await loadSample(page);
+    await (await visibleOne(page, { role: "radio", name: /^Transparent/ }))?.click();
+    await page.waitForTimeout(100);
+    of++;
+    if (!(await resetShows(page, "photo"))) { got++; notes.push("Transparent marks only Look"); } else notes.push("Transparent also marks Photo settings as changed");
+    await (await openUntilVisible(page, { role: "radio", name: "High", exact: true }))?.click();
+    await page.waitForTimeout(100);
+    if (await resetShows(page, "photo")) {
+      of++;
+      await headerReset(page, "photo").first().click();
+      await page.waitForTimeout(100);
+      const still = await page.evaluate(() => window.booth.doc.output.transparentBackground);
+      if (still) { got++; notes.push("Reset Photo settings keeps the transparent background"); } else notes.push("Reset Photo settings turns the transparent background off");
+    } else notes.push("no Reset on Photo settings after choosing High");
+    await (await openUntilVisible(page, { role: "radio", name: "16:9", exact: true }))?.click();
+    await page.waitForTimeout(100);
+    of++;
+    if (!(await resetShows(page, "camera"))) { got++; notes.push("a new shape leaves Camera and lens unmarked"); } else notes.push("a new shape marks Camera and lens as changed");
+    await ensureOpen(page, "Camera and lens");
+    const before = await page.evaluate(() => window.booth.doc.camera.elevation);
+    const angle = page.locator('[data-section="camera"]').getByRole("textbox", { name: /^(Height|Height angle|Elevation|Angle above (the )?floor|Camera height) value/i }).first();
+    if (await angle.count() > 0) {
+      await angle.fill(String(Math.round(before) + 25));
+      await angle.press("Enter");
+      await page.waitForTimeout(100);
+      of++;
+      if (await resetShows(page, "camera")) {
+        got++;
+        notes.push("moving the camera marks Camera and lens");
+        of++;
+        await headerReset(page, "camera").first().click();
+        await page.waitForTimeout(100);
+        const after = await page.evaluate(() => window.booth.doc.camera.elevation);
+        if (Math.abs(after - before) < 0.5) { got++; notes.push("its Reset puts the camera back"); } else notes.push(`its Reset leaves the camera at ${after.toFixed(0)}°`);
+      } else notes.push("moving the camera leaves Camera and lens unmarked");
+    } else notes.push("no camera angle field");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "section-scope", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** What a control shows follows the document: no choice or typing outlives a look, a scene, an Undo or a zero. */
+async function checkStaleChoice(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  const customChecked = () => page.getByRole("radio", { name: "Custom", exact: true }).isChecked().catch(() => false);
+  try {
+    await loadPart(page);
+    await (await visibleOne(page, { role: "radio", name: "Custom", exact: true }))?.click();
+    await (await visibleOne(page, { role: "radio", name: "Dark", exact: true }))?.click();
+    await page.waitForTimeout(100);
+    of++;
+    if (!(await customChecked())) { got++; notes.push("a new look drops Custom"); } else notes.push("Custom stays picked after a new look");
+    await (await visibleOne(page, { role: "radio", name: "Custom", exact: true }))?.click();
+    await (await visibleOne(page, { role: "button", name: "Add scene" }))?.click();
+    await page.waitForTimeout(100);
+    of++;
+    if (!(await customChecked())) { got++; notes.push("a new scene drops Custom"); } else notes.push("Custom stays picked in a new scene");
+    const name = page.getByRole("textbox", { name: /^(Scene )?name$/i }).first();
+    if (await name.count() > 0) {
+      await name.fill("Blue");
+      await name.press("Enter");
+      await name.fill("");
+      await name.press("Enter");
+      await (await visibleOne(page, { role: "button", name: "Undo", exact: true }))?.click();
+      await page.waitForTimeout(150);
+      of++;
+      const r = await page.evaluate(() => {
+        const box = document.querySelector<HTMLInputElement>("#scene-name");
+        return { box: box?.value ?? null, scene: window.booth.scenes.find((s) => s.id === window.booth.activeSceneId)?.name ?? null, err: box?.getAttribute("aria-invalid") === "true" };
+      });
+      if (r.box === r.scene && !r.err) { got++; notes.push("Undo of a rename shows in the name box"); } else notes.push(`after Undo the name box reads "${r.box}" for "${r.scene}", error ${r.err}`);
+    } else notes.push("no scene name box");
+    const scrim = await page.evaluate(() => window.booth.doc.studio.lights.find((l) => l.kind === "scrim")?.name ?? null);
+    if (scrim !== null) {
+      const field = await openUntilVisible(page, { role: "textbox", name: new RegExp(`^${scrim}: brightness`) });
+      if (field !== null) {
+        await field.fill("0");
+        await field.press("Enter");
+        await field.fill("3");
+        await field.press("Enter");
+        await page.waitForTimeout(100);
+        of++;
+        const bottom = await page.evaluate(() => { const s = window.booth.doc.studio.lights.find((l) => l.kind === "scrim"); return s?.kind === "scrim" ? s.bottomRadiance : -1; });
+        if (bottom > 0) { got++; notes.push("a scrim turned to 0 and back keeps its fade"); } else notes.push("a scrim turned to 0 and back loses its fade for good");
+      } else notes.push("no scrim brightness field");
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "stale-choice", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** No switch is named with a state it is not in ("On" while off). */
+async function checkStateNames(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { window.booth.update((d) => { const t = d.studio.lights[0]; if (t) t.on = false; }); });
+    await openEverything(page);
+    const r = await page.evaluate(() => {
+      const nameOf = (el: Element): string => {
+        const own = el.getAttribute("aria-label");
+        if (own !== null) return own;
+        const by = el.getAttribute("aria-labelledby");
+        if (by !== null) return by.split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+        const label = el.closest("label");
+        if (label === null) return "";
+        const copy = label.cloneNode(true) as Element;
+        for (const hidden of copy.querySelectorAll("[aria-hidden=true]")) hidden.remove();
+        return copy.textContent ?? "";
+      };
+      const bad: string[] = [];
+      let total = 0;
+      for (const el of document.querySelectorAll("[role=switch]")) {
+        total++;
+        const on = el instanceof HTMLInputElement ? el.checked : el.getAttribute("aria-checked") === "true";
+        const name = nameOf(el).trim();
+        if ((/\bon\b/i.test(name) && !/\boff\b/i.test(name) && !on) || (/\boff\b/i.test(name) && !/\bon\b/i.test(name) && on)) bad.push(`${name} (${on ? "on" : "off"})`);
+      }
+      return { total, bad };
+    });
+    return { id: "state-names", score: r.total === 0 ? 1 : 1 - r.bad.length / r.total, detail: r.bad.length === 0 ? `none of ${r.total} switches is named with a state it is not in` : `named against their state: ${r.bad.join(", ")}` };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** A message is written into a live region that was already there, so screen readers say it. */
+async function checkLiveReady(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  const mark = () => page.evaluate(() => {
+    for (const el of document.querySelectorAll("[aria-live]:not([aria-live=off]), [role=status], [role=alert], [role=log]")) el.setAttribute("data-was-live", "");
+  });
+  const saidIn = (re: RegExp) => page.evaluate((src) => [...document.querySelectorAll("[data-was-live]")].some((el) => new RegExp(src, "i").test(el.textContent ?? "")), re.source);
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { window.booth.update((d) => { d.output.samples = 64; }); });
+    await mark();
+    await page.locator("body").press("Control+z");
+    await page.waitForTimeout(200);
+    of++;
+    if (await saidIn(/undid/)) { got++; notes.push("Undo's note lands in a waiting live region"); } else notes.push("Undo's note arrives with its own new live region");
+    await (await openUntilVisible(page, { role: "radio", name: "High", exact: true }))?.click();
+    await page.waitForTimeout(100);
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    await mark();
+    await (await visibleOne(page, { role: "radio", name: "Dark", exact: true }))?.click();
+    await page.evaluate(() => { window.booth.update((d) => { const t = d.studio.lights[0]; if (t?.kind === "area") t.powerW = 33 as typeof t.powerW; }); });
+    await (await visibleOne(page, { role: "radio", name: "Studio", exact: true }))?.click();
+    await page.waitForTimeout(200);
+    of++;
+    if (await saidIn(/switched/)) { got++; notes.push("a look's replacement note lands in a waiting live region"); } else notes.push("a look's replacement note arrives with its own new live region");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "live-ready", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** Escape closes what focus is in: the photo card when focus is in it; a banner before the card when it is not. */
+async function checkEscapeInCard(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  const cardShown = () => page.locator(".photo-card").evaluate((e) => e.checkVisibility()).catch(() => false);
+  try {
+    await loadPart(page);
+    const take = page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO });
+    await take.click();
+    const save = page.getByRole("button", { name: /^Save/ }).first();
+    await save.waitFor({ timeout: 15000 });
+    await save.focus();
+    await page.evaluate(() => { window.booth.update((d) => { d.output.samples = 64; }); });
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(200);
+    const toast = await page.locator(".toast").isVisible().catch(() => false);
+    const inCard = await page.evaluate(() => document.querySelector(".photo-card")?.contains(document.activeElement) ?? false);
+    if (toast && inCard) {
+      of++;
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+      if (!(await cardShown())) { got++; notes.push("Escape in the card closes the card, though a message is up"); } else notes.push("Escape in the card takes the message first; the card stays");
+    } else notes.push(`setup: message up ${toast}, focus in card ${inCard}`);
+    // A banner up and focus outside the card: the banner goes first.
+    if (!(await cardShown())) await take.click();
+    await page.getByRole("button", { name: /^Save/ }).first().waitFor({ timeout: 15000 });
+    if (await page.locator(".toast").isVisible().catch(() => false)) await page.locator(".toast").getByRole("button", { name: "Dismiss" }).click();
+    await page.evaluate(async () => { await window.booth.open(new File(["hello"], "notes.txt")).catch(() => {}); });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    const banner = () => page.getByText(/Could not open/).first().isVisible().catch(() => false);
+    if (await banner() && await cardShown()) {
+      of++;
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+      if (!(await banner()) && await cardShown()) { got++; notes.push("Escape takes an error banner before the card"); } else notes.push(`Escape: banner gone ${!(await banner())}, card up ${await cardShown()}`);
+    } else notes.push("setup: no banner with the card up");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "escape-in-card", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** After a removal's message is dismissed, by Escape or its Dismiss button, focus is on something on screen. */
+async function checkFocusHome(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  const where = () => page.evaluate(() => {
+    const el = document.activeElement;
+    if (el === null || el === document.body) return "nowhere";
+    return el.checkVisibility() ? "ok" : `hidden ${el.textContent?.trim().slice(0, 20)}`;
+  });
+  try {
+    await loadPart(page);
+    for (const how of ["Escape", "Dismiss"] as const) {
+      const name = await page.evaluate((i) => window.booth.doc.studio.lights[i]?.name ?? null, 0);
+      if (name === null) break;
+      const remove = await openUntilVisible(page, { role: "button", name: `Remove light: ${name}` });
+      if (remove === null) { notes.push(`no Remove for ${name}`); continue; }
+      await remove.focus();
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(200);
+      of++;
+      if (how === "Escape") await page.keyboard.press("Escape");
+      else { await page.locator(".toast").getByRole("button", { name: "Dismiss" }).focus(); await page.keyboard.press("Enter"); }
+      await page.waitForTimeout(200);
+      const w = await where();
+      if (w === "ok") { got++; notes.push(`after ${how}, focus is on screen`); } else notes.push(`after ${how}, focus is ${w}`);
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "focus-home", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** On a phone, a tap on another rail control right after typing lands on that control, not on what slid under the finger. */
+async function checkPhoneTap(): Promise<Check> {
+  const tab = await openTab(PHONE);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  try {
+    await loadPart(page);
+    for (const [what, target, ok] of [
+      ["the High quality chip", { role: "radio", name: "High", exact: true }, () => page.evaluate(() => window.booth.doc.output.samples === 128)],
+      ["Add scene", { role: "button", name: "Add scene" }, () => page.evaluate(() => window.booth.scenes.length === 2)],
+    ] as const) {
+      const field = await openUntilVisible(page, { role: "textbox", name: /^Long edge value/ });
+      if (field === null) { notes.push("no Long edge box"); break; }
+      await field.scrollIntoViewIfNeeded();
+      await field.tap();
+      await page.waitForTimeout(150);
+      const el = await visibleOne(page, target as Target);
+      if (el === null) { notes.push(`no ${what}`); continue; }
+      await el.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(100);
+      const box = await el.boundingBox();
+      if (box === null) { notes.push(`${what} has no box`); continue; }
+      of++;
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await page.waitForTimeout(250);
+      if (await ok()) { got++; notes.push(`a tap on ${what} after typing lands`); } else notes.push(`a tap on ${what} after typing misses`);
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "phone-tap", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** Tab stops between the preview's own buttons and the first choice in the rail, both ways. */
+async function checkTabTax(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let sum = 0, of = 0;
+  const score = (n: number | null) => n === null ? 0 : n <= 4 ? 1 : n >= 14 ? 0 : 1 - (n - 4) / 10;
+  try {
+    await loadPart(page);
+    await page.getByRole("button", { name: /^Turn right/ }).focus();
+    let n: number | null = null;
+    for (let i = 1; i <= 40; i++) {
+      await page.keyboard.press("Tab");
+      if (await page.evaluate(() => document.activeElement?.closest('[data-section="look"] .section-body') !== null && document.activeElement?.closest('[data-section="look"] .section-body') !== undefined)) { n = i; break; }
+    }
+    sum += score(n); of++;
+    notes.push(n === null ? "the Look choices not reached from the preview in 40 Tabs" : `${n} Tabs from the preview to the first Look choice`);
+    let back: number | null = null;
+    for (let i = 1; i <= 40; i++) {
+      await page.keyboard.press("Shift+Tab");
+      if (await page.evaluate(() => document.activeElement?.closest(".stage") !== null && document.activeElement?.closest(".stage") !== undefined)) { back = i; break; }
+    }
+    sum += score(back); of++;
+    notes.push(back === null ? "the preview not reached back in 40 Tabs" : `${back} Shift+Tabs back to the preview`);
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "tab-tax", score: of === 0 ? 0 : sum / of, detail: notes.join("; ") };
+}
+
+/** Seconds in a duration as formatDuration writes it. */
+function secondsIn(text: string): number | null {
+  const m = /About (\d+) (second|minute|hour)s?/i.exec(text) ?? null;
+  const mixed = /About (\d+) min (\d+) s/i.exec(text);
+  if (mixed !== null) return Number(mixed[1]) * 60 + Number(mixed[2]);
+  if (m === null) return null;
+  return Number(m[1]) * (m[2]!.toLowerCase() === "second" ? 1 : m[2]!.toLowerCase() === "minute" ? 60 : 3600);
+}
+
+/** The time a quality is said to take follows the photo's size, not only its samples. */
+async function checkEstimate(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO }).click();
+    await page.getByRole("button", { name: /^Save/ }).first().waitFor({ timeout: 15000 });
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(150);
+    const hint = () => page.locator('[data-section="photo"]').innerText();
+    const first = secondsIn(await hint());
+    const edge = await openUntilVisible(page, { role: "textbox", name: /^Long edge value/ });
+    if (edge === null) return { id: "estimate", score: 0, detail: "no Long edge box" };
+    const long = await page.evaluate(() => window.booth.doc.output.longEdgePx);
+    await edge.fill(String(long * 4));
+    await edge.press("Enter");
+    await page.waitForTimeout(150);
+    const second = secondsIn(await hint());
+    if (first === null || second === null) return { id: "estimate", score: 0, detail: `no time said: before ${first}, after ${second}` };
+    const ok = second >= first * 4;
+    return { id: "estimate", score: ok ? 1 : 0, detail: `about ${first} s at ${long} px, about ${second} s at ${long * 4} px` };
+  } catch (e) {
+    return { id: "estimate", score: 0, detail: errorText(e) };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** axe-core with the states people put the rail in: a light off, a custom backdrop colour open. */
+async function checkStatesAxe(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { window.booth.update((d) => { for (const l of d.studio.lights) l.on = false; }); });
+    await (await visibleOne(page, { role: "radio", name: "Custom", exact: true }))?.click();
+    await page.waitForTimeout(150);
+    const c = await checkAxe(page);
+    return { ...c, id: "states-axe" };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** Undo and Redo of a look say which look, not "several sections". */
+async function checkUndoSays(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0;
+  try {
+    await loadPart(page);
+    await (await visibleOne(page, { role: "radio", name: "Dark", exact: true }))?.click();
+    await page.waitForTimeout(100);
+    for (const keys of ["Control+z", "Control+Shift+z"]) {
+      await page.locator("body").press(keys);
+      await page.waitForTimeout(200);
+      const said = (await page.locator(".toast").innerText().catch(() => "")).split("\n")[0] ?? "";
+      if (/dark|studio/i.test(said)) { got++; notes.push(`${keys}: "${said}"`); } else notes.push(`${keys} says only "${said}"`);
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "undo-says", score: got / 2, detail: notes.join("; ") };
+}
+
+/** Backdrop swatches stay small, keep their pattern on hover, and Custom does not look like Transparent. */
+async function checkSwatches(): Promise<Check> {
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  for (const view of [DESKTOP, PHONE]) {
+    const tab = await openTab(view);
+    const { page } = tab;
+    try {
+      await loadPart(page);
+      const r = await page.evaluate(() => {
+        const sw = [...document.querySelectorAll(".swatch")].filter((s) => s.checkVisibility());
+        const big = sw.map((s) => s.getBoundingClientRect()).filter((b) => Math.max(b.width, b.height) > 20).length;
+        const bg = (label: string) => {
+          const chip = [...document.querySelectorAll("label")].find((l) => (l.textContent ?? "").trim() === label);
+          const s = chip?.querySelector(".swatch");
+          return s === null || s === undefined ? null : getComputedStyle(s).backgroundImage + getComputedStyle(s).backgroundColor;
+        };
+        return { n: sw.length, big, custom: bg("Custom"), transparent: bg("Transparent") };
+      });
+      of++;
+      if (r.n > 0 && r.big === 0) { got++; notes.push(`${view.name}: ${r.n} swatches, none over 20 px`); } else notes.push(`${view.name}: ${r.big} of ${r.n} swatches over 20 px`);
+      if (view === DESKTOP) {
+        of++;
+        if (r.custom !== null && r.custom !== r.transparent) { got++; notes.push("Custom's swatch differs from Transparent's"); } else notes.push("Custom's swatch looks like Transparent's");
+        const chip = page.locator("label").filter({ hasText: /^Transparent$/ }).first();
+        await chip.hover();
+        await page.waitForTimeout(100);
+        const hovered = await chip.evaluate((l) => { const s = l.querySelector(".swatch"); return s === null ? null : getComputedStyle(s).backgroundImage + getComputedStyle(s).backgroundColor; });
+        of++;
+        if (hovered === r.transparent) { got++; notes.push("a swatch keeps its pattern on hover"); } else notes.push("a swatch changes on hover");
+      }
+    } catch (e) {
+      notes.push(errorText(e));
+    } finally {
+      await tab.context.close();
+    }
+  }
+  return { id: "swatches", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** While another photo renders, a thumbnail either shows its photo or says it cannot yet; it never does nothing. */
+async function checkTrayLive(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    const take = page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO });
+    await take.click();
+    await page.getByRole("button", { name: /^Save/ }).first().waitFor({ timeout: 15000 });
+    await take.click();
+    await page.waitForTimeout(150);
+    const thumb = page.locator(".photo-card .thumbs button").first();
+    if (await thumb.count() === 0) return { id: "tray-live", score: 0, detail: "no tray while a second photo runs" };
+    const off = await thumb.evaluate((b) => (b as HTMLButtonElement).disabled || b.getAttribute("aria-disabled") === "true");
+    if (off) return { id: "tray-live", score: 1, detail: "the tray says it waits for the photo in progress" };
+    await thumb.click();
+    await page.waitForTimeout(150);
+    const shows = await page.locator(".photo-card img[alt^='Finished photo']").first().isVisible().catch(() => false);
+    return { id: "tray-live", score: shows ? 1 : 0, detail: shows ? "a thumbnail shows its photo while another renders" : "a thumbnail does nothing while another photo renders" };
+  } catch (e) {
+    return { id: "tray-live", score: 0, detail: errorText(e) };
+  } finally {
+    await tab.context.close();
+  }
 }
 
 // ---- run --------------------------------------------------------------------------
@@ -2241,6 +2777,19 @@ if (ONLY === null) {
   checks.push(await checkEscapeOrder());
   checks.push(await checkClearAndState());
   checks.push(await checkCardEdges());
+  checks.push(await checkSectionScope());
+  checks.push(await checkStaleChoice());
+  checks.push(await checkStateNames());
+  checks.push(await checkLiveReady());
+  checks.push(await checkEscapeInCard());
+  checks.push(await checkFocusHome());
+  checks.push(await checkPhoneTap());
+  checks.push(await checkTabTax());
+  checks.push(await checkEstimate());
+  checks.push(await checkStatesAxe());
+  checks.push(await checkUndoSays());
+  checks.push(await checkSwatches());
+  checks.push(await checkTrayLive());
 }
 
 for (const c of checks) console.log(`${c.id.padEnd(14)} ${(c.score * 10).toFixed(1)}  ${c.detail}`);

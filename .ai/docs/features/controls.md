@@ -1,6 +1,6 @@
 # Controls
 
-The React rail on the right (below the preview on a phone). Skip links (shown when Tab reaches them), a scene strip, then collapsible sections: Look (the look and the backdrop: the look's own, a plain colour, Custom or Transparent), Photo settings, Filament, Lights (every light's On/Off and brightness in its row; these four open), Camera and lens, Backdrop paper and environment, Props, Part and slicing, Setup, Agent. Every control reads `Booth` through `useSyncExternalStore` and writes through `booth.update`. Undo and redo (`booth.undo`, `booth.redo`) cover every edit and scene change; `tools/ui/usability.ts` measures how easy all of it is to use.
+The React rail on the right (below the preview on a phone). Skip links (one Tab stop shown over the top of the rail when Tab reaches it; arrow keys pick a section and Enter puts focus on its first control), a scene strip, then collapsible sections: Look (the look and the backdrop: the look's own, a plain colour, Custom or Transparent), Photo settings, Filament, Lights (every light's On/Off and brightness in its row; these four open), Camera and lens, Backdrop paper and environment, Props, Part and slicing, Setup, Agent. Every control reads `Booth` through `useSyncExternalStore` and writes through `booth.update`. Undo and redo (`booth.undo`, `booth.redo`) cover every edit and scene change; `tools/ui/usability.ts` measures how easy all of it is to use.
 
 ```toon
 status: stable
@@ -57,7 +57,7 @@ files[41]{path,purpose}:
 - An edit that throws work away says so: removing a light, scene or prop, a section Reset, or a look, material or lens profile picked over hand edits shows a toast with Undo. Its Undo is a `restore` that writes back exactly what was replaced (`restoreOf` and `SECTION_PATHS` in `model.ts`, `booth.restoreScene`), so edits made since are kept. When the removed button takes focus with it, focus moves to Undo.
 - A note under a field is tied to the value it is about (`useFeedback(value)`), and typing is tied to the value it was typed against: when the value changes another way (the slider, Undo, a reset) both go. `parseTyped` reads a number with the field's own prefix and unit words only.
 - Slider arrow keys step the value through `mapping.nudge` (a log scale moves by about 12 percent), so every slider moves by keyboard.
-- Escape is used once, by one handler in `App.tsx`: a field that drops typing marks it used, then the focus tool, a toast, the missing-file prompt and the photo card, in that order. Reset everything is a modal `<dialog>` that starts on Keep.
+- Escape is used once, by one handler in `App.tsx`: a field that drops typing marks it used, then the focus tool, the photo card when focus is in it, a toast, the missing-file prompt, a notice, an error banner and the photo card, in that order. Reset everything is a modal `<dialog>` that starts on Keep.
 - Typed numbers go through `NumberField` (`controls.tsx`): a refused, clamped or past-the-slider value says so under the field (`feedback.ts`). An error about text still in the box stays until it is fixed.
 - The photo card is a manual popover placed right after the top bar: top layer for paint, near in Tab order. Keyboard users are moved to Cancel while it renders and to Save when it is done.
 - Sections, light rows and prop rows are `Disclosure`s, not `<details>`: a header row with the toggle button first and its quick controls (Reset, watts, On) after it, so Tab reads left to right and never jumps back up. Folds inside a section are still `<details>`.
@@ -79,3 +79,6 @@ files[41]{path,purpose}:
 - `dev/panels.html` runs the panels with fakes from `dev/fakes.ts`. `bun run ui:drive` drives it (27 checks). It does not exercise the real viewport or engines.
 - oxlint's hooks rule reads any callback parameter named `use` as a React hook.
 - `src/ui/StatusLine.tsx`, `src/ui/icons.tsx` and `src/ui/download.ts` are small helpers not listed above.
+- A section's marker and Reset cover only what the section shows: the transparent background belongs to Look, so Photo settings ignores it; Camera and lens covers the camera's angles too, and its Reset frames the part again. A shape change moves an aperture still at the part's default along with it.
+- Switches with visible On and Off (lights, props) are named for the thing alone ("Top softbox"); the row's toggle reads "Top softbox settings". Toast words go into a status region that is always mounted, so screen readers read each new one.
+- A picked Custom backdrop holds only while the colour and scene it was picked in stand; a look, scene, Reset or Undo lets it go. Undo of a look names the look. While a photo renders, a thumbnail shows its finished photo with a way back to the one in progress.

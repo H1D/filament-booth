@@ -29,6 +29,8 @@ export interface Shot {
   readonly seconds: number;
   /** An object URL for the PNG, owned by the session. */
   readonly url: string;
+  /** The scene it was taken of, when known. */
+  readonly sceneId: string | null;
 }
 
 export interface SessionState {
@@ -228,7 +230,7 @@ export class PhotoSession {
 
   #addShot(photo: Photo): void {
     const s = this.state.get();
-    const shot: Shot = { id: this.#nextId++, photo, seconds: (performance.now() - this.#startedAt) / 1000, url: this.#urls.create(photo.png) };
+    const shot: Shot = { id: this.#nextId++, photo, seconds: (performance.now() - this.#startedAt) / 1000, url: this.#urls.create(photo.png), sceneId: s.sceneId };
     const all = [...s.shots, shot];
     const dropped = all.splice(0, Math.max(0, all.length - MAX_SHOTS));
     for (const old of dropped) this.#urls.revoke(old.url);

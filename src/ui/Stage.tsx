@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { deg, m } from "../document";
+import { LOOK_PRESETS } from "../presets";
 import { framePart } from "../scene";
 import { describeError, useDoc, useEdit, useHost, usePhotoSession, usePrint, useScene, useUi } from "./hooks";
 import { Icon } from "./icons";
@@ -201,9 +202,12 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
 
       {hasPart ? (
         <div className="stage-dock">
+          {/* The preview cannot show how dark these looks come out; said where the person is looking. */}
+          {doc.lookBase === "dark" || doc.lookBase === "rim" || doc.lookBase === "raking"
+            ? <p className="view-hint look-note">The photo comes out darker than this preview with the {LOOK_PRESETS[doc.lookBase].label} look.</p> : null}
           <p className="view-hint" aria-hidden="true">
             <span className="for-mouse">Drag to move the camera around · Scroll to zoom · Turn spins the part</span>
-            <span className="for-touch">Drag to move the camera · Pinch to zoom · Turn spins the part</span>
+            <span className="for-touch">Drag to look around · Pinch to zoom · Turn spins the part</span>
             <span className="for-keys">Arrow keys move the camera · + and − zoom · F frames the part</span>
           </p>
           <div className="turn">
@@ -279,7 +283,11 @@ function Toast() {
     if (toast?.restore && (toast.take || lost)) undo.current?.focus();
     else if (toast !== null && lost && hadFocus.current) box.current?.querySelector<HTMLButtonElement>("button")?.focus();
   }, [toast]);
-  if (toast === null) return null;
+  // The words go into a status region that is always there, so a screen reader hears each new message;
+  // a region that arrives already holding its words is often not read at all.
+  // The same words twice (two Undos in Lights) differ by an invisible mark, so the second is read too.
+  const said = <div className="sr-only" role="status">{toast === null ? "" : `${toast.text}${toast.id % 2 === 0 ? "\u200b" : ""}`}</div>;
+  if (toast === null) return said;
   const restore = toast.restore;
   const anchor = toast.anchor;
 
@@ -290,7 +298,8 @@ function Toast() {
     ui.dismissToast();
     if (!inside) return;
     requestAnimationFrame(() => {
-      const anchored = anchor?.map((sel) => document.querySelector<HTMLElement>(sel)).find((el) => el !== null);
+      // The first anchor that is on screen: one inside a closed fold cannot take focus, and focus would fall to the page.
+      const anchored = anchor?.map((sel) => document.querySelector<HTMLElement>(sel)).find((el) => el !== null && el.checkVisibility());
       const to = anchored
         ?? (back instanceof HTMLElement && back.isConnected ? back : null)
         ?? document.querySelector<HTMLElement>(".topbar .photo");
@@ -299,12 +308,14 @@ function Toast() {
   };
 
   return (
+    <>
+    {said}
     <div ref={box} className="pill toast"
       onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); done(); } }}
       onPointerEnter={() => { setHeld(true); }} onPointerLeave={() => { setHeld(false); }}
       onFocus={(e) => { setHeld(true); hadFocus.current = true; if (!box.current?.contains(e.relatedTarget)) cameFrom.current = e.relatedTarget; }}
       onBlur={(e) => { if (!box.current?.contains(e.relatedTarget)) { setHeld(false); if (e.relatedTarget !== null) hadFocus.current = false; } }}>
-      <span id={message} role="status">{toast.text}</span>
+      <span id={message}>{toast.text}</span>
       {restore !== null ? (
         <button ref={undo} type="button" className="btn quiet" aria-describedby={message} onClick={() => { restore(); done(); }}>
           <Icon name="undo" />Undo
@@ -314,5 +325,6 @@ function Toast() {
         <Icon name="close" />
       </button>
     </div>
+    </>
   );
 }

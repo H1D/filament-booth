@@ -6,8 +6,6 @@ import { Icon } from "./icons";
 import { QUALITY_LEVELS, formatDuration, formatEta } from "./model";
 import type { LiveProgress, Shot } from "./photo-session";
 
-const ENGINE_NAMES = { webgpu: "WebGPU", cycles: "Cycles", raster: "Raster" } as const satisfies Record<Photo["engine"], string>;
-
 const STATE_LABELS: Record<LiveProgress["state"], string> = {
   preparing: "Preparing", rendering: "Rendering", developing: "Developing",
 };
@@ -32,12 +30,17 @@ export function PhotoCard() {
   const { run, shots, shownId, open, sceneId, batchSize, queued } = usePhotoSession();
   const { scenes } = useScenes();
   // While Render all runs, the card says which scene it is on and how far through the queue.
-  const sceneName = scenes.length > 1 && sceneId !== null ? scenes.find((s) => s.id === sceneId)?.name ?? null : null;
+  const nameOf = (id: string | null) => (scenes.length > 1 && id !== null ? scenes.find((s) => s.id === id)?.name ?? null : null);
+  // A finished photo looked at while another renders; null shows the one in progress.
+  const [peek, setPeek] = useState<number | null>(null);
   const batch = batchSize > 1 && run.phase === "running" ? ` · scene ${batchSize - queued.length} of ${batchSize}` : "";
   const docRev = useScene().docRev;
   const card = useRef<HTMLElement>(null);
-  const shown = shots.find((s) => s.id === shownId) ?? null;
   const running = run.phase === "running";
+  const peeking = running && peek !== null ? shots.find((s) => s.id === peek) ?? null : null;
+  const shown = peeking ?? shots.find((s) => s.id === shownId) ?? null;
+  // The heading names the scene of what is on show: the one rendering, or the photo's own.
+  const sceneName = nameOf(peeking === null && running ? sceneId : shown?.sceneId ?? sceneId);
 
   // The card is a manual popover: the top layer paints it over the preview without a z-index,
   // while its place in the DOM, right after the top bar, keeps it near in Tab order.
@@ -89,7 +92,14 @@ export function PhotoCard() {
         </button>
       </header>
 
-      {progress !== null ? (
+      {peeking !== null ? (
+        <>
+          <button type="button" className="btn quiet back-to-run" onClick={() => { setPeek(null); }}>
+            <Icon name="back" />Back to the photo in progress{fraction === null ? "" : `, ${Math.round(fraction * 100)} percent`}
+          </button>
+          <Result key={peeking.id} shot={peeking} stale={false} />
+        </>
+      ) : progress !== null ? (
         <div className="photo-body">
           <Refining image={progress.state === "rendering" ? progress.image : null} />
           <progress aria-label="Photo progress" max={1} value={fraction ?? undefined} />
@@ -134,8 +144,9 @@ export function PhotoCard() {
         <ul className="thumbs" aria-label="Photos taken this session">
           {shots.map((shot, i) => (
             <li key={shot.id}>
-              <button type="button" aria-pressed={run.phase === "idle" && shot.id === shownId} aria-label={`Photo ${i + 1}, ${shot.photo.width} by ${shot.photo.height}`}
-                onClick={() => { photos.show(shot.id); }}>
+              <button type="button" aria-pressed={running ? shot.id === peeking?.id : run.phase === "idle" && shot.id === shownId}
+                aria-label={`Photo ${i + 1}${nameOf(shot.sceneId) === null ? "" : ` of ${nameOf(shot.sceneId)}`}, ${shot.photo.width} by ${shot.photo.height}`}
+                onClick={() => { if (running) setPeek(shot.id); else photos.show(shot.id); }}>
                 <img src={shot.url} alt="" />
               </button>
             </li>
@@ -174,7 +185,7 @@ function Result({ shot, stale }: { shot: Shot; stale: boolean }) {
         </button>
         <span className="readout" role="status">{saved ? `Saved to your downloads as ${photo.fileName}.` : ""}</span>
       </div>
-      <p className="hint">{samplesText(photo)}, {ENGINE_NAMES[photo.engine]}{photo.denoising.kind === "denoised" ? ", denoised" : ""}.{saved ? "" : ` Saves as ${photo.fileName}.`}</p>
+      <p className="hint">{samplesText(photo)}{photo.denoising.kind === "denoised" ? ", denoised" : ""}.{saved ? "" : ` Saves as ${photo.fileName}.`}</p>
       <dialog ref={full} className="photo-full" aria-label="Photo at full size" data-actual={actual || undefined}
         onClose={() => { zoom.current?.focus(); }}
         onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>

@@ -57,13 +57,32 @@ describe("section state", () => {
     expect(stateOf(booth, empty, id).modified).toBe(false);
   });
 
-  test("the camera is marked by focal length, aperture or focus, but not by orbiting or the photo's shape", () => {
+  test("the camera is marked by focal length, aperture, focus or its angles, but not by zoom or the photo's shape", () => {
     const { booth } = boothWith();
-    booth.update((d) => { d.camera.azimuth = deg(40); d.camera.elevation = deg(10); d.camera.distance = m(1.2); });
+    booth.update((d) => { d.camera.distance = m(1.2); });
     booth.update((d) => { d.output.aspect = { w: 16, h: 9 }; });
+    expect(stateOf(booth, empty, "camera").modified).toBe(false);
+    booth.update((d) => { d.camera.azimuth = deg(40); d.camera.elevation = deg(10); });
+    expect(stateOf(booth, empty, "camera").modified).toBe(true);
+    const reset = stateOf(booth, empty, "camera").reset;
+    if (reset !== null) booth.update(reset);
+    expect(booth.doc.camera.azimuth).toBe(DEFAULTS.camera.azimuth);
+    expect(booth.doc.camera.elevation).toBe(DEFAULTS.camera.elevation);
     expect(stateOf(booth, empty, "camera").modified).toBe(false);
     booth.update(setFocal(50));
     expect(stateOf(booth, empty, "camera").modified).toBe(true);
+  });
+
+  test("the transparent background belongs to Look: it does not mark Photo settings, and their Reset keeps it", () => {
+    const { booth } = boothWith();
+    booth.update((d) => { d.output.transparentBackground = true; });
+    expect(stateOf(booth, empty, "photo").modified).toBe(false);
+    expect(stateOf(booth, empty, "look").modified).toBe(true);
+    booth.update((d) => { d.output.samples = 128; });
+    const reset = stateOf(booth, empty, "photo").reset;
+    if (reset !== null) booth.update(reset);
+    expect(booth.doc.output.samples).toBe(DEFAULTS.output.samples);
+    expect(booth.doc.output.transparentBackground).toBe(true);
   });
 
   test("resetting the camera keeps the framing: the distance follows the focal length back", () => {

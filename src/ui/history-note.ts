@@ -1,5 +1,6 @@
 import type { Booth } from "../booth";
-import type { BoothDocument } from "../document";
+import type { BoothDocument, LookId } from "../document";
+import { LOOK_PRESETS } from "../presets";
 import { isSame } from "./model";
 import type { Ui } from "./store";
 
@@ -33,8 +34,17 @@ export function stepHistory(booth: Booth, ui: Ui, way: "undo" | "redo"): void {
   if (way === "undo" ? !booth.canUndo : !booth.canRedo) return;
   const doc = booth.doc;
   const scenes = booth.scenes;
+  const scene = booth.activeSceneId;
   if (way === "undo") booth.undo(); else booth.redo();
   const places = booth.scenes !== scenes ? ["Scenes", ...placesOf(doc, booth.doc)] : placesOf(doc, booth.doc);
   const verb = way === "undo" ? "Undid" : "Redid";
+  // A change of look is named by the look, not by the several sections it rewrote.
+  if (doc.lookBase !== booth.doc.lookBase && booth.activeSceneId === scene) {
+    const name = (id: LookId | null) => (id === null ? "your own setup" : LOOK_PRESETS[id].label);
+    ui.toast(way === "undo"
+      ? `Undid the switch to ${name(doc.lookBase)}. Back to ${name(booth.doc.lookBase)}.`
+      : `Redid the switch to ${name(booth.doc.lookBase)}.`);
+    return;
+  }
   ui.toast(places.length === 0 ? `${verb} a change.` : `${verb} a change in ${list(places)}.`);
 }
