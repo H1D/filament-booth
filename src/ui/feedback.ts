@@ -29,6 +29,8 @@ export function useFeedback(current: unknown): [string | null, SetFeedback] {
     return () => { clearTimeout(timer); };
   }, [state]);
   const shown = state !== null && state.scene === scene && (!state.hasAbout || Object.is(state.about, current)) ? state.text : null;
+  // A note whose value or scene has gone is dropped, not hidden: coming back to that value later starts clean.
+  if (state !== null && shown === null) setState(null);
   return [shown, (text, options = {}) => {
     setState(text === null ? null : { text, sticky: options.sticky ?? false, about: options.about, hasAbout: "about" in options, scene });
   }];

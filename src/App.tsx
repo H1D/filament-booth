@@ -29,7 +29,6 @@ function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
       const cardOpen = photos.state.get().open;
       const inCard = cardOpen && (card?.contains(document.activeElement) ?? false);
       const error = document.querySelector<HTMLButtonElement>(".stage .banner[role=alert] .icon-btn");
-      e.preventDefault();
       if (s.focusTool) ui.setFocusTool(false);
       else if (inCard) {
         photos.dismiss();
@@ -40,6 +39,9 @@ function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
       else if (s.notice !== null) ui.setNotice(null);
       else if (error !== null) error.click();
       else if (cardOpen) photos.dismiss();
+      // Nothing of the app's was open: the key stays the browser's (leaving full screen, stopping a load).
+      else return;
+      e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("keydown", onKey); };

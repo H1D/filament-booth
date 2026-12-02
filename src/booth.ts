@@ -123,7 +123,7 @@ export class Booth {
   #past: Snapshot[] = [];
   #future: Snapshot[] = [];
   /** What the newest undo step changed and when, so the next continuous edit to the same settings joins it. */
-  #group: { readonly key: string; at: number } | null = null;
+  #group: { readonly paths: Set<string>; at: number } | null = null;
   /** Set while `continuous` runs. */
   #continuous = false;
   readonly #now: () => number;
@@ -248,7 +248,7 @@ export class Booth {
     const before = this.#doc;
     const after = this.#revise(mutate);
     if (after === before) return;
-    this.#remember(changedPaths(before, after).join(" "));
+    this.#remember(changedPaths(before, after));
     this.#commit({ doc: after });
     if (after.slicing !== before.slicing) this.#scheduleReslice();
   }
@@ -299,17 +299,22 @@ export class Booth {
     return { doc: this.#doc, scenes: this.#scenes, activeId: this.#activeId, stored: new Map(this.#stored) };
   }
 
-  /** Called before a change lands. A continuous change to the same settings soon after the last one joins its step. */
-  #remember(key: string): void {
+  /**
+   * Called before a change lands. A continuous change soon after the last one joins its step when it
+   * touches any of the same settings: an orbit that starts moving the height too, or a colour drag
+   * that moves a new channel, is still one movement.
+   */
+  #remember(paths: readonly string[]): void {
     const now = this.#now();
     const group = this.#group;
-    if (this.#continuous && group !== null && group.key === key && now - group.at < UNDO_GROUP_MS) {
+    if (this.#continuous && group !== null && now - group.at < UNDO_GROUP_MS && paths.some((p) => group.paths.has(p))) {
       group.at = now;
+      for (const p of paths) group.paths.add(p);
     } else {
       this.#past.push(this.#snapshot());
       if (this.#past.length > UNDO_DEPTH) this.#past.shift();
       // Only a continuous edit can be joined by the next one.
-      this.#group = this.#continuous ? { key, at: now } : null;
+      this.#group = this.#continuous ? { paths: new Set(paths), at: now } : null;
     }
     this.#future = [];
   }
@@ -327,7 +332,9 @@ export class Booth {
     this.#scenes = to.scenes;
     this.#activeId = to.activeId;
     this.#scenesDirty = true;
-    if (to.doc !== this.#doc) this.#commit({ doc: reuseUnchanged(this.#doc, to.doc) });
+    // Compared after reuse: a scene switched away and back holds an equal document under a new reference.
+    const doc = reuseUnchanged(this.#doc, to.doc);
+    if (doc !== this.#doc) this.#commit({ doc });
     else {
       this.#scheduleSave();
       this.#notify();
@@ -455,7 +462,7 @@ export class Booth {
 
   /** Adds a copy of the scene on show after it and shows the copy. Returns its id. */
   addScene(): string {
-    this.#remember("scenes");
+    this.#remember(["scenes"]);
     const id = `scene-${crypto.randomUUID().slice(0, 8)}`;
     const at = this.#scenes.findIndex((s) => s.id === this.#activeId) + 1;
     const scenes = [...this.#scenes];
@@ -482,7 +489,7 @@ export class Booth {
     if (trimmed === "") throw new DocumentError("scene.name", "a scene needs a name");
     if (this.#scenes.some((s) => s.id !== id && s.name === trimmed)) throw new DocumentError("scene.name", `another scene is called ${trimmed}`);
     if (this.#entry(id).name === trimmed) return;
-    this.#remember(`rename ${id}`);
+    this.#remember([`rename ${id}`]);
     this.#setScenes(this.#scenes.map((s) => (s.id === id ? { id, name: trimmed } : s)), this.#activeId, this.#doc);
   }
 
@@ -490,7 +497,7 @@ export class Booth {
   removeScene(id: string): void {
     this.#entry(id);
     if (this.#scenes.length === 1) throw new DocumentError("scene", "the last scene cannot be removed");
-    this.#remember("scenes");
+    this.#remember(["scenes"]);
     const at = this.#scenes.findIndex((s) => s.id === id);
     const scenes = this.#scenes.filter((s) => s.id !== id);
     if (id !== this.#activeId) {
@@ -512,7 +519,7 @@ export class Booth {
   /** Puts back a removed scene where it was, as an edit of its own. Shows it. Does nothing if it is still there. */
   restoreScene(copy: { readonly entry: SceneEntry; readonly doc: BoothDocument; readonly at: number }): void {
     if (this.#scenes.some((s) => s.id === copy.entry.id)) return;
-    this.#remember("scenes");
+    this.#remember(["scenes"]);
     const scenes = [...this.#scenes];
     scenes.splice(Math.min(copy.at, scenes.length), 0, copy.entry.name === "" || scenes.some((s) => s.name === copy.entry.name) ? { ...copy.entry, name: freeName(scenes) } : copy.entry);
     this.#stored.set(this.#activeId, this.#doc);

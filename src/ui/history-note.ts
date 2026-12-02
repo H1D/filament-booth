@@ -35,8 +35,10 @@ export function stepHistory(booth: Booth, ui: Ui, way: "undo" | "redo"): void {
   const doc = booth.doc;
   const scenes = booth.scenes;
   const scene = booth.activeSceneId;
+  // A step can show another scene; its change is told against how that scene stood, not the one left.
+  const stood = new Map(scenes.map((s) => [s.id, booth.sceneCopy(s.id).doc]));
   if (way === "undo") booth.undo(); else booth.redo();
-  const places = booth.scenes !== scenes ? ["Scenes", ...placesOf(doc, booth.doc)] : placesOf(doc, booth.doc);
+  const places = booth.scenes !== scenes ? ["Scenes"] : placesOf(stood.get(booth.activeSceneId) ?? doc, booth.doc);
   const verb = way === "undo" ? "Undid" : "Redid";
   // A change of look is named by the look, not by the several sections it rewrote; a wider change that
   // also moved the look (Reset everything, an import) is not a switch of look.

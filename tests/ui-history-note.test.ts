@@ -31,3 +31,26 @@ test("Undo of a change wider than a look (Reset everything) is not called a swit
   stepHistory(booth, ui, "undo");
   expect(ui.state.get().toast?.text).not.toMatch(/switch/);
 });
+
+test("Undo that goes back to another scene names what changed there, not the difference between the scenes", () => {
+  const { booth } = boothWith();
+  const ui = new Ui();
+  const first = booth.activeSceneId;
+  booth.addScene();
+  booth.update((d) => { d.output.samples = 128; });
+  booth.switchScene(first);
+  booth.update((d) => { d.filament.gloss = 0.9; });
+  stepHistory(booth, ui, "undo");
+  stepHistory(booth, ui, "undo");
+  expect(ui.state.get().toast?.text).toBe("Undid a change in Photo settings.");
+});
+
+test("Undo of a removed scene names Scenes", () => {
+  const { booth } = boothWith();
+  const ui = new Ui();
+  const second = booth.addScene();
+  booth.update((d) => { d.output.samples = 128; d.filament.gloss = 0.9; d.camera.fStop = 4; });
+  booth.removeScene(second);
+  stepHistory(booth, ui, "undo");
+  expect(ui.state.get().toast?.text).toBe("Undid a change in Scenes.");
+});

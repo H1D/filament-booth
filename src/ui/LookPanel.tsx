@@ -46,13 +46,16 @@ export function LookPanel() {
   // or Undo that changes the colour lets it go, and the row shows what the backdrop really is.
   const [custom, setCustom] = useState<{ scene: string; hex: string } | null>(null);
   const customOpen = custom !== null && custom.scene === activeId && custom.hex === backdrop;
-  // A look's replacement note keeps its Undo while the arrow keys walk on through the looks.
-  const lookToast = useRef<{ id: number; undo: ReturnType<typeof restoreOf>; was: string } | null>(null);
+  // Once it has let go it stays gone: coming back to the same colour later (Undo, a look and back) is the look's.
+  if (custom !== null && !customOpen) setCustom(null);
+  // A look's replacement note keeps its Undo while the arrow keys walk on through the looks, as long as
+  // nothing else changed the studio in between.
+  const lookToast = useRef<{ id: number; undo: ReturnType<typeof restoreOf>; was: string; after: unknown } | null>(null);
   /** Puts a look in, saying what it replaced when that was the person's own work, with Undo. */
   const putLook = (id: LookId, verb: "Switched to" | "Put back") => {
     const own = doc.lookBase === null;
     const prior = lookToast.current;
-    const live = prior !== null && ui.state.get().toast?.id === prior.id;
+    const live = prior !== null && ui.state.get().toast?.id === prior.id && booth.doc.studio === prior.after;
     const undo = live ? prior.undo : restoreOf(booth.doc, ["studio", "lookBase"]);
     const what = own ? "own lights and backdrop" : `changed ${changedSince(doc.studio, LOOK_PRESETS[doc.lookBase ?? id].studio) || "lights and backdrop"}`;
     edit(applyLook(id));
@@ -60,7 +63,7 @@ export function LookPanel() {
       const was = live ? prior.was : what;
       ui.toast(`${verb === "Put back" ? `Put ${LOOK_PRESETS[id].label} back as it was` : `${verb} ${LOOK_PRESETS[id].label}`}. It replaced your ${was}.`, () => { edit(undo); });
       const t = ui.state.get().toast;
-      lookToast.current = t === null ? null : { id: t.id, undo, was };
+      lookToast.current = t === null ? null : { id: t.id, undo, was, after: booth.doc.studio };
     }
   };
   const plain = BACKDROPS.find((b) => b.value === backdrop)?.value ?? null;

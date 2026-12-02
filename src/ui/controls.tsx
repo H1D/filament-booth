@@ -72,6 +72,8 @@ export function NumberField({ name, value, onChange, mapping, unit, prefix, disa
   const scene = use(SceneKeyContext);
   const [typed, setTyped] = useState<{ text: string; base: number; scene: string; invalid: boolean } | null>(null);
   const live = typed !== null && Object.is(typed.base, value) && typed.scene === scene ? typed : null;
+  // Dropped, not hidden: the value coming back (Undo, a chip) must not bring the old typing back with it.
+  if (typed !== null && live === null) setTyped(null);
   const draft = live?.text ?? null;
   const invalid = live?.invalid ?? false;
   const setDraft = (text: string | null) => { setTyped(text === null ? null : { text, base: value, scene, invalid: false }); };
@@ -300,6 +302,7 @@ export function ColorField({ label, value, onChange, hint }: {
   const scene = use(SceneKeyContext);
   const [typed, setTyped] = useState<{ text: string; base: string; scene: string } | null>(null);
   const draft = typed !== null && typed.base === value && typed.scene === scene ? typed.text : null;
+  if (typed !== null && draft === null) setTyped(null);
   const setDraft = (text: string | null) => { setTyped(text === null ? null : { text, base: value, scene }); };
   const [feedback, setFeedback] = useFeedback(value);
   const commit = () => {

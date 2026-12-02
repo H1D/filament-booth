@@ -112,6 +112,20 @@ describe("section state", () => {
     expect(stateOf(booth, open, "camera").modified).toBe(true);
   });
 
+  test("a pan alone marks the camera, and its Reset looks at the part again", () => {
+    const { booth } = boothWith();
+    const part = loaded(stl, "booth");
+    const open: PrintState = { status: "ready", loaded: part };
+    booth.update((d) => { Object.assign(d.camera, framePart(part.mesh, d.camera, d.output.aspect)); d.camera.fStop = defaultFStopForPart(part.mesh, d.camera.focalMm, d.output.aspect); });
+    expect(stateOf(booth, open, "camera").modified).toBe(false);
+    booth.update((d) => { d.camera.target = [m(d.camera.target[0] + 0.05), d.camera.target[1], d.camera.target[2]]; });
+    const panned = stateOf(booth, open, "camera");
+    expect(panned.modified).toBe(true);
+    if (panned.reset !== null) booth.update(panned.reset);
+    expect(booth.doc.camera.target).toEqual(framePart(part.mesh, booth.doc.camera, booth.doc.output.aspect).target);
+    expect(stateOf(booth, open, "camera").modified).toBe(false);
+  });
+
   test("with a part open, the camera baseline f-stop is the part's dynamic f-stop", () => {
     const { booth } = boothWith();
     const part = loaded(stl, "booth");
@@ -247,12 +261,28 @@ describe("formatDuration", () => {
 describe("putting back", () => {
   test("restoreOf writes back only the saved paths, keeping edits made since elsewhere", () => {
     const { booth } = boothWith();
-    booth.update((d) => { d.camera.fStop = 4; d.output.samples = 512; });
+    booth.update((d) => { d.pose.turntableDeg = deg(10); d.output.samples = 512; });
     const undo = restoreOf(booth.doc, SECTION_PATHS.photo);
     booth.update((d) => { d.output.samples = 16; });
-    booth.update((d) => { d.camera.fStop = 8; });
+    booth.update((d) => { d.pose.turntableDeg = deg(20); });
     booth.update(undo);
     expect(booth.doc.output.samples).toBe(512);
-    expect(booth.doc.camera.fStop).toBe(8);
+    expect(booth.doc.pose.turntableDeg).toBe(20);
+  });
+
+  test("Undo of a Photo settings Reset puts back the camera the Reset reframed", () => {
+    const { booth } = boothWith();
+    const part = loaded(stl, "booth");
+    const open: PrintState = { status: "ready", loaded: part };
+    booth.update(keepFramed(part.mesh, (d) => { d.output.aspect = { w: 16, h: 9 }; Object.assign(d.camera, framePart(part.mesh, d.camera, d.output.aspect)); }));
+    const before = booth.doc;
+    const reset = stateOf(booth, open, "photo").reset;
+    if (reset !== null) booth.update(reset);
+    expect(booth.doc.camera.distance).not.toBe(before.camera.distance);
+    booth.update(restoreOf(before, SECTION_PATHS.photo));
+    expect(booth.doc.output.aspect).toEqual(before.output.aspect);
+    expect(booth.doc.camera.distance).toBe(before.camera.distance);
+    expect(booth.doc.camera.fStop).toBe(before.camera.fStop);
+    expect(isFramed(part.mesh, booth.doc.camera, booth.doc.output.aspect)).toBe(true);
   });
 });

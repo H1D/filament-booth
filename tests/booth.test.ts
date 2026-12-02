@@ -1136,6 +1136,44 @@ describe("undo and redo", () => {
     expect(booth.canUndo).toBe(false);
   });
 
+  test("one movement that starts touching another setting midway is still one step", () => {
+    const { booth, tick } = timed();
+    booth.continuous(() => { booth.update((d) => { d.camera.azimuth = deg(10); }); });
+    tick(16);
+    booth.continuous(() => { booth.update((d) => { d.camera.azimuth = deg(20); d.camera.elevation = deg(40); }); });
+    tick(16);
+    booth.continuous(() => { booth.update((d) => { d.camera.azimuth = deg(30); d.camera.elevation = deg(45); }); });
+    booth.undo();
+    expect(booth.doc.camera).toEqual(defaultDocument().camera);
+    expect(booth.canUndo).toBe(false);
+  });
+
+  test("dragging one setting and then another is two steps", () => {
+    const { booth, tick } = timed();
+    booth.continuous(() => { booth.update((d) => { d.camera.fStop = 4; }); });
+    tick(16);
+    booth.continuous(() => { booth.update((d) => { d.pose.turntableDeg = deg(30); }); });
+    booth.undo();
+    expect(booth.doc.camera.fStop).toBe(4);
+    expect(booth.doc.pose.turntableDeg).toBe(0);
+  });
+
+  test("undo back into a scene that was switched away from and back shows and saves it", () => {
+    const { booth, storage, clock, notified } = setup();
+    const first = booth.activeSceneId;
+    const second = booth.addScene();
+    booth.update((d) => { d.camera.fStop = 4; });
+    booth.switchScene(first);
+    clock.advance(10_000);
+    notified.mockClear();
+    booth.undo();
+    expect(booth.activeSceneId).toBe(second);
+    expect(booth.doc.camera.fStop).toBe(defaultDocument().camera.fStop);
+    expect(notified).toHaveBeenCalled();
+    clock.advance(10_000);
+    expect(JSON.parse(storage.getItem(SCENES_KEY) ?? "{}").active).toBe(second);
+  });
+
   test("the same setting dragged again after a pause is a new step", () => {
     const { booth, tick } = timed();
     booth.continuous(() => { booth.update((d) => { d.camera.fStop = 4; }); });

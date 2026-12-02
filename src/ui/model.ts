@@ -166,10 +166,16 @@ const resetCamera = (defaultFStop: number, mesh: BeadMesh | null): Edit => (d) =
   d.pose = { ...DEFAULTS.pose };
 };
 
-/** Whether the camera stands where Frame the part puts it for this lens and frame shape, within 1 percent. */
+/**
+ * Whether the camera stands where Frame the part puts it for this lens and frame shape, within 1 percent
+ * of the distance: as far away, and looking at the same point (a pan moves that point).
+ */
 export function isFramed(mesh: BeadMesh, cam: BoothDocument["camera"], aspect: { w: number; h: number }): boolean {
-  const framed = framePart(mesh, cam, aspect).distance ?? cam.distance;
-  return Math.abs(cam.distance - framed) <= framed * 0.01;
+  const frame = framePart(mesh, cam, aspect);
+  const framed = frame.distance ?? cam.distance;
+  const target = frame.target ?? cam.target;
+  const off = Math.hypot(cam.target[0] - target[0], cam.target[1] - target[1], cam.target[2] - target[2]);
+  return Math.abs(cam.distance - framed) <= framed * 0.01 && off <= framed * 0.01;
 }
 
 /**
@@ -278,7 +284,8 @@ export const QUALITY_LEVELS = [
 /** The parts of the document each section's Reset writes, as dotted paths. */
 export const SECTION_PATHS: Readonly<Record<SectionId, readonly string[]>> = {
   look: ["studio.backdrop.color", "output.transparentBackground"],
-  photo: Object.keys(DEFAULTS.output).filter((k) => k !== "transparentBackground").map((k) => `output.${k}`),
+  // The photo's Reset keeps a framed camera framed for the new shape, so its Undo puts the camera back too.
+  photo: [...Object.keys(DEFAULTS.output).filter((k) => k !== "transparentBackground").map((k) => `output.${k}`), "camera.distance", "camera.fStop"],
   filament: ["filament"],
   lights: ["studio.lights"],
   camera: ["camera", "pose"],

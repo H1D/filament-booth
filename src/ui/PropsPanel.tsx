@@ -31,8 +31,9 @@ const stem = (fileName: string): string => fileName.replace(/\.stl$/i, "");
 
 /**
  * Where a new shape goes so it does not swallow the part: a block beside the part's right side, about
- * two thirds of its height, and a wall just behind it, taller than it. The part stands centred on the
- * floor, so its footprint is half its bounding box each way. With no part open, the shape's defaults.
+ * two thirds of its height, and a wall just behind it, taller than it. The box is the part as posed
+ * (laid on a face, turned), centred on the floor, so its footprint is half the box each way. With no part
+ * open, the shape's defaults.
  */
 function besidePart(shape: PropShape, box: { readonly min: readonly number[]; readonly max: readonly number[] } | null): Parameters<typeof addProp>[1] {
   if (box === null) return shape === "plane" ? UPRIGHT_PLANE : {};
@@ -124,7 +125,7 @@ export function PropsPanel() {
         onToggle={(e) => { if (e.newState === "open") e.currentTarget.querySelector<HTMLButtonElement>("button")?.focus(); }}>
         <div className="group">
           {PRIMITIVES.map((shape) => (
-            <button key={shape} type="button" className="btn quiet" onClick={() => { menu.current?.hidePopover(); add(shape, besidePart(shape, booth.scene.part?.mesh.bboxM ?? null)); }}>
+            <button key={shape} type="button" className="btn quiet" onClick={() => { menu.current?.hidePopover(); add(shape, besidePart(shape, booth.scene.part?.worldBounds ?? null)); }}>
               {SHAPE_LABELS[shape]}
             </button>
           ))}

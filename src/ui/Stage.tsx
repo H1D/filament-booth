@@ -264,15 +264,24 @@ function Toast() {
   const undo = useRef<HTMLButtonElement>(null);
   const message = useId();
   const [held, setHeld] = useState(false);
+  // A toast that goes while pointed at or focused (Undo, Dismiss, Escape) fires no leave or blur, so the
+  // hold ends with it; otherwise the next toast would never time out.
+  const [shown, setShown] = useState(toast);
+  if (shown !== toast) {
+    setShown(toast);
+    if (toast === null) setHeld(false);
+  }
   /** Where focus was before it came into the toast, to go back to. */
   const cameFrom = useRef<Element | null>(null);
-  // A note that only informs ("Open a part first") goes once the part it asked for is open.
+  // A toast belongs to the scene on show when it came: its Undo would write that scene's settings into
+  // another. A note that only informs ("Open a part first") also goes once the part it asked for is open.
   useEffect(() => {
-    if (toast === null || toast.restore !== null) return;
+    if (toast === null) return;
+    const scene = booth.activeSceneId;
     let had = booth.scene.part !== null;
     return booth.subscribe(() => {
       const has = booth.scene.part !== null;
-      if (has && !had) ui.dismissToast();
+      if (booth.activeSceneId !== scene || (toast.restore === null && has && !had)) ui.dismissToast();
       had = has;
     });
   }, [toast, booth, ui]);
@@ -284,6 +293,8 @@ function Toast() {
   // A toast that had focus and is replaced (Ctrl+Z pressed on its Undo) hands focus to the new one.
   const hadFocus = useRef(false);
   useEffect(() => {
+    // Only a toast replaced by the next one hands focus on; one that went away has nothing to hand.
+    if (toast === null) { hadFocus.current = false; return; }
     const lost = document.activeElement === null || document.activeElement === document.body;
     // A message after a key press takes focus to its Undo (also when the pressed button went away with
     // what it removed); after a click focus stays where the person left it.

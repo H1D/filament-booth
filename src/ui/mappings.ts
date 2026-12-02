@@ -102,10 +102,10 @@ export function ladder(rungs: readonly number[], b: Bounds): Mapping {
 
 const NUMBER_JUNK = /[^0-9eE+\-.,]/g;
 
-/** Commas that group thousands, as English writes 1,600 or 12,000.5. */
-const THOUSANDS = /^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/;
+/** Commas that group thousands, as English writes 1,600 or 12,000.5. A leading 0 makes it a decimal comma: 0,005. */
+const THOUSANDS = /^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/;
 /** Dots that group thousands, as much of Europe writes 1.600: read so only where a whole number is wanted. */
-const THOUSANDS_DOT = /^[+-]?\d{1,3}(\.\d{3})+$/;
+const THOUSANDS_DOT = /^[+-]?[1-9]\d{0,2}(\.\d{3})+$/;
 
 /** The words a field's unit may be typed as, lower case. A unit the field does not use is not a number. */
 const UNIT_WORDS: Readonly<Record<string, readonly string[]>> = {
