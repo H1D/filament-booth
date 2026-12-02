@@ -366,7 +366,7 @@ export const BOUNDS = {
   worldStrength: { min: 0, max: 1e4, step: 0.005, slider: { min: 0, max: 1 } },
   worldRotationDeg: { min: -360, max: 360, step: 1, slider: { min: -180, max: 180 } },
 
-  cameraDistance: { gt: 0, max: 1000, step: 0.01, slider: { min: 0.1, max: 4 } },
+  cameraDistance: { gt: 0, max: 1000, step: 0.01, slider: { min: 0.02, max: 4 } },
   focalMm: { min: 8, max: 800, step: 1, slider: { min: 14, max: 200 } },
   fStop: { min: 0.7, max: 64 },
   turntableDeg: { min: -3600, max: 3600, step: 1, slider: { min: -180, max: 180 } },

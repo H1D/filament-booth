@@ -146,7 +146,7 @@ function paint(canvas: HTMLCanvasElement, noise: number): void {
   }
 }
 
-const stamp = (): string => new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+const stamp = (): string => new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
 
 class FakeRun implements PhotoRun {
   readonly docRev: number;

@@ -125,8 +125,10 @@ export function FilamentPanel() {
               hint="Walls printed fast come out rougher."
               onChange={(v) => { setImperfection((x) => { x.speedGloss = v; }); }} />
             <Slider label="Cooling time" unit="s" mapping={COOLING_TAU} value={f.imperfections.tauS} defaultValue={DEFAULT_IMPERFECTIONS.tauS}
+              hint="How long a layer stays warm. Longer softens small layers more."
               onChange={(v) => { setImperfection((x) => { x.tauS = v; }); }} />
             <Slider label="Fan cooling" unit="x" mapping={FAN} value={f.imperfections.fanCooling} defaultValue={DEFAULT_IMPERFECTIONS.fanCooling}
+              hint="How hard the fan cooled the print. More keeps layers crisper."
               onChange={(v) => { setImperfection((x) => { x.fanCooling = v; }); }} />
             <Slider label="Surface wear" mapping={IMPERFECTION} value={f.imperfections.surfaceWear} defaultValue={DEFAULT_IMPERFECTIONS.surfaceWear}
               hint="Handling smudges and fine scuffs that break up uniform gloss."

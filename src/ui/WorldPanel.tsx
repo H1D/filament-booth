@@ -37,10 +37,10 @@ export function WorldPanel() {
       </Scope>
 
       <Group title="Environment">
-        <Slider label="HDR strength" mapping={STRENGTH} value={world.strength} defaultValue={look?.world.strength}
-          hint="Soft light from a photo of a real studio all around. Dark looks keep it near zero."
+        <Slider label="Surroundings" mapping={STRENGTH} value={world.strength} defaultValue={look?.world.strength}
+          hint="How bright the soft light is from a photo of a real studio all around. Dark looks keep it near zero."
           onChange={(v) => { setStudio((s) => { s.world.strength = v; }); }} />
-        <Slider label="HDR rotation" unit="°" mapping={ROTATION} value={world.rotationDeg} defaultValue={look?.world.rotationDeg}
+        <Slider label="Surroundings turn" unit="°" mapping={ROTATION} value={world.rotationDeg} defaultValue={look?.world.rotationDeg}
           hint="Turns that studio around, moving its reflections on glossy parts."
           onChange={(v) => { setStudio((s) => { s.world.rotationDeg = deg(v); }); }} />
       </Group>
@@ -57,8 +57,8 @@ export function WorldPanel() {
             <Slider label="Far side" mapping={RADIANCE} value={floorCards.farSide} defaultValue={cards?.farSide}
               hint="Brightness of the ring opposite the key light."
               onChange={(v) => { setStudio((s) => { if (s.floorCards) s.floorCards.farSide = v; }); }} />
-            <Slider label="Key side azimuth" unit="°" mapping={AZIMUTH} value={floorCards.azimuth} defaultValue={cards?.azimuth}
-              hint="Which way round the bright side faces."
+            <Slider label="Bright side angle" unit="°" mapping={AZIMUTH} value={floorCards.azimuth} defaultValue={cards?.azimuth}
+              hint="Where around the part the bright side of the ring is."
               onChange={(v) => { setStudio((s) => { if (s.floorCards) s.floorCards.azimuth = deg(v); }); }} />
           </>
         )}

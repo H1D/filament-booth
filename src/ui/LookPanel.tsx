@@ -5,6 +5,7 @@ import { hexToLinear, linearToHex } from "./color";
 import { useRef, useState, type ReactNode } from "react";
 import { ColorField, Scope, Segmented, type Option } from "./controls";
 import { useDoc, useEdit, useHost, useLookModified, useScenes } from "./hooks";
+import { Icon } from "./icons";
 import { isSame, restoreOf } from "./model";
 
 const LOOKS: Option<LookId>[] = LOOK_IDS.map((id) => ({ value: id, label: LOOK_PRESETS[id].label }));
@@ -47,6 +48,21 @@ export function LookPanel() {
   const customOpen = custom !== null && custom.scene === activeId && custom.hex === backdrop;
   // A look's replacement note keeps its Undo while the arrow keys walk on through the looks.
   const lookToast = useRef<{ id: number; undo: ReturnType<typeof restoreOf>; was: string } | null>(null);
+  /** Puts a look in, saying what it replaced when that was the person's own work, with Undo. */
+  const putLook = (id: LookId, verb: "Switched to" | "Put back") => {
+    const own = doc.lookBase === null;
+    const prior = lookToast.current;
+    const live = prior !== null && ui.state.get().toast?.id === prior.id;
+    const undo = live ? prior.undo : restoreOf(booth.doc, ["studio", "lookBase"]);
+    const what = own ? "own lights and backdrop" : `changed ${changedSince(doc.studio, LOOK_PRESETS[doc.lookBase ?? id].studio) || "lights and backdrop"}`;
+    edit(applyLook(id));
+    if (modified || own || live) {
+      const was = live ? prior.was : what;
+      ui.toast(`${verb === "Put back" ? `Put ${LOOK_PRESETS[id].label} back as it was` : `${verb} ${LOOK_PRESETS[id].label}`}. It replaced your ${was}.`, () => { edit(undo); });
+      const t = ui.state.get().toast;
+      lookToast.current = t === null ? null : { id: t.id, undo, was };
+    }
+  };
   const plain = BACKDROPS.find((b) => b.value === backdrop)?.value ?? null;
   const picked = doc.output.transparentBackground ? TRANSPARENT
     : customOpen ? CUSTOM
@@ -69,19 +85,12 @@ export function LookPanel() {
     <>
       <Segmented label="Look" hideLabel value={doc.lookBase} options={LOOKS} marked={modified ? doc.lookBase : null}
         hint={`${note}${modified && changed !== "" ? ` You have changed its ${changed} since.` : ""}${stays}`}
-        onChange={(id) => {
-          const own = doc.lookBase === null;
-          const prior = lookToast.current;
-          const live = prior !== null && ui.state.get().toast?.id === prior.id;
-          const undo = live ? prior.undo : restoreOf(booth.doc, ["studio", "lookBase"]);
-          edit(applyLook(id));
-          if (modified || own || live) {
-            const was = live ? prior.was : own ? "own" : "changed";
-            ui.toast(`Switched to ${LOOK_PRESETS[id].label}. It replaced your ${was} lights and backdrop.`, () => { edit(undo); });
-            const t = ui.state.get().toast;
-            lookToast.current = t === null ? null : { id: t.id, undo, was };
-          }
-        }} />
+        onChange={(id) => { putLook(id, "Switched to"); }} />
+      {modified && doc.lookBase !== null ? (
+        <button type="button" className="btn quiet reapply-look" onClick={() => { if (doc.lookBase !== null) putLook(doc.lookBase, "Put back"); }}>
+          <Icon name="reset" />Reapply {LOOK_PRESETS[doc.lookBase].label}
+        </button>
+      ) : null}
       <Segmented label="Backdrop" value={picked} options={options}
         hint={picked === TRANSPARENT ? "No backdrop: the photo keeps the part and its shadow on a see-through background, for a cut-out."
           : picked === CUSTOM ? "Any colour for the paper behind the part."

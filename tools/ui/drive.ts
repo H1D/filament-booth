@@ -234,8 +234,12 @@ try {
       const r = await standIn(page);
       return r !== null && r.camera.focalMm === 35 ? r : null;
     });
-    const expected = (before.camera.distanceM * 35) / before.camera.focalMm;
-    expect(Math.abs(after.camera.distanceM - expected) / expected < 0.01, `distance ${after.camera.distanceM} is not ${expected}`);
+    // A camera that stood framed is framed again at the new lens, as Frame the part would put it.
+    await page.locator('[data-section="camera"]').getByRole("button", { name: "Frame the part" }).click();
+    await page.waitForTimeout(250);
+    const framed = await until("framed again", async () => standIn(page));
+    expect(Math.abs(framed.camera.distanceM - after.camera.distanceM) / after.camera.distanceM < 0.01,
+      `after the 35 mm preset the camera is at ${after.camera.distanceM}, Frame the part puts it at ${framed.camera.distanceM}`);
     await openFold(page, "camera", "Any focal length");
     await setNumber(page, "Focal length", "135");
     const long = await until("the 135 mm camera", async () => {
@@ -487,9 +491,9 @@ try {
     await props.locator('[data-prop="prop-1"] .disclosure-toggle').click();
     expect(await props.locator('input[aria-label="Cylinder: Segments"]').count() === 1, "a cylinder offers no segments");
     await props.locator('[data-prop="prop-1"] .disclosure-toggle').click();
-    await props.locator('label.switch:has(input[aria-label="Cylinder"])').click();
+    await props.locator('label.switch:has(input[aria-label^="Cylinder"])').click();
     expect(await props.locator('[data-prop="prop-1"][data-off]').count() === 1, "the row does not show the prop is off");
-    await props.locator('label.switch:has(input[aria-label="Cylinder"])').click();
+    await props.locator('label.switch:has(input[aria-label^="Cylinder"])').click();
     await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
     await props.screenshot({ path: join(OUT, "props-section.png") });
 

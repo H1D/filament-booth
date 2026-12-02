@@ -69,7 +69,7 @@ function SlicingControls() {
         hint="Width of the lines inside the outer wall."
         onChange={(v) => { set((x) => { x.innerLineWidth = mm(v); }); }} />
       <Slider label="Walls" mapping={WALLS} value={s.wallCount} defaultValue={d.wallCount}
-        hint="How many lines make up each side of the print. Only the outer one shows."
+        hint="How many lines make up each side of the print. The outer one is what the photo shows."
         onChange={(v) => { set((x) => { x.wallCount = v; }); }} />
       <Slider label="Top shell layers" mapping={TOP_SHELL} value={s.topShellLayers} defaultValue={d.topShellLayers}
         hint="Solid layers that close the top of the print."

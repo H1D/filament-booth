@@ -176,7 +176,7 @@ describe("a prop's controls", () => {
     booth.update(addProp("plane"));
     const { container } = mount(booth, <PropsPanel />);
     expect(booth.scene.props).toHaveLength(2);
-    act(() => { input(container, "Cube").click(); });
+    act(() => { input(container, "Cube: On").click(); });
     expect(booth.doc.props[0].on).toBe(false);
     expect(container.querySelector('[data-prop="prop-1"]')?.hasAttribute("data-off")).toBe(true);
     expect(booth.scene.props).toHaveLength(1);

@@ -146,6 +146,17 @@ export class PhotoSession {
     this.state.set({ ...s, byScene: new Map([...s.byScene].filter(([id]) => sceneIds.includes(id))) });
   }
 
+  /**
+   * Drops queued scenes that are gone, so Render all goes on with the rest
+   * instead of failing on a scene that was removed while it waited.
+   */
+  keepQueued(sceneIds: readonly string[]): void {
+    const s = this.state.get();
+    const queued = s.queued.filter((id) => sceneIds.includes(id));
+    if (queued.length === s.queued.length) return;
+    this.state.set({ ...s, queued, batchSize: s.batchSize - (s.queued.length - queued.length) });
+  }
+
   /** Stops the photo in flight and drops the rest of the queue. */
   cancel(): void {
     if (this.state.get().queued.length > 0) this.state.set({ ...this.state.get(), queued: [] });

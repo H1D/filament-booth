@@ -567,16 +567,14 @@ progress:indeterminate::-webkit-progress-bar {
   .topbar .history .btn, .topbar .share, .topbar .open-file, .turn-group .btn, .turn > .btn {
     flex-direction: column; gap: 0.05rem; padding: 0.15rem 0.3rem; font-size: 10.5px; line-height: 1.1;
   }
-  .topbar .label .long, .turn .label .long { display: none; }
+  /* The longer words leave the screen but stay in the name ("Open file"), so it does not change with the width. */
+  .topbar .label .long, .turn .label .long, .agent-badge-label .long {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
   /* The name stays the page's heading for screen readers; the mark gives its room to the buttons. */
   .topbar .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .agent-badge-label {
-    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
-    overflow: hidden; clip-path: inset(50%); white-space: nowrap;
-  }
-  /* The agent badge keeps its dot, a square as tall as PHOTO; its words stay its accessible name
-     (clipped above, so a minimum font size cannot spill them) and are in its menu. */
-  .topbar .agent-badge { gap: 0; padding: 0; width: 2rem; min-height: 2rem; }
+  /* The agent badge is a dot over the small word Agent, like the buttons beside it; its state is in its name and menu. */
+  .topbar .agent-badge { flex-direction: column; gap: 0.15rem; padding: 0.15rem 0.3rem; font-size: 10.5px; line-height: 1.1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -603,6 +601,11 @@ progress:indeterminate::-webkit-progress-bar {
 .scenes .scene { gap: 0.4rem; max-width: 12rem; }
 .scene-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scene-tools { display: grid; gap: 0.4rem; }
+
+/* A dark look's note on a small preview takes the gesture hint's place, so the two do not cover the part. */
+@media (max-width: 40rem) {
+  .stage-dock:has(.look-note) .view-hint:not(.look-note) { display: none; }
+}
 
 /* ---- touch screens and narrow windows: every control at least 40 px on its smaller side ---- */
 @media (pointer: coarse), (max-width: 40rem) {

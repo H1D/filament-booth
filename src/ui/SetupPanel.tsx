@@ -44,7 +44,7 @@ export function SetupPanel() {
   return (
     <>
       <div className="actions">
-        <button type="button" className="btn export-json" onClick={() => { downloadAs(SETUP_FILE, new Blob([booth.exportJson()], { type: "application/json" })); }}>
+        <button type="button" className="btn export-json" onClick={() => { downloadAs(SETUP_FILE, new Blob([booth.exportJson()], { type: "application/json" })); ui.toast(`Saved the setup to your downloads as ${SETUP_FILE}.`); }}>
           <Icon name="save" />Export JSON
         </button>
         <button type="button" className="btn import-json" onClick={() => { input.current?.click(); }}>

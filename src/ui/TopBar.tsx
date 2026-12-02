@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { AgentBadge } from "./AgentPanel";
 import { useHistory, useHost, usePhotoSession, usePrint } from "./hooks";
 import { Icon, Mark } from "./icons";
@@ -6,6 +6,9 @@ import { stepHistory } from "./history-note";
 import { useShareLink } from "./share-link";
 
 export const ACCEPTED_FILES = ".stl,.gcode,.3mf";
+
+/** The keys that take a photo from anywhere, in words. */
+export const PHOTO_KEYS_WORDS = "Ctrl+Enter (⌘+Enter on a Mac)";
 
 export function TopBar() {
   const { booth, photos, ui } = useHost();
@@ -16,6 +19,24 @@ export function TopBar() {
   const picker = useRef<HTMLInputElement>(null);
   const hasPart = print.status === "ready" || (print.status === "error" && print.loaded !== null);
   const rendering = run.phase === "running";
+  const takeOrShow = () => {
+    if (!hasPart) ui.toast("Open a part first: drop an STL or G-code, or try the sample.");
+    else if (rendering) photos.reopen();
+    else photos.take();
+  };
+  // Ctrl+Enter (Cmd+Enter) takes the photo from wherever focus is, so it is never a long way back up the rail.
+  const take = useRef(takeOrShow);
+  useEffect(() => { take.current = takeOrShow; });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.defaultPrevented) return;
+      if (document.querySelector("dialog[open]") !== null) return;
+      e.preventDefault();
+      take.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); };
+  }, []);
 
   return (
     <header className="topbar">
@@ -52,16 +73,12 @@ export function TopBar() {
       <span id="copy-link-why" className="sr-only">A link to this setup, to share it.</span>
 
       {/* aria-disabled, not disabled: the button stays focusable and a press says why nothing happens. */}
-      <button type="button" className="photo" aria-disabled={!hasPart} aria-describedby="photo-why"
-        onClick={() => {
-          if (!hasPart) ui.toast("Open a part first: drop an STL or G-code, or try the sample.");
-          else if (rendering) photos.reopen();
-          else photos.take();
-        }}>
+      <button type="button" className="photo" aria-disabled={!hasPart} aria-describedby="photo-why" aria-keyshortcuts="Control+Enter Meta+Enter"
+        onClick={takeOrShow}>
         <Icon name="camera" />Take photo
       </button>
       <span id="photo-why" className="sr-only">
-        {!hasPart ? "Open a part first." : rendering ? "A photo is rendering; this shows it." : "Renders a photo of what the preview shows."}
+        {!hasPart ? "Open a part first." : rendering ? "A photo is rendering; this shows it." : `Renders a photo of what the preview shows. ${PHOTO_KEYS_WORDS} does it from anywhere.`}
       </span>
     </header>
   );

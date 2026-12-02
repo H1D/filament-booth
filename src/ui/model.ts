@@ -166,6 +166,28 @@ const resetCamera = (defaultFStop: number, mesh: BeadMesh | null): Edit => (d) =
   d.pose = { ...DEFAULTS.pose };
 };
 
+/** Whether the camera stands where Frame the part puts it for this lens and frame shape, within 1 percent. */
+export function isFramed(mesh: BeadMesh, cam: BoothDocument["camera"], aspect: { w: number; h: number }): boolean {
+  const framed = framePart(mesh, cam, aspect).distance ?? cam.distance;
+  return Math.abs(cam.distance - framed) <= framed * 0.01;
+}
+
+/**
+ * Runs an edit to the lens or the frame's shape, and keeps what was automatic automatic: a camera that
+ * stood framed is framed again, and an aperture at the part's default takes the new default. What was set
+ * by hand stays.
+ */
+export function keepFramed(mesh: BeadMesh | null, run: Edit): Edit {
+  return (d) => {
+    if (mesh === null) { run(d); return; }
+    const framed = isFramed(mesh, d.camera, d.output.aspect);
+    const autoStop = d.camera.fStop === defaultFStopForPart(mesh, d.camera.focalMm, d.output.aspect);
+    run(d);
+    if (framed) d.camera.distance = framePart(mesh, d.camera, d.output.aspect).distance ?? d.camera.distance;
+    if (autoStop) d.camera.fStop = defaultFStopForPart(mesh, d.camera.focalMm, d.output.aspect);
+  };
+}
+
 /** The photo's own settings. Whether the background shows belongs to Look, so it is left as it is. */
 const resetPhoto: Edit = (d) => { d.output = { ...structuredClone(DEFAULTS.output), transparentBackground: d.output.transparentBackground }; };
 
@@ -205,7 +227,7 @@ export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
       const defaultFStop = mesh === null ? d.fStop : defaultFStopForPart(mesh, d.focalMm, doc.output.aspect);
       return {
         modified: c.focalMm !== d.focalMm || c.fStop !== defaultFStop || c.focusPartPoint !== null || !isSame(doc.pose, DEFAULTS.pose)
-          || c.azimuth !== d.azimuth || c.elevation !== d.elevation,
+          || c.azimuth !== d.azimuth || c.elevation !== d.elevation || (mesh !== null && !isFramed(mesh, c, doc.output.aspect)),
         reset: resetCamera(defaultFStop, mesh),
       };
     }
@@ -218,7 +240,7 @@ export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
           reset: resetBackdropColour(doc.lookBase),
         };
     case "photo":
-      return { modified: !isSame(photoPart(doc.output), photoPart(DEFAULTS.output)), reset: resetPhoto };
+      return { modified: !isSame(photoPart(doc.output), photoPart(DEFAULTS.output)), reset: keepFramed(loadedMesh(ctx.print), resetPhoto) };
     case "props":
     case "setup":
     case "agent":

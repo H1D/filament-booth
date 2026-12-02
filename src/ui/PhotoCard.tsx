@@ -33,11 +33,14 @@ export function PhotoCard() {
   const nameOf = (id: string | null) => (scenes.length > 1 && id !== null ? scenes.find((s) => s.id === id)?.name ?? null : null);
   // A finished photo looked at while another renders; null shows the one in progress.
   const [peek, setPeek] = useState<number | null>(null);
-  const batch = batchSize > 1 && run.phase === "running" ? ` · scene ${batchSize - queued.length} of ${batchSize}` : "";
   const docRev = useScene().docRev;
   const card = useRef<HTMLElement>(null);
   const running = run.phase === "running";
+  // A look back belongs to the photo it was taken during: when that one ends, or another starts, it goes.
+  const [wasRunning, setWasRunning] = useState(running);
+  if (wasRunning !== running) { setWasRunning(running); if (peek !== null) setPeek(null); }
   const peeking = running && peek !== null ? shots.find((s) => s.id === peek) ?? null : null;
+  const batch = batchSize > 1 && running && peeking === null ? ` · scene ${batchSize - queued.length} of ${batchSize}` : "";
   const shown = peeking ?? shots.find((s) => s.id === shownId) ?? null;
   // The heading names the scene of what is on show: the one rendering, or the photo's own.
   const sceneName = nameOf(peeking === null && running ? sceneId : shown?.sceneId ?? sceneId);
@@ -82,7 +85,8 @@ export function PhotoCard() {
       <header>
         <h2>Your photo{sceneName === null ? "" : `: ${sceneName}`}{batch}</h2>
         <span className="state" role="status">
-          {progress !== null ? STATE_LABELS[progress.state]
+          {peeking !== null ? "Done"
+            : progress !== null ? STATE_LABELS[progress.state]
             : run.phase === "cancelled" ? "Cancelled"
               : run.phase === "failed" ? "Failed"
                 : shown !== null ? "Done" : ""}
@@ -94,10 +98,15 @@ export function PhotoCard() {
 
       {peeking !== null ? (
         <>
-          <button type="button" className="btn quiet back-to-run" onClick={() => { setPeek(null); }}>
+          <button type="button" className="btn quiet back-to-run"
+            onClick={() => {
+              setPeek(null);
+              // The button goes with the look back; focus goes on to the photo in progress, not to the page.
+              requestAnimationFrame(() => { card.current?.querySelector<HTMLButtonElement>("[data-focus=cancel]")?.focus(); });
+            }}>
             <Icon name="back" />Back to the photo in progress{fraction === null ? "" : `, ${Math.round(fraction * 100)} percent`}
           </button>
-          <Result key={peeking.id} shot={peeking} stale={false} />
+          <Result key={peeking.id} shot={peeking} stale={peeking.photo.docRev !== docRev && booth.scene.part !== null} />
         </>
       ) : progress !== null ? (
         <div className="photo-body">

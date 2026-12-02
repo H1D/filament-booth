@@ -4,13 +4,12 @@ import {
 } from "../document";
 import { applyOpticsPreset, type Edit } from "../edits";
 import type { BeadMesh } from "../print";
-import { defaultFStopForPart } from "../scene";
 import { ASPECT_PRESETS, OPTICS_PRESETS } from "../presets";
 import { Fold, Group, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
 import { linear, logarithmic } from "./mappings";
 import { useDoc, useEdit, useHost, usePhotoSession, useScene } from "./hooks";
 import { Icon } from "./icons";
-import { DEFAULTS, QUALITY_LEVELS, formatDuration, isSame, restoreOf, titleCase } from "./model";
+import { DEFAULTS, QUALITY_LEVELS, formatDuration, isSame, keepFramed, restoreOf, titleCase } from "./model";
 
 const TURNTABLE = linear(BOUNDS.turntableDeg);
 const LONG_EDGE = linear(BOUNDS.longEdgePx);
@@ -63,18 +62,9 @@ function applyAspect(label: string, current: Aspect): Aspect {
   return current.w > current.h ? { w: long, h: short } : { w: short, h: long };
 }
 
-/**
- * A change of the frame's shape. An aperture left at the part's default follows the frame, as opening
- * the part set it; one chosen by hand stays.
- */
+/** A change of the frame's shape; a framed camera stays framed, so the part still fits the new frame. */
 function reshape(next: (a: Aspect) => Aspect, mesh: BeadMesh | null): Edit {
-  return (d) => {
-    const before = d.output.aspect;
-    d.output.aspect = next(before);
-    if (mesh !== null && d.camera.fStop === defaultFStopForPart(mesh, d.camera.focalMm, before)) {
-      d.camera.fStop = defaultFStopForPart(mesh, d.camera.focalMm, d.output.aspect);
-    }
-  };
+  return keepFramed(mesh, (d) => { d.output.aspect = next(d.output.aspect); });
 }
 
 const orientation = (a: Aspect): string => (a.w === a.h ? "square" : a.w > a.h ? "landscape" : "portrait");
@@ -158,17 +148,17 @@ export function PhotoPanel() {
           hint="Cleans leftover noise from the finished photo, so fewer samples look clean."
           onChange={(on) => { edit((d) => { d.output.denoise = on; }); }} />
         <Select label="Contrast" value={output.viewTransform.look} options={CONTRASTS}
-          hint="The AgX contrast curve used to develop the photo."
+          hint="How punchy the shadows and highlights are. None keeps the photo as rendered."
           onChange={(look) => { edit((d) => { d.output.viewTransform = { kind: "agx", look }; }); }} />
-        <Scope name="Lens and film">
-          <Group title="Lens and film">
+        <Scope name="Film character">
+          <Group title="Film character">
             <Select label="Profile" value={opticsPresetOf(output.optics) ?? ""} options={OPTICS_OPTIONS}
               hint="Copies a camera's subtle lens and sensor flaws into the sliders below. Clean adds none."
               onChange={(id) => {
               const custom = opticsPresetOf(output.optics) === null;
               const undo = restoreOf(booth.doc, ["output.optics"]);
               edit(applyOpticsPreset(id));
-              if (custom) ui.toast(`Switched to the ${OPTICS_PRESETS[id].label} profile. It replaced your own lens and film sliders.`, () => { edit(undo); });
+              if (custom) ui.toast(`Switched to the ${OPTICS_PRESETS[id].label} profile. It replaced your own film character sliders.`, () => { edit(undo); });
             }} />
             <Slider label="Grain" mapping={OPTICS} value={output.optics.grain} defaultValue={DEFAULTS.output.optics.grain}
               hint="Sensor grain, strongest in the shadows."

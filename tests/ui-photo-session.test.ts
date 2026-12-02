@@ -168,6 +168,17 @@ describe("PhotoSession", () => {
     expect([...s.byScene].map(([id, p]) => [id, p.fileName])).toEqual([["a", "part_2.png"], ["b", "part_3.png"]]);
   });
 
+  test("a scene removed while it waits in the queue leaves it, and the rest still run", () => {
+    const runs: ScriptedRun[] = [];
+    const started: (string | undefined)[] = [];
+    const session = new PhotoSession((id) => { started.push(id); const r = new ScriptedRun(); runs.push(r); return r; }, { create: () => "u", revoke: () => {} });
+    session.takeAll(["a", "b", "c"]);
+    session.keepQueued(["a", "c"]);
+    expect(session.state.get()).toMatchObject({ queued: ["c"], batchSize: 2 });
+    runs[0].emit({ state: "done", photo: photo(1) });
+    expect(started).toEqual(["a", "c"]);
+  });
+
   test("takeAll photographs each scene in turn, and a failure moves on", () => {
     const runs: ScriptedRun[] = [];
     const started: (string | undefined)[] = [];

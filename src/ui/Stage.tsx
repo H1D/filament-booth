@@ -1,11 +1,10 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { deg, m } from "../document";
-import { LOOK_PRESETS } from "../presets";
 import { framePart } from "../scene";
 import { describeError, useDoc, useEdit, useHost, usePhotoSession, usePrint, useScene, useUi } from "./hooks";
 import { Icon } from "./icons";
 import { sourceName, stageLabel } from "./model";
-import { SAMPLE, TURN_STEP, lastInput, turnedBy } from "./stage-actions";
+import { SAMPLE, TURN_STEP, coarse, lastInput, turnedBy } from "./stage-actions";
 import { ACCEPTED_FILES } from "./TopBar";
 
 const TOAST_MS = 10000;
@@ -124,7 +123,7 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the preview is operated with the arrow keys, as its description says. */}
       {/* data-pointer marks focus that came from a click, so the keyboard hint and ring show only for the keyboard. */}
       <div className="canvas-slot" ref={slot} tabIndex={hasPart ? 0 : -1} role="group" aria-roledescription="3D preview"
-        aria-label="Preview. Arrow keys orbit, plus and minus zoom, F frames the part." onKeyDown={(e) => { delete e.currentTarget.dataset.pointer; onPreviewKey(e); }}
+        aria-label="Preview. Arrow keys move the camera, plus and minus zoom, F frames the part." onKeyDown={(e) => { delete e.currentTarget.dataset.pointer; onPreviewKey(e); }}
         onPointerDown={(e) => { e.currentTarget.dataset.pointer = ""; }}
         onBlur={(e) => { delete e.currentTarget.dataset.pointer; }} />
       <p className="sr-only" role="status">{said}</p>
@@ -188,7 +187,13 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
             </button>
           </div>
         ) : null}
-        {state.focusTool ? <div className="pill" role="status">Click the part to focus on a point. Escape cancels.</div> : null}
+        {state.focusTool ? (
+          // A finger has no Escape key, so the tool has its own Cancel here, by the part.
+          <div className="pill focus-pill">
+            <span>{coarse() ? "Tap the part to focus on a point." : "Click the part to focus on a point. Escape cancels."}</span>
+            <button type="button" className="btn quiet" onClick={() => { ui.setFocusTool(false); }}>Cancel</button>
+          </div>
+        ) : null}
         {state.notice === null ? null : (
           <div className="banner notice" role="status">
             <p>{state.notice}</p>
@@ -204,10 +209,10 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
         <div className="stage-dock">
           {/* The preview cannot show how dark these looks come out; said where the person is looking. */}
           {doc.lookBase === "dark" || doc.lookBase === "rim" || doc.lookBase === "raking"
-            ? <p className="view-hint look-note">The photo comes out darker than this preview with the {LOOK_PRESETS[doc.lookBase].label} look.</p> : null}
+            ? <p className="view-hint look-note">The photo comes out darker than this preview.</p> : null}
           <p className="view-hint" aria-hidden="true">
-            <span className="for-mouse">Drag to move the camera around · Scroll to zoom · Turn spins the part</span>
-            <span className="for-touch">Drag to look around · Pinch to zoom · Turn spins the part</span>
+            <span className="for-mouse">Drag to move the camera, down to look from above · Scroll to zoom · Turn spins the part</span>
+            <span className="for-touch">Drag to turn the view · Pinch to zoom · Turn spins the part</span>
             <span className="for-keys">Arrow keys move the camera · + and − zoom · F frames the part</span>
           </p>
           <div className="turn">
@@ -280,7 +285,9 @@ function Toast() {
   const hadFocus = useRef(false);
   useEffect(() => {
     const lost = document.activeElement === null || document.activeElement === document.body;
-    if (toast?.restore && (toast.take || lost)) undo.current?.focus();
+    // A message after a key press takes focus to its Undo (also when the pressed button went away with
+    // what it removed); after a click focus stays where the person left it.
+    if (toast?.restore && lastInput() === "keyboard" && (toast.take || lost)) undo.current?.focus();
     else if (toast !== null && lost && hadFocus.current) box.current?.querySelector<HTMLButtonElement>("button")?.focus();
   }, [toast]);
   // The words go into a status region that is always there, so a screen reader hears each new message;
@@ -313,7 +320,7 @@ function Toast() {
     <div ref={box} className="pill toast"
       onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); done(); } }}
       onPointerEnter={() => { setHeld(true); }} onPointerLeave={() => { setHeld(false); }}
-      onFocus={(e) => { setHeld(true); hadFocus.current = true; if (!box.current?.contains(e.relatedTarget)) cameFrom.current = e.relatedTarget; }}
+      onFocus={(e) => { setHeld(lastInput() === "keyboard"); hadFocus.current = true; if (!box.current?.contains(e.relatedTarget)) cameFrom.current = e.relatedTarget; }}
       onBlur={(e) => { if (!box.current?.contains(e.relatedTarget)) { setHeld(false); if (e.relatedTarget !== null) hadFocus.current = false; } }}>
       <span id={message}>{toast.text}</span>
       {restore !== null ? (

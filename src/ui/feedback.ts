@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { use, useEffect, useState } from "react";
+import { SceneKeyContext } from "./hooks";
 
 const FEEDBACK_MS = 5000;
 
@@ -16,17 +17,19 @@ export type SetFeedback = (text: string | null, options?: FeedbackOptions) => vo
  * under the field and announced. A note about a value that was taken fades
  * after a few seconds; a sticky error stays. Either goes as soon as the value
  * it was about has changed some other way, so a note never describes a value
- * that is no longer there. Null shows nothing.
+ * that is no longer there. Null shows nothing. It belongs to its scene and to
+ * its section as it was: another scene, or a section Reset, starts clean.
  */
 export function useFeedback(current: unknown): [string | null, SetFeedback] {
-  const [state, setState] = useState<{ text: string; sticky: boolean; about: unknown; hasAbout: boolean } | null>(null);
+  const scene = use(SceneKeyContext);
+  const [state, setState] = useState<{ text: string; sticky: boolean; about: unknown; hasAbout: boolean; scene: string } | null>(null);
   useEffect(() => {
     if (state === null || state.sticky) return;
     const timer = setTimeout(() => { setState(null); }, FEEDBACK_MS);
     return () => { clearTimeout(timer); };
   }, [state]);
-  const shown = state !== null && (!state.hasAbout || Object.is(state.about, current)) ? state.text : null;
+  const shown = state !== null && state.scene === scene && (!state.hasAbout || Object.is(state.about, current)) ? state.text : null;
   return [shown, (text, options = {}) => {
-    setState(text === null ? null : { text, sticky: options.sticky ?? false, about: options.about, hasAbout: "about" in options });
+    setState(text === null ? null : { text, sticky: options.sticky ?? false, about: options.about, hasAbout: "about" in options, scene });
   }];
 }

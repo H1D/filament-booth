@@ -38,8 +38,10 @@ export function stepHistory(booth: Booth, ui: Ui, way: "undo" | "redo"): void {
   if (way === "undo") booth.undo(); else booth.redo();
   const places = booth.scenes !== scenes ? ["Scenes", ...placesOf(doc, booth.doc)] : placesOf(doc, booth.doc);
   const verb = way === "undo" ? "Undid" : "Redid";
-  // A change of look is named by the look, not by the several sections it rewrote.
-  if (doc.lookBase !== booth.doc.lookBase && booth.activeSceneId === scene) {
+  // A change of look is named by the look, not by the several sections it rewrote; a wider change that
+  // also moved the look (Reset everything, an import) is not a switch of look.
+  const LOOK_PLACES = ["Look", "Lights", "Backdrop paper and environment"];
+  if (doc.lookBase !== booth.doc.lookBase && booth.activeSceneId === scene && places.every((p) => LOOK_PLACES.includes(p))) {
     const name = (id: LookId | null) => (id === null ? "your own setup" : LOOK_PRESETS[id].label);
     ui.toast(way === "undo"
       ? `Undid the switch to ${name(doc.lookBase)}. Back to ${name(booth.doc.lookBase)}.`

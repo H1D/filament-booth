@@ -21,3 +21,13 @@ test("Undo of a change in one section names that section", () => {
   stepHistory(booth, ui, "undo");
   expect(ui.state.get().toast?.text).toBe("Undid a change in Photo settings.");
 });
+
+test("Undo of a change wider than a look (Reset everything) is not called a switch of look", () => {
+  const { booth } = boothWith();
+  const ui = new Ui();
+  booth.update(applyLook("dark"));
+  booth.update((d) => { d.output.samples = 128; d.filament.gloss = 0.9; });
+  booth.update((d) => { d.lookBase = "studio"; d.output.samples = 32; d.filament.gloss = 0.5; });
+  stepHistory(booth, ui, "undo");
+  expect(ui.state.get().toast?.text).not.toMatch(/switch/);
+});

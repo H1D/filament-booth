@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import { Disclosure } from "./disclosure";
-import { useDoc, useEdit, useFilamentModified, useHost, usePrint } from "./hooks";
+import { SceneKeyContext, useDoc, useEdit, useFilamentModified, useHost, usePrint } from "./hooks";
 import { Icon } from "./icons";
 import { SECTION_PATHS, SECTION_TITLES, restoreOf, sectionState, type SectionId } from "./model";
 
@@ -18,6 +18,10 @@ export function Section({ id, open, children }: { id: SectionId; open?: boolean;
   const { booth, ui } = useHost();
   const { modified, reset } = sectionState(id, { doc, print, filamentModified });
   const title = SECTION_TITLES[id];
+  // Each Reset starts the section's fields clean: typing or an error left in a box goes with it,
+  // even where the value was already the default. Fields key their drafts on this.
+  const outer = use(SceneKeyContext);
+  const [resets, setResets] = useState(0);
 
   return (
     <Disclosure className="section" open={open} heading="h2" bodyClassName="section-body"
@@ -31,6 +35,7 @@ export function Section({ id, open, children }: { id: SectionId; open?: boolean;
           onClick={() => {
             const undo = restoreOf(booth.doc, SECTION_PATHS[id]);
             edit(reset);
+            setResets((n) => n + 1);
             ui.toast(id === "look" ? "Reset the backdrop to the look's own."
               : id === "lights" ? "Reset the lights to the look's."
                 : id === "world" ? "Reset the backdrop paper and environment to the look's."
@@ -40,7 +45,7 @@ export function Section({ id, open, children }: { id: SectionId; open?: boolean;
           <Icon name="reset" /><span>Reset</span>
         </button>
       ) : null}>
-      {children}
+      <SceneKeyContext value={`${outer}#${resets}`}>{children}</SceneKeyContext>
     </Disclosure>
   );
 }

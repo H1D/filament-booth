@@ -2,8 +2,8 @@ import { describe, expect, test } from "vitest";
 import { deg, m, mm, watts } from "../src/document";
 import { applyFilamentPreset, applyLook, patchLight, setFocal } from "../src/edits";
 import type { BeadMesh, LoadedPrint, PrintSource, PrintState, SlicedPrint } from "../src/print";
-import { DEFAULTS, SECTION_IDS, formatDuration, isSame, lookLight, printSource, sectionState, slicingEditable, sourceName, stageLabel, titleCase, type SectionId, SECTION_PATHS, restoreOf } from "../src/ui/model";
-import { defaultFStopForPart } from "../src/scene";
+import { DEFAULTS, SECTION_IDS, isFramed, keepFramed, formatDuration, isSame, lookLight, printSource, sectionState, slicingEditable, sourceName, stageLabel, titleCase, type SectionId, SECTION_PATHS, restoreOf } from "../src/ui/model";
+import { defaultFStopForPart, framePart } from "../src/scene";
 import { boothWith } from "./ui-fixtures";
 
 const stl: PrintSource = { kind: "stl", file: new File([], "bracket.stl"), fileHash: "x" };
@@ -95,12 +95,30 @@ describe("section state", () => {
     expect(booth.doc.camera.distance).toBeCloseTo((wide * 85) / 35, 9);
   });
 
+  test("a lens or shape change keeps a framed camera framed, and a zoom marks the camera", () => {
+    const { booth } = boothWith();
+    const part = loaded(stl, "booth");
+    const open: PrintState = { status: "ready", loaded: part };
+    booth.update((d) => { Object.assign(d.camera, framePart(part.mesh, d.camera, d.output.aspect)); });
+    expect(isFramed(part.mesh, booth.doc.camera, booth.doc.output.aspect)).toBe(true);
+    booth.update(keepFramed(part.mesh, setFocal(35)));
+    expect(isFramed(part.mesh, booth.doc.camera, booth.doc.output.aspect)).toBe(true);
+    booth.update(keepFramed(part.mesh, (d) => { d.output.aspect = { w: 16, h: 9 }; }));
+    expect(isFramed(part.mesh, booth.doc.camera, booth.doc.output.aspect)).toBe(true);
+    booth.update(keepFramed(part.mesh, setFocal(DEFAULTS.camera.focalMm)));
+    booth.update((d) => { d.output.aspect = { ...DEFAULTS.output.aspect }; Object.assign(d.camera, framePart(part.mesh, d.camera, d.output.aspect)); });
+    expect(stateOf(booth, open, "camera").modified).toBe(false);
+    booth.update((d) => { d.camera.distance = m(d.camera.distance * 1.3); });
+    expect(stateOf(booth, open, "camera").modified).toBe(true);
+  });
+
   test("with a part open, the camera baseline f-stop is the part's dynamic f-stop", () => {
     const { booth } = boothWith();
     const part = loaded(stl, "booth");
     const open: PrintState = { status: "ready", loaded: part };
     const expected = defaultFStopForPart(part.mesh, DEFAULTS.camera.focalMm, DEFAULTS.output.aspect);
-    booth.update((d) => { d.camera.fStop = expected; });
+    // Framed as opening the part frames it, at the part's own aperture.
+    booth.update((d) => { Object.assign(d.camera, framePart(part.mesh, d.camera, d.output.aspect)); d.camera.fStop = expected; });
     expect(stateOf(booth, open, "camera").modified).toBe(false);
     booth.update((d) => { d.camera.fStop = 4; });
     const marked = stateOf(booth, open, "camera");

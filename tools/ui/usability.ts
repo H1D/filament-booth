@@ -117,6 +117,22 @@
  *   - keyboard-reach arrows along a toolbar (one Tab stop, arrow keys inside) to the section's button, as a
  *     person does; before, only a row of separate Tab stops was followed. Where a jump puts focus is looked
  *     at before the next Tab (it may land on a control in the section, not on its header).
+ *
+ * VERSION 8 (after the round 7 council, before any round 8 change; round 7 was scored again with it):
+ *   - fixed: controls inside a 1 px clipped wrapper (the skip toolbar's buttons) counted as on screen in
+ *     the decision time, targets and load; escape-in-card looked for the wrong banner words and scored a
+ *     missed setup as nothing to test; the preview read as wordless though its hint is on it.
+ *   - fourteen more checks: peek-reset (a looked-at photo does not take over the next one; Back keeps
+ *     focus), queue-prune (Render all survives a removed scene), camera-scope (zoom marks the camera; a lens
+ *     chip keeps Distance at its default; Reset Photo settings after a shape leaves the camera unmarked),
+ *     field-errors (an error stays with its scene and goes with a Reset), toast-mouse (a message after a
+ *     click neither takes focus nor stays up), undo-wide (Undo of Reset everything is not a look switch),
+ *     reapply-look (a changed look put back in one step), skip-escape, focus-touch (Tap words and a Cancel
+ *     on the preview), switch-words (a switch's name carries the state word it shows), file-names, prop-clear
+ *     (a new prop beside the part), back-to-photo (keys from deep in the rail to a photo) and look-words.
+ *   - (round 8) fixed: the focus tool was read from any [data-focus-tool], which the stand-in canvas always
+ *     carries ("false"), so escape-order and focus-touch saw it on; clear-and-state found its switch by a
+ *     name that changes with the state it switches (now it holds the element).
  * Writes report.json, report.md and screenshots to tools/ui/out/usability/<label>/.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -443,6 +459,10 @@ async function visibleControls(page: Page): Promise<number> {
       if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) continue;
+      // v8: a control inside a 1 px clipped wrapper (skip links until focused) is not on screen.
+      let clipped = false;
+      for (let a = el.parentElement; a !== null; a = a.parentElement) { const b = a.getBoundingClientRect(); if ((b.width <= 1 || b.height <= 1) && getComputedStyle(a).overflow !== "visible") { clipped = true; break; } }
+      if (clipped) continue;
       if (r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) continue;
       n++;
     }
@@ -478,6 +498,8 @@ async function scentText(el: Locator): Promise<{ text: string; icon: boolean }> 
     if (wrap !== null && wrap !== e) parts.push(seen(wrap));
     if (e instanceof HTMLInputElement && e.labels) for (const l of e.labels) parts.push(seen(l));
     if (e instanceof HTMLInputElement && (e.type === "text" || e.type === "range")) parts.push(e.value);
+    // v8: the preview has no words of its own; a person reads the hint on it.
+    if (e.matches(".canvas-slot")) parts.push(seen(e.closest(".stage")?.querySelector(".stage-dock") ?? null));
     const text = parts.join(" ").trim();
     if (text.replace(/[^a-z0-9]/gi, "") !== "") return { text: text.toLowerCase(), icon: false };
     const names = [e.getAttribute("aria-label") ?? "", ...[...e.querySelectorAll("input[aria-label]")].map((i) => i.getAttribute("aria-label") ?? "")];
@@ -690,6 +712,10 @@ async function targetSizes(page: Page, min: number): Promise<{ share: number; sm
       const r = shown.getBoundingClientRect();
       // Visually hidden controls (1 px skip links until focused) are not targets anyone aims at.
       if (r.width <= 1 || r.height <= 1) continue;
+      // v8: nor are controls inside a 1 px clipped wrapper.
+      let clipped = false;
+      for (let a = shown.parentElement; a !== null; a = a.parentElement) { const b = a.getBoundingClientRect(); if ((b.width <= 1 || b.height <= 1) && getComputedStyle(a).overflow !== "visible") { clipped = true; break; } }
+      if (clipped) continue;
       total++;
       if (Math.min(r.width, r.height) < min) {
         const name = el.getAttribute("aria-label") ?? el.textContent?.trim().slice(0, 30) ?? el.tagName;
@@ -983,6 +1009,10 @@ async function checkLoad(): Promise<Check> {
         if (el instanceof HTMLInputElement && el.type === "text" && el.closest(".slider") !== null) continue;
         // Visually hidden controls (skip links until focused) are not on show.
         if (r.width <= 1 || r.height <= 1) continue;
+        // v8: nor are controls inside a 1 px clipped wrapper.
+        let clipped = false;
+        for (let a = el.parentElement; a !== null; a = a.parentElement) { const b = a.getBoundingClientRect(); if ((b.width <= 1 || b.height <= 1) && getComputedStyle(a).overflow !== "visible") { clipped = true; break; } }
+        if (clipped) continue;
         count++;
       }
       return count;
@@ -2137,7 +2167,7 @@ async function checkEscapeOrder(): Promise<Check> {
       await edge.fill("2000");
       await page.keyboard.press("Escape");
       await page.waitForTimeout(150);
-      const toolOn = await page.evaluate(() => document.querySelector("[data-focus-tool]") !== null);
+      const toolOn = await page.evaluate(() => document.querySelector(".stage[data-focus-tool]") !== null);
       const box = await edge.inputValue();
       if (toolOn && box !== "2000") { got++; notes.push("Escape drops the typing and leaves the focus tool on"); } else notes.push(`Escape: focus tool still on ${toolOn}, box reads ${box}`);
       await page.keyboard.press("Escape");
@@ -2169,7 +2199,7 @@ async function checkClearAndState(): Promise<Check> {
       const stuck = (await visibleLines(page)).some((l) => /is not a number/.test(l));
       if (!stuck) { got++; notes.push("an emptied box loses its error"); } else notes.push("an emptied box keeps its error");
     }
-    const sw = await openUntilVisible(page, { role: "switch", name: /^Top softbox(: On)?$/ });
+    const sw = await openUntilVisible(page, { role: "switch", name: /^Top softbox(: On)?$/ }).then((l) => l?.elementHandle() ?? null);
     if (sw !== null) {
       of++;
       await sw.evaluate((e) => { (e as HTMLInputElement).click(); });
@@ -2429,8 +2459,8 @@ async function checkEscapeInCard(): Promise<Check> {
     await page.waitForTimeout(200);
     const toast = await page.locator(".toast").isVisible().catch(() => false);
     const inCard = await page.evaluate(() => document.querySelector(".photo-card")?.contains(document.activeElement) ?? false);
+    of++;
     if (toast && inCard) {
-      of++;
       await page.keyboard.press("Escape");
       await page.waitForTimeout(150);
       if (!(await cardShown())) { got++; notes.push("Escape in the card closes the card, though a message is up"); } else notes.push("Escape in the card takes the message first; the card stays");
@@ -2442,9 +2472,10 @@ async function checkEscapeInCard(): Promise<Check> {
     await page.evaluate(async () => { await window.booth.open(new File(["hello"], "notes.txt")).catch(() => {}); });
     await page.waitForTimeout(300);
     await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
-    const banner = () => page.getByText(/Could not open/).first().isVisible().catch(() => false);
+    // v8: with a part open the banner says "That did not work."; and a setup that misses scores 0, not nothing.
+    const banner = () => page.locator(".stage .banner[role=alert]").first().isVisible().catch(() => false);
+    of++;
     if (await banner() && await cardShown()) {
-      of++;
       await page.keyboard.press("Escape");
       await page.waitForTimeout(150);
       if (!(await banner()) && await cardShown()) { got++; notes.push("Escape takes an error banner before the card"); } else notes.push(`Escape: banner gone ${!(await banner())}, card up ${await cardShown()}`);
@@ -2705,6 +2736,436 @@ async function checkTrayLive(): Promise<Check> {
   }
 }
 
+
+// ---- version 8 checks ------------------------------------------------------------------
+
+/** A finished photo looked at while another rendered does not take over the next photo; Back keeps focus. */
+async function checkPeekReset(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  try {
+    await loadPart(page);
+    const take = page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO });
+    await take.click();
+    await page.getByRole("button", { name: /^Save/ }).first().waitFor({ timeout: 15000 });
+    await take.click();
+    await page.waitForTimeout(150);
+    const thumb = page.locator(".photo-card .thumbs button").first();
+    of++;
+    if (await thumb.count() > 0) {
+      await thumb.click();
+      await page.waitForTimeout(150);
+      const back = page.locator(".photo-card").getByRole("button", { name: /back to the photo|in progress/i }).first();
+      if (await back.count() > 0 && await back.isVisible()) {
+        await back.focus();
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(150);
+        const ok = await page.evaluate(() => document.activeElement !== null && document.activeElement !== document.body && document.activeElement.checkVisibility());
+        if (ok) { got++; notes.push("Back to the photo in progress keeps focus"); } else notes.push("Back to the photo in progress drops focus to the page");
+        await thumb.click();
+      } else notes.push("no way back to the photo in progress");
+    } else notes.push("no tray while a photo renders");
+    // Let the second photo finish while the first is looked at, then take a third.
+    await page.waitForFunction(() => document.querySelectorAll(".photo-card .thumbs button").length >= 2, undefined, { timeout: 15000 });
+    await take.click();
+    await page.waitForTimeout(200);
+    of++;
+    const progress = await page.locator(".photo-card progress").isVisible().catch(() => false);
+    if (progress) { got++; notes.push("a new photo shows its own progress"); } else notes.push("a new photo opens on an old one");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "peek-reset", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** Removing a scene waiting in Render all's queue leaves the rest of the queue to finish. */
+async function checkQueuePrune(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { window.booth.addScene(); window.booth.addScene(); });
+    await page.waitForTimeout(150);
+    await page.getByRole("button", { name: /^Render all/ }).click();
+    await page.waitForTimeout(200);
+    await page.evaluate(() => { const last = window.booth.scenes[window.booth.scenes.length - 1]; if (last) window.booth.removeScene(last.id); });
+    await page.waitForFunction(() => {
+      const card = document.querySelector(".photo-card");
+      return card !== null && (card.getAttribute("data-phase") === "failed" || (card.getAttribute("data-phase") === "idle" && document.querySelectorAll(".photo-card .thumbs button").length >= 2));
+    }, undefined, { timeout: 20000 });
+    const failed = await page.locator(".photo-card").getAttribute("data-phase") === "failed";
+    const text = failed ? (await page.locator(".photo-card").innerText()).split("\n").find((l) => /failed/i.test(l)) ?? "" : "";
+    return { id: "queue-prune", score: failed ? 0 : 1, detail: failed ? `the queue fails on the removed scene: ${text}` : "the queue skips the removed scene and finishes" };
+  } catch (e) {
+    return { id: "queue-prune", score: 0, detail: errorText(e) };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** Camera and lens: a zoom marks it; a lens chip leaves Distance at its own default; Reset of Photo settings after a shape change leaves the camera unmarked. */
+async function checkCameraScope(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  try {
+    await loadSample(page);
+    of++;
+    await (await openUntilVisible(page, { role: "radio", name: "16:9", exact: true }))?.click();
+    await (await openUntilVisible(page, { role: "radio", name: "High", exact: true }))?.click();
+    await page.waitForTimeout(100);
+    if (await resetShows(page, "photo")) {
+      await headerReset(page, "photo").first().click();
+      await page.waitForTimeout(100);
+      if (!(await resetShows(page, "camera"))) { got++; notes.push("Reset Photo settings after a new shape leaves Camera and lens unmarked"); } else notes.push("Reset Photo settings after a new shape marks Camera and lens");
+    } else notes.push("no Reset on Photo settings");
+    await ensureOpen(page, "Camera and lens");
+    of++;
+    const fifty = await visibleOne(page, { role: "radio", name: /^50\b/ });
+    if (fifty !== null) {
+      await fifty.click();
+      await page.waitForTimeout(100);
+      const stray = await page.locator('[data-section="camera"]').getByRole("button", { name: /^Reset Distance/ }).count();
+      if (stray === 0) { got++; notes.push("a lens chip keeps the framing, so Distance has nothing to reset"); } else notes.push("a lens chip leaves Distance off its own default");
+      await (await visibleOne(page, { role: "radio", name: /^85\b/ }))?.click();
+    } else notes.push("no 50 mm chip");
+    await page.waitForTimeout(100);
+    of++;
+    // The stand-in viewport has no wheel zoom; the preview's own minus key zooms out through the app.
+    const preview = page.getByRole("group", { name: /^Preview/ });
+    await preview.focus();
+    for (let i = 0; i < 3; i++) await page.keyboard.press("-");
+    await page.waitForTimeout(250);
+    if (await resetShows(page, "camera")) { got++; notes.push("zooming the preview marks Camera and lens"); } else notes.push("zooming the preview leaves Camera and lens unmarked");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "camera-scope", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** A refused value's error belongs to its scene and goes with a section Reset. */
+async function checkFieldErrors(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  const refused = async () => (await visibleLines(page)).some((l) => /is not a (number|colour)/.test(l));
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { window.booth.addScene(); });
+    await page.waitForTimeout(150);
+    const edge = await openUntilVisible(page, { role: "textbox", name: /^Long edge value/ });
+    if (edge !== null) {
+      await edge.fill("abc");
+      await edge.press("Enter");
+      await page.waitForTimeout(100);
+      of++;
+      await page.locator(".scenes button").first().click();
+      await page.waitForTimeout(150);
+      if (!(await refused())) { got++; notes.push("an error stays with its scene"); } else notes.push("an error follows to another scene");
+    }
+    const colour = await openUntilVisible(page, { role: "textbox", name: "Filament: Colour hex", exact: true });
+    if (colour !== null) {
+      await colour.fill("banana");
+      await colour.press("Enter");
+      await page.waitForTimeout(100);
+      // The filament itself may be untouched: Reset is offered once anything in it changed.
+      await page.evaluate(() => { window.booth.update((d) => { d.filament.bed = "smooth"; }); });
+      await page.waitForTimeout(100);
+      if (await resetShows(page, "filament")) {
+        of++;
+        await headerReset(page, "filament").first().click();
+        await page.waitForTimeout(150);
+        if (!(await refused())) { got++; notes.push("a section Reset clears refused typing"); } else notes.push("refused typing outlives a section Reset");
+      } else notes.push("no Reset on Filament");
+    }
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "field-errors", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** A message after a mouse click goes on its own: it does not take focus and hold itself up. */
+async function checkToastMouse(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await (await openUntilVisible(page, { role: "radio", name: "High", exact: true }))?.click();
+    await page.waitForTimeout(100);
+    await headerReset(page, "photo").first().click();
+    await page.mouse.move(10, 400);
+    await page.waitForTimeout(200);
+    const inToast = await page.evaluate(() => document.querySelector(".toast")?.contains(document.activeElement) ?? false);
+    await page.waitForTimeout(10600);
+    const still = await page.locator(".toast").isVisible().catch(() => false);
+    const score = (inToast ? 0 : 0.5) + (still ? 0 : 0.5);
+    return { id: "toast-mouse", score, detail: `after a click, focus ${inToast ? "moved into" : "stayed out of"} the message, and it ${still ? "is still up after 10.6 s" : "went by itself"}` };
+  } catch (e) {
+    return { id: "toast-mouse", score: 0, detail: errorText(e) };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** Undo of Reset everything is not reported as a change of look. */
+async function checkUndoWide(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await (await visibleOne(page, { role: "radio", name: "Dark", exact: true }))?.click();
+    await page.evaluate(() => { window.booth.update((d) => { d.output.samples = 128; d.filament.gloss = 0.9; }); });
+    const reset = await openUntilVisible(page, { role: "button", name: /^Reset everything/ });
+    if (reset === null) return { id: "undo-wide", score: 0, detail: "no Reset everything" };
+    await reset.click();
+    await page.locator("dialog[open]").getByRole("button", { name: /^Reset/ }).last().click();
+    await page.waitForTimeout(150);
+    await page.locator("body").press("Control+z");
+    await page.waitForTimeout(200);
+    const said = (await page.locator(".toast").innerText().catch(() => "")).split("\n")[0] ?? "";
+    const ok = !/switch to/i.test(said);
+    return { id: "undo-wide", score: ok ? 1 : 0, detail: `Undo of Reset everything says "${said}"` };
+  } catch (e) {
+    return { id: "undo-wide", score: 0, detail: errorText(e) };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** A changed look can be put back as it was in one step, from the Look section. */
+async function checkReapplyLook(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { window.booth.update((d) => { const t = d.studio.lights.find((l) => l.id === "top"); if (t?.kind === "area") t.powerW = 40 as typeof t.powerW; }); });
+    await page.waitForTimeout(100);
+    const look = page.locator('[data-section="look"]');
+    await look.getByRole("radio", { name: "Studio", exact: true }).evaluate((e) => { (e.closest("label") as HTMLElement | null)?.click(); });
+    await page.waitForTimeout(100);
+    let back = await page.evaluate(() => !window.booth.lookModified);
+    if (!back) {
+      const button = look.getByRole("button", { name: /reapply|put back|restore/i }).first();
+      if (await button.count() > 0 && await button.isVisible()) { await button.click(); await page.waitForTimeout(100); back = await page.evaluate(() => !window.booth.lookModified); }
+    }
+    return { id: "reapply-look", score: back ? 1 : 0, detail: back ? "a changed look is put back in one step from Look" : "no one-step way to put the current look back" };
+  } catch (e) {
+    return { id: "reapply-look", score: 0, detail: errorText(e) };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** Escape leaves the skip toolbar, and coming back starts at its first section. */
+async function checkSkipEscape(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0, of = 0;
+  try {
+    await loadPart(page);
+    const first = page.locator(".skip-links button").first();
+    if (await first.count() === 0) return { id: "skip-escape", score: 1, detail: "no skip toolbar" };
+    await first.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    of++;
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+    const shown = await page.evaluate(() => { const b = document.querySelector(".skip-links")?.getBoundingClientRect(); return b !== undefined && b.height > 2; });
+    if (!shown) { got++; notes.push("Escape puts the toolbar away"); } else notes.push("Escape leaves the toolbar over the rail");
+    of++;
+    await page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO }).focus();
+    for (let i = 0; i < 30; i++) {
+      await page.keyboard.press("Tab");
+      if (await page.evaluate(() => document.activeElement?.closest(".skip-links") !== null && document.activeElement?.closest(".skip-links") !== undefined)) break;
+    }
+    const at = await page.evaluate(() => document.activeElement?.textContent ?? "");
+    if (/look/i.test(at)) { got++; notes.push("coming back starts at Look"); } else notes.push(`coming back starts at "${at}"`);
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "skip-escape", score: of === 0 ? 0 : got / of, detail: notes.join("; ") };
+}
+
+/** On a touch screen the focus tool says Tap and has its own Cancel, since there is no Escape key. */
+async function checkFocusTouch(): Promise<Check> {
+  const tab = await openTab(PHONE);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    const tool = await openUntilVisible(page, { role: "button", name: /^Focus on part/ });
+    if (tool === null) return { id: "focus-touch", score: 0, detail: "no focus tool" };
+    await tool.tap();
+    await page.waitForTimeout(150);
+    const pill = await page.locator(".stage").innerText();
+    const tapWords = /tap/i.test(pill) && !/click the part/i.test(pill);
+    const cancel = page.locator(".stage").getByRole("button", { name: /cancel|stop|done/i }).first();
+    let cancelled = false;
+    if (await cancel.count() > 0 && await cancel.isVisible()) {
+      await cancel.tap();
+      await page.waitForTimeout(150);
+      cancelled = await page.evaluate(() => document.querySelector(".stage[data-focus-tool]") === null);
+    }
+    return { id: "focus-touch", score: (tapWords ? 0.5 : 0) + (cancelled ? 0.5 : 0), detail: `touch words ${tapWords}, a Cancel on the preview ${cancelled}` };
+  } catch (e) {
+    return { id: "focus-touch", score: 0, detail: errorText(e) };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** A switch that shows its state in words carries that word in its name (voice control says what it sees), and never the other one. */
+async function checkSwitchWords(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { window.booth.update((d) => { const t = d.studio.lights[0]; if (t) t.on = false; }); });
+    await page.waitForTimeout(100);
+    const r = await page.evaluate(() => {
+      let total = 0;
+      const bad: string[] = [];
+      for (const el of document.querySelectorAll<HTMLInputElement>("[role=switch]")) {
+        const label = el.closest("label");
+        if (label === null || !label.checkVisibility()) continue;
+        const shown = (label.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (!/^(on|off)$/i.test(shown)) continue;
+        total++;
+        const name = (el.getAttribute("aria-label") ?? "").toLowerCase();
+        if (!new RegExp(`\\b${shown.toLowerCase()}\\b`).test(name)) bad.push(`"${shown}" named "${el.getAttribute("aria-label")}"`);
+      }
+      return { total, bad };
+    });
+    return { id: "switch-words", score: r.total === 0 ? 1 : 1 - r.bad.length / r.total, detail: r.bad.length === 0 ? `${r.total} switches carry the state they show` : `named without the word they show: ${r.bad.slice(0, 4).join(", ")}` };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** Two photos never get one file name: not in the same minute, not in two scenes. */
+async function checkFileNames(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  const notes: string[] = [];
+  let got = 0;
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { window.booth.addScene(); });
+    await page.waitForTimeout(150);
+    await page.getByRole("button", { name: /^Render all/ }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".photo-card .thumbs button").length >= 2 && document.querySelector(".photo-card")?.getAttribute("data-phase") === "idle", undefined, { timeout: 20000 });
+    const names: string[] = [];
+    for (const thumb of await page.locator(".photo-card .thumbs button").all()) {
+      await thumb.click();
+      await page.waitForTimeout(100);
+      names.push(await page.locator(".photo-card img[alt^='Finished photo']").first().getAttribute("alt") ?? "");
+    }
+    const files = names.map((n) => n.replace(/^Finished photo,\s*/, ""));
+    if (new Set(files).size === files.length) { got++; notes.push(`distinct: ${files.join(", ")}`); } else notes.push(`the same name twice: ${files.join(", ")}`);
+    const scenes = await page.evaluate(() => window.booth.scenes.map((s) => s.name));
+    if (files.every((f, i) => f.includes(scenes[i]?.replace(/\s+/g, "") ?? "?") || f.toLowerCase().includes((scenes[i] ?? "?").toLowerCase()) || f.toLowerCase().includes((scenes[i] ?? "?").toLowerCase().replace(/\s+/g, "-")))) { got++; notes.push("each carries its scene's name"); } else notes.push("the scene is not in the file name");
+  } catch (e) {
+    notes.push(errorText(e));
+  } finally {
+    await tab.context.close();
+  }
+  return { id: "file-names", score: got / 2, detail: notes.join("; ") };
+}
+
+/** A new prop stands beside the part, not over it. */
+async function checkPropClear(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadSample(page);
+    const add = await openUntilVisible(page, { role: "button", name: /^Add prop/ });
+    if (add === null) return { id: "prop-clear", score: 0, detail: "no Add prop" };
+    await add.click();
+    await page.getByRole("button", { name: /^Cube/ }).first().click();
+    await page.waitForTimeout(150);
+    const r = await page.evaluate(() => {
+      const part = window.booth.scene.part?.mesh.bboxM;
+      const prop = window.booth.doc.props[window.booth.doc.props.length - 1];
+      if (part === undefined || prop === undefined) return null;
+      const half = [0, 1].map((k) => (prop.size[k]! * prop.scale[k]!) / 2);
+      // The part sits on the floor centred on the origin: its footprint is its bounding box less its centre.
+      const pw = [(part.max[0] - part.min[0]) / 2, (part.max[1] - part.min[1]) / 2];
+      const overlap = [0, 1].every((k) => Math.abs(prop.location[k]!) < half[k]! + pw[k]!);
+      return { overlap, at: prop.location.map((v) => v.toFixed(3)).join(", ") };
+    });
+    if (r === null) return { id: "prop-clear", score: 0, detail: "no prop or part" };
+    return { id: "prop-clear", score: r.overlap ? 0 : 1, detail: r.overlap ? `a new cube stands over the part (at ${r.at})` : `a new cube stands beside the part (at ${r.at})` };
+  } catch (e) {
+    return { id: "prop-clear", score: 0, detail: errorText(e) };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** From deep in the rail, the keys to take a photo: a shortcut named on the button, or Shift+Tab back to it. */
+async function checkBackToPhoto(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    const take = page.locator(".topbar").getByRole("button", { name: TAKE_PHOTO });
+    const keys = await take.getAttribute("aria-keyshortcuts");
+    const deep = await openUntilVisible(page, { role: "switch", name: /^Front/ }) ?? await openUntilVisible(page, { role: "button", name: /^Add prop/ });
+    if (deep === null) return { id: "back-to-photo", score: 0, detail: "nothing deep to start from" };
+    await deep.focus();
+    let presses: number | null = null;
+    if (keys !== null && keys.trim() !== "") {
+      await page.keyboard.press(keys.split(" ")[0]!.replace("Control", "Control"));
+      await page.waitForTimeout(300);
+      if (await page.locator(".photo-card").isVisible().catch(() => false)) presses = 1;
+    }
+    if (presses === null) {
+      for (let i = 1; i <= 80; i++) {
+        await page.keyboard.press("Shift+Tab");
+        if (await page.evaluate(() => document.activeElement?.matches(".topbar .photo") ?? false)) { presses = i + 1; break; }
+      }
+    }
+    const score = presses === null ? 0 : presses <= 3 ? 1 : presses >= 30 ? 0 : 1 - (presses - 3) / 27;
+    return { id: "back-to-photo", score, detail: presses === null ? "Take photo not reached" : `${presses} key presses from deep in the rail to a photo${keys ? ` (shortcut ${keys})` : ""}` };
+  } catch (e) {
+    return { id: "back-to-photo", score: 0, detail: errorText(e) };
+  } finally {
+    await tab.context.close();
+  }
+}
+
+/** A look's replacement note says what it replaced: only the lights, when only the lights were changed. */
+async function checkLookWords(): Promise<Check> {
+  const tab = await openTab(DESKTOP);
+  const { page } = tab;
+  try {
+    await loadPart(page);
+    await page.evaluate(() => { window.booth.update((d) => { const t = d.studio.lights.find((l) => l.id === "top"); if (t?.kind === "area") t.powerW = 40 as typeof t.powerW; }); });
+    await (await visibleOne(page, { role: "radio", name: "Dark", exact: true }))?.click();
+    await page.waitForTimeout(150);
+    const said = (await page.locator(".toast").innerText().catch(() => "")).split("\n")[0] ?? "";
+    const ok = /light/i.test(said) && !/backdrop/i.test(said);
+    return { id: "look-words", score: ok ? 1 : 0, detail: `after changing only a light: "${said}"` };
+  } catch (e) {
+    return { id: "look-words", score: 0, detail: errorText(e) };
+  } finally {
+    await tab.context.close();
+  }
+}
+
 // ---- run --------------------------------------------------------------------------
 
 const started = Date.now();
@@ -2790,6 +3251,20 @@ if (ONLY === null) {
   checks.push(await checkUndoSays());
   checks.push(await checkSwatches());
   checks.push(await checkTrayLive());
+  checks.push(await checkPeekReset());
+  checks.push(await checkQueuePrune());
+  checks.push(await checkCameraScope());
+  checks.push(await checkFieldErrors());
+  checks.push(await checkToastMouse());
+  checks.push(await checkUndoWide());
+  checks.push(await checkReapplyLook());
+  checks.push(await checkSkipEscape());
+  checks.push(await checkFocusTouch());
+  checks.push(await checkSwitchWords());
+  checks.push(await checkFileNames());
+  checks.push(await checkPropClear());
+  checks.push(await checkBackToPhoto());
+  checks.push(await checkLookWords());
 }
 
 for (const c of checks) console.log(`${c.id.padEnd(14)} ${(c.score * 10).toFixed(1)}  ${c.detail}`);

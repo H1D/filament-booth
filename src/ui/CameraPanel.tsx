@@ -6,8 +6,9 @@ import { Fold, Group, Note, Segmented, Slider, type Option } from "./controls";
 import { ladder, linear } from "./mappings";
 import { useDoc, useEdit, useHost, useScene, useUi } from "./hooks";
 import { Icon } from "./icons";
-import { DEFAULTS } from "./model";
+import { DEFAULTS, keepFramed } from "./model";
 import { PosePanel } from "./OutputPanels";
+import { coarse } from "./stage-actions";
 
 const FOCAL = linear(BOUNDS.focalMm);
 const AZIMUTH = linear(BOUNDS.azimuth);
@@ -35,11 +36,11 @@ export function CameraPanel() {
       <Group title="Lens">
         <Segmented label="Focal length (mm)" value={FOCAL_PRESETS_MM.some((v) => v === c.focalMm) ? String(c.focalMm) : null} options={FOCALS}
           hint="Short lenses show more around the part, long ones flatten it. The framing is kept."
-          onChange={(v) => { edit(setFocal(Number(v))); }} />
+          onChange={(v) => { edit(keepFramed(mesh, setFocal(Number(v)))); }} />
         <Fold title="Any focal length">
           <Slider label="Focal length" unit="mm" mapping={FOCAL} value={c.focalMm} defaultValue={DEFAULTS.camera.focalMm}
             hint="Any lens between the ones above."
-            onChange={(v) => { edit(setFocal(v)); }} />
+            onChange={(v) => { edit(keepFramed(mesh, setFocal(v))); }} />
         </Fold>
         <Slider label="Aperture" prefix="f/" mapping={APERTURE} value={c.fStop}
           defaultValue={mesh === null ? DEFAULTS.camera.fStop : defaultFStopForPart(mesh, c.focalMm, output.aspect)}
@@ -90,7 +91,7 @@ export function CameraPanel() {
         </div>
         <Note>
           {ui.focusTool
-            ? "Click the part in the preview. Escape cancels."
+            ? (coarse() ? "Tap the part in the preview, or Cancel on it." : "Click the part in the preview. Escape cancels.")
             : point === null
               ? "Focused on the middle of the view."
               : `Focused on the part at x ${mmText(point[0])}, y ${mmText(point[1])}, z ${mmText(point[2])} mm.`}

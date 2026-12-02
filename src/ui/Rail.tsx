@@ -9,6 +9,7 @@ import { SceneKeyContext, useScenes, useUi } from "./hooks";
 import { PartPanel } from "./PartPanel";
 import { PropsPanel } from "./PropsPanel";
 import { SECTION_TITLES, type SectionId } from "./model";
+import { PHOTO_KEYS_WORDS } from "./TopBar";
 import { Section } from "./Section";
 import { ScenesPanel } from "./ScenesPanel";
 import { SetupPanel } from "./SetupPanel";
@@ -84,7 +85,16 @@ function SkipLinks() {
   };
   return (
     <div ref={bar} className="skip-links" role="toolbar" aria-label="Jump to a section" aria-describedby="skip-help"
+      // Leaving the toolbar starts it over at Look next time.
+      onBlur={(e) => { if (!bar.current?.contains(e.relatedTarget)) setAt(0); }}
       onKeyDown={(e) => {
+        // Escape puts the toolbar away: focus goes on to the first control under it.
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          bar.current?.parentElement?.querySelector<HTMLElement>(".scene-strip button, .scene-strip input")?.focus();
+          return;
+        }
         const next = e.key === "ArrowRight" || e.key === "ArrowDown" ? at + 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? at - 1
           : e.key === "Home" ? 0 : e.key === "End" ? JUMPS.length - 1 : null;
         if (next === null) return;
@@ -97,7 +107,7 @@ function SkipLinks() {
           <span className="sr-only">Jump to </span>{SECTION_TITLES[id]}
         </button>
       ))}
-      <p className="skip-help" id="skip-help">Arrow keys choose a section, Enter goes there, Tab passes by.</p>
+      <p className="skip-help" id="skip-help">Arrow keys choose a section, Enter goes there, Tab or Escape passes by. {PHOTO_KEYS_WORDS} takes a photo from anywhere.</p>
     </div>
   );
 }

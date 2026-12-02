@@ -63,9 +63,10 @@ export function LightsPanel() {
   );
 }
 
-/** A scrim's bottom against its top, kept through a turn to 0 and back: its own, else the look's, else even. */
-function fadeOf(light: Extract<StudioLight, { kind: "scrim" }>, baseline: StudioLight | null): number {
+/** A scrim's bottom against its top, kept through a turn to 0 and back: its own, its last, the look's, else even. */
+function fadeOf(light: Extract<StudioLight, { kind: "scrim" }>, baseline: StudioLight | null, last: number | null): number {
   if (light.topRadiance > 0) return light.bottomRadiance / light.topRadiance;
+  if (last !== null) return last;
   if (baseline?.kind === "scrim" && baseline.topRadiance > 0) return baseline.bottomRadiance / baseline.topRadiance;
   return 1;
 }
@@ -83,6 +84,10 @@ function LightRow({ light, base, startOpen, kindHint }: { light: StudioLight; ba
   const [feedback, setFeedback] = useFeedback(light.kind === "area" ? light.powerW : light.topRadiance);
   const baseline = lookLight(base, light.id, light.kind);
   const patch = (p: LightPatch) => { edit(patchLight(light.id, p)); };
+  // A scrim's last fade while it glowed, so turning it to 0 and back keeps its own top-to-bottom fade.
+  const [lastFade, setLastFade] = useState<number | null>(null);
+  const fadeNow = light.kind === "scrim" && light.topRadiance > 0 ? light.bottomRadiance / light.topRadiance : null;
+  if (fadeNow !== null && fadeNow !== lastFade) setLastFade(fadeNow);
 
   useEffect(() => {
     if (startOpen) document.querySelector(`[data-light="${light.id}"]`)?.scrollIntoView({ block: "nearest" });
@@ -108,7 +113,7 @@ function LightRow({ light, base, startOpen, kindHint }: { light: StudioLight; ba
           <NumberField name={`${light.name || "Unnamed light"}: brightness`} value={light.topRadiance} mapping={RADIANCE}
             className="light-power" onFeedback={setFeedback}
             describedBy={feedback === null ? undefined : `power-${light.id}-feedback`}
-            onChange={(v) => { patch({ topRadiance: v, bottomRadiance: v * fadeOf(light, baseline) }); }} />
+            onChange={(v) => { patch({ topRadiance: v, bottomRadiance: v * fadeOf(light, baseline, lastFade) }); }} />
         )}
         {/* Named for the light alone: the visible On or Off is its state, which the switch already says. */}
         <Switch label={light.name || "Unnamed light"} states={["On", "Off"]} checked={light.on} onChange={(on) => { patch({ on }); }} />
@@ -136,19 +141,19 @@ function LightRow({ light, base, startOpen, kindHint }: { light: StudioLight; ba
             onChange={(v) => { patch({ distance: m(v) }); }} />
           {light.kind === "area" ? null : (
             <>
-              <Slider label="Top radiance" mapping={RADIANCE} value={light.topRadiance}
+              <Slider label="Top brightness" mapping={RADIANCE} value={light.topRadiance}
                 defaultValue={baseline?.kind === "scrim" ? baseline.topRadiance : undefined}
                 hint="Brightness at the top edge of the scrim."
                 onChange={(v) => { patch({ topRadiance: v }); }} />
-              <Slider label="Bottom radiance" mapping={RADIANCE} value={light.bottomRadiance}
+              <Slider label="Bottom brightness" mapping={RADIANCE} value={light.bottomRadiance}
                 defaultValue={baseline?.kind === "scrim" ? baseline.bottomRadiance : undefined}
                 hint="Brightness at the bottom edge of the scrim."
                 onChange={(v) => { patch({ bottomRadiance: v }); }} />
             </>
           )}
-          <Slider label="Width" unit="m" mapping={SIZE} value={light.width} defaultValue={was("width")}
+          <Slider label="Panel width" unit="m" mapping={SIZE} value={light.width} defaultValue={was("width")}
             onChange={(v) => { patch({ width: m(v) }); }} />
-          <Slider label="Height" unit="m" mapping={SIZE} value={light.height} defaultValue={was("height")}
+          <Slider label="Panel height" unit="m" mapping={SIZE} value={light.height} defaultValue={was("height")}
             onChange={(v) => { patch({ height: m(v) }); }} />
           <Select label="Shape" value={light.shape} options={SHAPES} onChange={(shape) => { patch({ shape }); }} />
           {light.kind === "area" ? (

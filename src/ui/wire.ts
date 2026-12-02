@@ -79,7 +79,8 @@ export function agentControl(
  * Keeps the photos Download all saves in step with the booth: a different part
  * (an open or a re-slice) drops them all, since they show a part that is no
  * longer there. A removed scene keeps its photo, so undoing the removal brings
- * both back; the panel only lists scenes that exist.
+ * both back; the panel only lists scenes that exist. A removed scene waiting in
+ * the Render all queue leaves the queue.
  */
 export function connectPhotos(booth: Booth, photos: PhotoSession): () => void {
   let part = booth.scene.part?.mesh;
@@ -87,6 +88,7 @@ export function connectPhotos(booth: Booth, photos: PhotoSession): () => void {
     const now = booth.scene.part?.mesh;
     if (now !== part) photos.keepScenePhotos([]);
     part = now;
+    photos.keepQueued(booth.scenes.map((s) => s.id));
   });
 }
 

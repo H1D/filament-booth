@@ -16,3 +16,6 @@ if (typeof window !== "undefined") {
   window.addEventListener("keydown", () => { input = "keyboard"; }, true);
 }
 export const lastInput = (): "pointer" | "keyboard" => input;
+
+/** A touch screen, where people tap rather than click. */
+export const coarse = (): boolean => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;

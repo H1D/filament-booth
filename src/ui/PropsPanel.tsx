@@ -29,6 +29,25 @@ const UPRIGHT_PLANE: Parameters<typeof addProp>[1] = {
 
 const stem = (fileName: string): string => fileName.replace(/\.stl$/i, "");
 
+/**
+ * Where a new shape goes so it does not swallow the part: a block beside the part's right side, about
+ * two thirds of its height, and a wall just behind it, taller than it. The part stands centred on the
+ * floor, so its footprint is half its bounding box each way. With no part open, the shape's defaults.
+ */
+function besidePart(shape: PropShape, box: { readonly min: readonly number[]; readonly max: readonly number[] } | null): Parameters<typeof addProp>[1] {
+  if (box === null) return shape === "plane" ? UPRIGHT_PLANE : {};
+  const halfX = (box.max[0]! - box.min[0]!) / 2;
+  const halfY = (box.max[1]! - box.min[1]!) / 2;
+  const height = Math.max(0.01, box.max[2]! - box.min[2]!);
+  if (shape === "plane") {
+    const side = Math.max(0.2, height * 1.5, halfX * 3);
+    return { ...UPRIGHT_PLANE, size: [m(side), m(side), m(side)], location: [m(0), m(halfY + 0.02), m(side / 2)] };
+  }
+  const side = Math.min(0.2, Math.max(0.02, height * 0.66));
+  const gap = Math.max(0.01, side * 0.25);
+  return { size: [m(side), m(side), m(side)], location: [m(halfX + gap + side / 2), m(0), m(shape === "mesh" ? 0 : side / 2)] };
+}
+
 export function PropsPanel() {
   const doc = useDoc();
   const { booth, ui } = useHost();
@@ -91,7 +110,7 @@ export function PropsPanel() {
         </ul>
       )}
       <div className="actions">
-        <button type="button" className="btn add-prop" popoverTarget={menuId} popoverTargetAction="toggle" aria-haspopup="menu">
+        <button type="button" className="btn add-prop" popoverTarget={menuId} popoverTargetAction="toggle">
           <Icon name="plus" />Add prop
         </button>
         <input ref={picker} type="file" accept=".stl" hidden aria-label="Choose an STL for a prop"
@@ -105,7 +124,7 @@ export function PropsPanel() {
         onToggle={(e) => { if (e.newState === "open") e.currentTarget.querySelector<HTMLButtonElement>("button")?.focus(); }}>
         <div className="group">
           {PRIMITIVES.map((shape) => (
-            <button key={shape} type="button" className="btn quiet" onClick={() => { menu.current?.hidePopover(); add(shape, shape === "plane" ? UPRIGHT_PLANE : {}); }}>
+            <button key={shape} type="button" className="btn quiet" onClick={() => { menu.current?.hidePopover(); add(shape, besidePart(shape, booth.scene.part?.mesh.bboxM ?? null)); }}>
               {SHAPE_LABELS[shape]}
             </button>
           ))}
@@ -160,7 +179,7 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
               aria-label={`${scope}: name`} onChange={(e) => { const name = e.target.value; booth.continuous(() => { patch({ name }); }); }} />
           </div>
           <Axes title="Location" scope={scope} values={prop.location} mapping={LOCATION} unit="m" cast={m}
-            hint="Where the prop's origin stands. Z is up from the floor."
+            hint="Where the prop stands: X is left to right, Y front to back, Z up from the floor."
             onChange={(location) => { patch({ location }); }} />
           <Axes title="Rotation" scope={scope} values={prop.rotationDeg} mapping={ROTATION} unit="°" cast={deg} reset={0}
             onChange={(rotationDeg) => { patch({ rotationDeg }); }} />
@@ -189,6 +208,7 @@ function PropRow({ prop, startOpen, onImport }: { prop: StudioProp; startOpen: b
               if (color !== null) patch({ color });
             }} />
           <Slider label="Roughness" mapping={ROUGHNESS} value={prop.roughness} defaultValue={PROP_DEFAULTS.roughness}
+            hint="0 is glossy, 1 is matte."
             onChange={(v) => { patch({ roughness: v }); }} />
           <button type="button" className="btn quiet danger" aria-label={`Remove prop: ${label}`}
             onClick={() => {

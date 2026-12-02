@@ -188,14 +188,14 @@ type Attempt = { readonly frame: RadianceFrame } | { readonly failure: string };
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
- * `YYYYMMDD-HHMM` in local time, then the part name with characters that file
+ * `YYYYMMDD-HHMMSS` in local time (two photos in one minute keep apart), then the part name with characters that file
  * systems reject replaced by "_".
  */
 export function photoFileName(partName: string, takenAt: Date): string {
   const unsafe = (ch: string) => '\\/:*?"<>|'.includes(ch) || ch.charCodeAt(0) < 32 || ch === "\u007f";
   const stem = Array.from(partName, (ch) => (unsafe(ch) ? "_" : ch)).join("").replace(/^\.+|[. ]+$/g, "");
   const two = (n: number) => String(n).padStart(2, "0");
-  const stamp = `${String(takenAt.getFullYear()).padStart(4, "0")}${two(takenAt.getMonth() + 1)}${two(takenAt.getDate())}-${two(takenAt.getHours())}${two(takenAt.getMinutes())}`;
+  const stamp = `${String(takenAt.getFullYear()).padStart(4, "0")}${two(takenAt.getMonth() + 1)}${two(takenAt.getDate())}-${two(takenAt.getHours())}${two(takenAt.getMinutes())}${two(takenAt.getSeconds())}`;
   return `${stem === "" ? "photo" : stem}_${stamp}.png`;
 }
 

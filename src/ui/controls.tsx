@@ -219,14 +219,15 @@ export function Switch({ label, checked, onChange, hint, disabled, bare, states 
   label: string; checked: boolean; onChange: (on: boolean) => void; hint?: string; disabled?: boolean;
   /** Hides the visible label. The name stays for assistive technology. */
   bare?: boolean;
-  /** Visible words for the state, such as On and Off, shown instead of the label; the name stays the label. */
+  /** Visible words for the state, such as On and Off, shown instead of the label. The name is the label and
+   *  the word on show ("Top softbox: Off"), so a voice command for what is seen finds it, and it never names a state it is not in. */
   states?: readonly [string, string];
 }) {
   const name = useName(label);
   const hintId = `${useId()}-hint`;
   const control = (
     <label className="switch" data-bare={bare || undefined}>
-      <input type="checkbox" role="switch" aria-label={name} checked={checked} disabled={disabled}
+      <input type="checkbox" role="switch" aria-label={states === undefined ? name : `${name}: ${checked ? states[0] : states[1]}`} checked={checked} disabled={disabled}
         aria-describedby={hint === undefined ? undefined : hintId}
         onChange={(e) => { onChange(e.target.checked); }} />
       <span className="switch-track" aria-hidden="true" />

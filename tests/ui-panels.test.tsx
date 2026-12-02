@@ -95,10 +95,10 @@ describe("the lights section", () => {
     expect(new Set(names).size).toBe(names.length);
   });
 
-  test("a light switches off with its own switch, named for the light and not for a state, and the row shows it", () => {
+  test("a light switches off with its own switch, named for the light and the state it shows, and the row shows it", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <LightsPanel />);
-    const sw = input(container, "Top softbox");
+    const sw = input(container, "Top softbox: On");
     act(() => { sw.click(); });
     expect(booth.doc.studio.lights.find((l) => l.id === "top")?.on).toBe(false);
     expect(container.querySelector('[data-light="top"]')?.hasAttribute("data-off")).toBe(true);
@@ -262,7 +262,7 @@ describe("the photo section", () => {
   test("lens and film profiles start at Studio camera, copy values into output.optics, and editing switches to Custom", () => {
     const { booth } = boothWith();
     const { container } = mount(booth, <Section id="photo" open><PhotoPanel /></Section>);
-    const profile = select(container, "Lens and film: Profile");
+    const profile = select(container, "Film character: Profile");
     expect(optionLabels(profile)).toEqual(["Clean", "Studio camera", "Macro lens", "Desk / phone"]);
     expect(profile.value).toBe("studio-dslr");
     expect(booth.doc.output.optics.grain).toBeGreaterThan(0);
@@ -271,7 +271,7 @@ describe("the photo section", () => {
     expect(booth.doc.output.optics.grain).toBe(0);
     expect(booth.scene.film.optics).toEqual(booth.doc.output.optics);
 
-    typeInto(input(container, "Lens and film: Grain value"), "0.55");
+    typeInto(input(container, "Film character: Grain value"), "0.55");
     expect(booth.doc.output.optics.grain).toBe(0.55);
     expect(profile.value).toBe("");
 
@@ -351,7 +351,8 @@ describe("choices that replace other settings", () => {
     expect(ui.state.get().toast).toBeNull();
     act(() => { booth.update((d) => { d.studio.backdrop.roughness = 0.9; }); });
     pick("Rim");
-    expect(ui.state.get().toast?.text).toMatch(/replaced your changed lights/);
+    // Only the backdrop paper was changed, and the note says so.
+    expect(ui.state.get().toast?.text).toMatch(/replaced your changed backdrop\./);
     expect(typeof ui.state.get().toast?.restore).toBe("function");
     booth.undo();
     expect(booth.doc.lookBase).toBe("dark");

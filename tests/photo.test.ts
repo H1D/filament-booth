@@ -235,7 +235,7 @@ describe("a photo that goes well", () => {
 
     expect(states(seen)).toEqual(["preparing", "rendering", "developing", "done"]);
     expect(renderings(seen).map((p) => p.fraction)).toEqual([0, 0.25, 0.5]);
-    expect(photo).toMatchObject({ engine: "cycles", samples: 64, width: 4, height: 2, docRev: 7, fileName: "bracket_20261119-1405.png" });
+    expect(photo).toMatchObject({ engine: "cycles", samples: 64, width: 4, height: 2, docRev: 7, fileName: "bracket_20261119-140500.png" });
     expect(photo.png).toBe(bench.png);
     expect(run.docRev).toBe(7);
   });
@@ -686,22 +686,22 @@ describe("quick looks", () => {
 
 describe("the file name", () => {
   test("is the part name and the local time to the minute", () => {
-    expect(photoFileName("bracket", new Date(2026, 0, 5, 3, 7))).toBe("bracket_20260105-0307.png");
-    expect(photoFileName("bracket", new Date(2026, 11, 31, 23, 59))).toBe("bracket_20261231-2359.png");
+    expect(photoFileName("bracket", new Date(2026, 0, 5, 3, 7, 9))).toBe("bracket_20260105-030709.png");
+    expect(photoFileName("bracket", new Date(2026, 11, 31, 23, 59, 59))).toBe("bracket_20261231-235959.png");
   });
 
   test("replaces characters file systems reject", () => {
     const at = new Date(2026, 0, 5, 3, 7);
-    expect(photoFileName('a/b\\c:d*e?f"g<h>i|j', at)).toBe("a_b_c_d_e_f_g_h_i_j_20260105-0307.png");
-    expect(photoFileName("tab\there", at)).toBe("tab_here_20260105-0307.png");
-    expect(photoFileName("keeps spaces and ünïcode", at)).toBe("keeps spaces and ünïcode_20260105-0307.png");
+    expect(photoFileName('a/b\\c:d*e?f"g<h>i|j', at)).toBe("a_b_c_d_e_f_g_h_i_j_20260105-030700.png");
+    expect(photoFileName("tab\there", at)).toBe("tab_here_20260105-030700.png");
+    expect(photoFileName("keeps spaces and ünïcode", at)).toBe("keeps spaces and ünïcode_20260105-030700.png");
   });
 
   test("never ends up empty, hidden, or ending in a dot", () => {
     const at = new Date(2026, 0, 5, 3, 7);
-    expect(photoFileName("", at)).toBe("photo_20260105-0307.png");
-    expect(photoFileName("...", at)).toBe("photo_20260105-0307.png");
-    expect(photoFileName(".hidden. ", at)).toBe("hidden_20260105-0307.png");
+    expect(photoFileName("", at)).toBe("photo_20260105-030700.png");
+    expect(photoFileName("...", at)).toBe("photo_20260105-030700.png");
+    expect(photoFileName(".hidden. ", at)).toBe("hidden_20260105-030700.png");
   });
 
   test("uses the time of the press, not of the end of the render", async () => {
@@ -710,7 +710,7 @@ describe("the file name", () => {
     await tick();
     bench.advance(3 * 60_000);
     cycles.complete(64);
-    expect((await run.result).fileName).toBe("bracket_20261119-1405.png");
+    expect((await run.result).fileName).toBe("bracket_20261119-140500.png");
   });
 });
 
