@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { hexToLinear, kelvinToHex, kelvinTrack, linearToHex, nearestKelvin } from "../src/ui/color";
+import { colourHex, hexToLinear, kelvinToHex, kelvinTrack, linearToHex, nearestKelvin } from "../src/ui/color";
 
 describe("colour conversion", () => {
   test.each(["#000000", "#1c1c1c", "#808080", "#ffffff", "#c8a064", "#3a3a40"])("%s survives hex to linear and back", (hex) => {
@@ -46,5 +46,15 @@ describe("kelvin", () => {
     expect(track.startsWith("linear-gradient(to right, #")).toBe(true);
     expect(track).toContain("0%");
     expect(track).toContain("100%");
+  });
+});
+
+describe("a typed colour", () => {
+  test.each([["#D32F2F", "#d32f2f"], ["d32f2f", "#d32f2f"], ["#abc", "#aabbcc"], ["fff", "#ffffff"], [" #123456 ", "#123456"]])("%s reads as %s", (typed, hex) => {
+    expect(colourHex(typed)).toBe(hex);
+  });
+
+  test.each(["banana phone", "#12345", "", "12 34 56", "rgb(1,2,3)"])("%s is not a colour", (typed) => {
+    expect(colourHex(typed)).toBeNull();
   });
 });

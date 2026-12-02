@@ -49,8 +49,11 @@ const nameInput = (c: HTMLElement): HTMLInputElement => {
 test("add, rename, switch and remove scenes from the panel", () => {
   const { booth } = boothWith();
   const { container } = mount(booth);
-  expect(sceneButtons(container).map((b) => b.textContent)).toEqual(["1Scene 1"]);
-  expect(button(container, "remove-scene").disabled).toBe(true);
+  // With one scene there is nothing to switch between, so no scene chips show.
+  expect(sceneButtons(container)).toEqual([]);
+  // With one scene there is nothing to name, remove or render together, so only Add scene shows.
+  expect(container.querySelector("button.remove-scene")).toBeNull();
+  expect(container.querySelector("#scene-name")).toBeNull();
 
   act(() => { button(container, "add-scene").click(); });
   expect(sceneButtons(container).map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true"]);
@@ -69,10 +72,10 @@ test("add, rename, switch and remove scenes from the panel", () => {
 
   act(() => { button(container, "remove-scene").click(); });
   expect(booth.scenes.map((s) => s.name)).toEqual(["Hero shot"]);
-  expect(button(container, "remove-scene").disabled).toBe(true);
+  expect(container.querySelector("button.remove-scene")).toBeNull();
 });
 
-test("a refused name lands in the notice", () => {
+test("a refused name stays in the box, marked and explained under it", () => {
   const { booth } = boothWith();
   const { container, ui } = mount(booth);
   act(() => { button(container, "add-scene").click(); });
@@ -81,13 +84,16 @@ test("a refused name lands in the notice", () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, "Scene 1");
     field.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
   });
-  expect(ui.state.get().notice).toMatch(/another scene is called Scene 1/);
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  expect(container.querySelector("#scene-name-error")?.textContent).toMatch(/another scene is called Scene 1/i);
+  expect(ui.state.get().notice).toBeNull();
   expect(booth.scenes[1].name).toBe("Scene 2");
 });
 
 test("with no part and no photos, Render all and Download all are off", () => {
   const { booth } = boothWith();
   const { container } = mount(booth);
+  act(() => { button(container, "add-scene").click(); });
   expect(button(container, "render-all").disabled).toBe(true);
   expect(button(container, "download-all").disabled).toBe(true);
 });

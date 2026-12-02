@@ -1085,12 +1085,193 @@ describe("dispose", () => {
     await untilCalls(rig, 1);
     rig.booth.update((d) => { d.camera.fStop = 4; });
     rig.booth.dispose();
-    expect(rig.storage.writes).toHaveLength(1);
+    // One save of the document; the other write is the name of the file being opened, for "Reopen" next visit.
+    expect(rig.storage.writes.filter((w) => w.includes('"camera"'))).toHaveLength(1);
     expect(rig.print.disposed).toBe(true);
     const call = lastCall(rig);
     if (call.src === null) throw new Error("expected an open call");
     call.resolve(printFrom(call.src));
     await opened;
     expect(rig.booth.scene.part).toBeNull();
+  });
+});
+
+describe("undo and redo", () => {
+  function timed() {
+    let now = 0;
+    const rig = setup({ now: () => now });
+    return { ...rig, tick: (ms: number) => { now += ms; } };
+  }
+
+  test("undo walks back separate edits one at a time and redo walks forward again", () => {
+    const { booth, tick } = timed();
+    const original = booth.doc;
+    booth.update(applyLook("dark"));
+    tick(10);
+    booth.update((d) => { d.output.transparentBackground = true; });
+    tick(10);
+    booth.update((d) => { d.pose.turntableDeg = deg(45); });
+    expect(booth.canUndo).toBe(true);
+    booth.undo();
+    expect(booth.doc.pose.turntableDeg).toBe(0);
+    expect(booth.doc.output.transparentBackground).toBe(true);
+    booth.undo();
+    booth.undo();
+    expect(booth.doc).toEqual(original);
+    expect(booth.canUndo).toBe(false);
+    booth.redo();
+    expect(booth.doc.lookBase).toBe("dark");
+    expect(booth.doc.output.transparentBackground).toBe(false);
+    expect(booth.canRedo).toBe(true);
+  });
+
+  test("a continuous run of edits to the same setting is one step, so a slider drag undoes in one go", () => {
+    const { booth, tick } = timed();
+    for (let w = 13; w <= 30; w++) {
+      booth.continuous(() => { booth.update(patchLight("top", { powerW: w as never })); });
+      tick(16);
+    }
+    booth.undo();
+    expect(booth.doc.studio.lights.find((l) => l.id === "top")?.powerW).toBe(defaultDocument().studio.lights.find((l) => l.id === "top")?.powerW);
+    expect(booth.canUndo).toBe(false);
+  });
+
+  test("one movement that starts touching another setting midway is still one step", () => {
+    const { booth, tick } = timed();
+    booth.continuous(() => { booth.update((d) => { d.camera.azimuth = deg(10); }); });
+    tick(16);
+    booth.continuous(() => { booth.update((d) => { d.camera.azimuth = deg(20); d.camera.elevation = deg(40); }); });
+    tick(16);
+    booth.continuous(() => { booth.update((d) => { d.camera.azimuth = deg(30); d.camera.elevation = deg(45); }); });
+    booth.undo();
+    expect(booth.doc.camera).toEqual(defaultDocument().camera);
+    expect(booth.canUndo).toBe(false);
+  });
+
+  test("dragging one setting and then another is two steps", () => {
+    const { booth, tick } = timed();
+    booth.continuous(() => { booth.update((d) => { d.camera.fStop = 4; }); });
+    tick(16);
+    booth.continuous(() => { booth.update((d) => { d.pose.turntableDeg = deg(30); }); });
+    booth.undo();
+    expect(booth.doc.camera.fStop).toBe(4);
+    expect(booth.doc.pose.turntableDeg).toBe(0);
+  });
+
+  test("undo back into a scene that was switched away from and back shows and saves it", () => {
+    const { booth, storage, clock, notified } = setup();
+    const first = booth.activeSceneId;
+    const second = booth.addScene();
+    booth.update((d) => { d.camera.fStop = 4; });
+    booth.switchScene(first);
+    clock.advance(10_000);
+    notified.mockClear();
+    booth.undo();
+    expect(booth.activeSceneId).toBe(second);
+    expect(booth.doc.camera.fStop).toBe(defaultDocument().camera.fStop);
+    expect(notified).toHaveBeenCalled();
+    clock.advance(10_000);
+    expect(JSON.parse(storage.getItem(SCENES_KEY) ?? "{}").active).toBe(second);
+  });
+
+  test("the same setting dragged again after a pause is a new step", () => {
+    const { booth, tick } = timed();
+    booth.continuous(() => { booth.update((d) => { d.camera.fStop = 4; }); });
+    tick(1500);
+    booth.continuous(() => { booth.update((d) => { d.camera.fStop = 8; }); });
+    booth.undo();
+    expect(booth.doc.camera.fStop).toBe(4);
+  });
+
+  test("two separate edits to the same setting are two steps, however close together", () => {
+    const { booth } = timed();
+    booth.update((d) => { d.camera.fStop = 4; });
+    booth.update((d) => { d.camera.fStop = 8; });
+    booth.undo();
+    expect(booth.doc.camera.fStop).toBe(4);
+  });
+
+  test("a new edit after an undo clears what redo would bring back", () => {
+    const { booth, tick } = timed();
+    booth.update((d) => { d.camera.fStop = 4; });
+    tick(10);
+    booth.undo();
+    booth.update((d) => { d.pose.turntableDeg = deg(90); });
+    expect(booth.canRedo).toBe(false);
+  });
+
+  test("removing a scene can be undone, and the scene comes back with its own settings", () => {
+    const { booth } = setup();
+    const first = booth.activeSceneId;
+    const second = booth.addScene();
+    booth.update((d) => { d.camera.fStop = 11; });
+    booth.switchScene(first);
+    booth.removeScene(second);
+    expect(booth.scenes).toHaveLength(1);
+    booth.undo();
+    expect(booth.scenes.map((s) => s.id)).toEqual([first, second]);
+    booth.switchScene(second);
+    expect(booth.doc.camera.fStop).toBe(11);
+  });
+
+  test("undo of an added scene removes it and shows the scene it was copied from", () => {
+    const { booth } = setup();
+    const first = booth.activeSceneId;
+    booth.addScene();
+    booth.undo();
+    expect(booth.scenes.map((s) => s.id)).toEqual([first]);
+    expect(booth.activeSceneId).toBe(first);
+  });
+
+  test("undoing a slicing edit re-slices", async () => {
+    const rig = setup({ now: () => 0 });
+    await openPart(rig, binaryStl());
+    rig.booth.update((d) => { d.slicing.wallCount = 4; });
+    rig.clock.advance(300);
+    await untilCalls(rig, 2);
+    rig.booth.undo();
+    rig.clock.advance(300);
+    await untilCalls(rig, 3);
+    expect(lastCall(rig).settings.wallCount).toBe(defaultDocument().slicing.wallCount);
+  });
+
+  test("opening a part starts the history afresh", async () => {
+    const rig = setup();
+    rig.booth.update((d) => { d.camera.fStop = 4; });
+    expect(rig.booth.canUndo).toBe(true);
+    await openPart(rig, binaryStl());
+    expect(rig.booth.canUndo).toBe(false);
+  });
+});
+
+describe("the last part", () => {
+  test("is remembered by name and hash once a file opens, for a later visit to reopen", async () => {
+    const rig = setup();
+    expect(rig.booth.lastPart).toBeNull();
+    await openPart(rig, binaryStl("bracket.stl"));
+    expect(rig.booth.lastPart?.name).toBe("bracket.stl");
+    const again = new Booth({ storage: rig.storage, print: new FakePrint(), takePhoto: () => stubRun });
+    expect(again.lastPart?.name).toBe("bracket.stl");
+    expect(await again.lastPartFile()).toBeNull();
+  });
+});
+
+describe("putting a removed scene back", () => {
+  test("restoreScene puts it back where it was with its own settings, as an undoable edit", () => {
+    const { booth } = setup();
+    const first = booth.activeSceneId;
+    const second = booth.addScene();
+    booth.update((d) => { d.camera.fStop = 11; });
+    const copy = booth.sceneCopy(second);
+    booth.removeScene(second);
+    booth.update((d) => { d.camera.fStop = 5.6; });
+    booth.restoreScene(copy);
+    expect(booth.scenes.map((s) => s.id)).toEqual([first, second]);
+    expect(booth.activeSceneId).toBe(second);
+    expect(booth.doc.camera.fStop).toBe(11);
+    booth.switchScene(first);
+    expect(booth.doc.camera.fStop).toBe(5.6);
+    booth.restoreScene(copy);
+    expect(booth.scenes).toHaveLength(2);
   });
 });

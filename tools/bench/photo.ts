@@ -143,7 +143,7 @@ async function photo(page: Page): Promise<{ marks: { state: string; t: number }[
     });
     observer.observe(document.body, { subtree: true, childList: true, characterData: true });
     const button = document.querySelector<HTMLButtonElement>(".topbar .photo");
-    if (button === null || button.disabled) throw new Error("PHOTO is not pressable");
+    if (button === null || button.disabled || button.getAttribute("aria-disabled") === "true") throw new Error("PHOTO is not pressable");
     if (!Reflect.get(window, "benchKeepMeasures")) performance.clearMeasures();
     Object.assign(window, { benchMarks: marks, benchObserver: observer, benchT0: performance.now() });
     button.click();
@@ -354,7 +354,9 @@ try {
         }
         // Only the idle window before the first press needs the head start's measures.
         await page.evaluate(() => { Object.assign(window, { benchKeepMeasures: false }); });
-        const readout = await page.locator(".photo-card .readout").first().innerText();
+        const headline = await page.locator(".photo-card .readout").first().innerText();
+        const hint = (await page.locator(".photo-card .hint").first().innerText()).replace(/\. Saves as .*$/, "");
+        const readout = `${headline} (${hint})`;
         const [download] = await Promise.all([page.waitForEvent("download"), page.locator(".photo-card").getByRole("button", { name: "Save" }).click()]);
         const path = join(SHOTS, `b${b}-p${k}.png`);
         await download.saveAs(path);
@@ -377,7 +379,7 @@ try {
         const stageLine = Object.entries(stages).map(([k, v]) => `${k} ${s2(v)}`).join(", ");
         const idleLine = shot.idleLongestTaskMs === null ? "" : `; idle long tasks: longest ${Math.round(shot.idleLongestTaskMs)} ms, total ${Math.round(shot.idleLongTasksMs ?? 0)} ms`;
         say(`${shot.kind} b${b} p${k}: total ${s2(shot.totalMs)} s = preparing ${s2(shot.preparingMs)} + render ${s2(shot.renderMs)} + develop ${s2(shot.developMs)}; ${readout}; pixels ${shot.pixelSha} ${shot.identical ? "identical" : `DIFFER (PSNR ${shot.psnrDb.toFixed(2)} dB, max ${shot.maxAbs})`}; longest task in photo ${Math.round(shot.photoLongestTaskMs)} ms${idleLine}; load ${shot.load[0].toFixed(1)} to ${shot.load[1].toFixed(1)}${shot.otherGpuPct === null ? "" : `; other GPU use up to ${shot.otherGpuPct} %${shot.clean ? "" : " (NOT CLEAN)"}`}${stageLine ? `\n@   stages: ${stageLine}` : ""}`);
-        await page.getByRole("button", { name: "Close the photo card" }).click().catch(() => {});
+        await page.locator(".photo-card").getByRole("button", { name: /^Close the photo/ }).click().catch(() => {});
         await sleep(1000);
       }
     } finally {

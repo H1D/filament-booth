@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 
 const PATHS = {
   chevron: <path d="M6 3.5 10.5 8 6 12.5" />,
+  back: <path d="M10 3.5 5.5 8l4.5 4.5" />,
   open: <path d="M2.5 5.5V12a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V6.5a1 1 0 0 0-1-1H8L6.5 3.5h-3a1 1 0 0 0-1 1v1Z" />,
   camera: (
     <>
@@ -35,6 +36,51 @@ const PATHS = {
       <path d="M6.8 9.2 9.2 6.8" />
       <path d="M9 4.5 10.4 3.1a2.4 2.4 0 1 1 3.4 3.4L12.4 7.9" />
       <path d="M7 11.5 5.6 12.9a2.4 2.4 0 1 1-3.4-3.4L3.6 8.1" />
+    </>
+  ),
+  undo: (
+    <>
+      <path d="M5.5 3.5 2.5 6.5l3 3" />
+      <path d="M2.5 6.5h7a4 4 0 0 1 0 8H7" />
+    </>
+  ),
+  redo: (
+    <>
+      <path d="m10.5 3.5 3 3-3 3" />
+      <path d="M13.5 6.5h-7a4 4 0 0 0 0 8H9" />
+    </>
+  ),
+  share: (
+    <>
+      <circle cx="4" cy="8" r="1.8" />
+      <circle cx="12" cy="3.8" r="1.8" />
+      <circle cx="12" cy="12.2" r="1.8" />
+      <path d="m5.6 7.1 4.8-2.4M5.6 8.9l4.8 2.4" />
+    </>
+  ),
+  turnLeft: (
+    <>
+      <ellipse cx="8" cy="11" rx="5.5" ry="2" />
+      <path d="M8 9V3.5M5.5 5.5 3 8M3 8h3.2" />
+    </>
+  ),
+  turnRight: (
+    <>
+      <ellipse cx="8" cy="11" rx="5.5" ry="2" />
+      <path d="M8 9V3.5M10.5 5.5 13 8M13 8H9.8" />
+    </>
+  ),
+  frame: (
+    <>
+      <path d="M2.5 5.5v-3h3M10.5 2.5h3v3M13.5 10.5v3h-3M5.5 13.5h-3v-3" />
+      <rect x="6" y="6" width="4" height="4" rx=".5" />
+    </>
+  ),
+  sample: (
+    <>
+      <path d="M5 13.5h6M6 13.5l.6-8h2.8l.6 8" />
+      <path d="M6.6 9.5h2.8M6.4 11.5h3.2M6.8 7.5h2.4" />
+      <path d="M7 5.5 8 2.5l1 3" />
     </>
   ),
   rotate: (

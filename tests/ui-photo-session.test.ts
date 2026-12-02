@@ -123,7 +123,7 @@ describe("PhotoSession", () => {
     expect(revoked).toEqual(["u1", "u2"]);
   });
 
-  test("show picks a thumbnail, dismiss clears the view but keeps the tray, dispose revokes everything", () => {
+  test("show picks a thumbnail, dismiss puts the card away and reopen brings back the same photo, dispose revokes everything", () => {
     const runs: ScriptedRun[] = [];
     const revoked: string[] = [];
     const session = new PhotoSession(() => { const r = new ScriptedRun(); runs.push(r); return r; }, {
@@ -140,8 +140,11 @@ describe("PhotoSession", () => {
     session.show(999);
     expect(session.state.get().shownId).toBe(a.id);
     session.dismiss();
-    expect(session.state.get().shownId).toBeNull();
+    expect(session.state.get().open).toBe(false);
     expect(session.state.get().shots).toHaveLength(2);
+    session.reopen();
+    expect(session.state.get().open).toBe(true);
+    expect(session.state.get().shownId).toBe(a.id);
     session.dispose();
     expect(revoked.sort()).toEqual(["u1", "u2"]);
     expect(session.state.get().shots).toHaveLength(0);
@@ -163,6 +166,17 @@ describe("PhotoSession", () => {
     expect(started).toEqual([undefined, "a", undefined]);
     const s = session.state.get();
     expect([...s.byScene].map(([id, p]) => [id, p.fileName])).toEqual([["a", "part_2.png"], ["b", "part_3.png"]]);
+  });
+
+  test("a scene removed while it waits in the queue leaves it, and the rest still run", () => {
+    const runs: ScriptedRun[] = [];
+    const started: (string | undefined)[] = [];
+    const session = new PhotoSession((id) => { started.push(id); const r = new ScriptedRun(); runs.push(r); return r; }, { create: () => "u", revoke: () => {} });
+    session.takeAll(["a", "b", "c"]);
+    session.keepQueued(["a", "c"]);
+    expect(session.state.get()).toMatchObject({ queued: ["c"], batchSize: 2 });
+    runs[0].emit({ state: "done", photo: photo(1) });
+    expect(started).toEqual(["a", "c"]);
   });
 
   test("takeAll photographs each scene in turn, and a failure moves on", () => {

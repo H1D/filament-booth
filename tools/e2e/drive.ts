@@ -155,30 +155,41 @@ const camera = (): Promise<Cam> => page.evaluate(() => {
   return { azimuth: c.azimuth, elevation: c.elevation, distance: c.distance, target: [...c.target] };
 });
 
+async function openFold(sectionId: string, title: string): Promise<void> {
+  const s = await openSection(page, sectionId);
+  const fold = s.locator("details.fold").filter({ has: page.locator(":scope > summary", { hasText: title }) }).first();
+  if ((await fold.getAttribute("open")) === null) await fold.locator(":scope > summary").click();
+}
+
 async function setField(sectionId: string, name: string, value: string): Promise<void> {
-  await openSection(page, sectionId);
-  await setNumber(page, name, value);
-  await until(`${name} to read ${value}`, async () => (await numberField(page, name).inputValue()) === value || Number(await numberField(page, name).inputValue()) === Number(value), 5000);
+  const s = await openSection(page, sectionId);
+  const field = s.getByRole("textbox", { name: `${name} value`, exact: false }).first();
+  await field.click();
+  await field.fill(value);
+  await field.press("Enter");
+  await until(`${name} to read ${value}`, async () => (await field.inputValue()) === value || Number(await field.inputValue()) === Number(value), 5000);
 }
 
 async function setOutput(longEdge: number, samples: number): Promise<void> {
-  await setField("output", "Long edge", String(longEdge));
-  await setField("output", "Samples", String(samples));
+  await setField("photo", "Long edge", String(longEdge));
+  await openFold("photo", "More photo settings");
+  await setField("photo", "Samples", String(samples));
   const film = await page.evaluate(() => window.boothDev?.booth.scene.film);
   expect(film?.samples === samples, `the film has ${film?.samples} samples, not ${samples}`);
 }
 
-/** Picks a limit in the Output panel's Time limit control by its label ("No limit", "30 seconds", "5 minutes"). */
+/** Picks a limit in Photo settings -> More photo settings -> Time limit by its label ("No limit", "30 seconds", "5 minutes"). */
 async function setTimeLimit(label: string, seconds: number): Promise<void> {
-  const s = await openSection(page, "output");
+  await openFold("photo", "More photo settings");
+  const s = section(page, "photo");
   await s.getByRole("combobox", { name: "Time limit", exact: true }).selectOption({ label });
   await until(`the film to carry a ${seconds} s limit`, () => page.evaluate((v) => window.boothDev?.booth.scene.film.timeLimitS === v, seconds), 5000);
 }
 
-async function setSwitch(sectionId: string, name: string, on: boolean): Promise<void> {
-  const s = await openSection(page, sectionId);
-  const sw = s.getByRole("switch", { name, exact: true });
-  if ((await sw.isChecked()) !== on) await sw.click();
+async function setTransparentBackground(on: boolean): Promise<void> {
+  const s = await openSection(page, "look");
+  await s.locator(`fieldset[aria-label="Backdrop"] input[value="${on ? "transparent" : "look"}"]`).check();
+  await until(`transparent background ${on}`, () => page.evaluate((v) => window.boothDev?.booth.doc.output.transparentBackground === v, on), 5000);
 }
 
 async function setColour(hex: string): Promise<void> {
@@ -190,8 +201,15 @@ async function setColour(hex: string): Promise<void> {
 }
 
 async function applyLook(id: string): Promise<void> {
-  await page.locator("#look-select").selectOption(id);
-  await until(`the ${id} look`, () => page.evaluate((v) => window.boothDev?.booth.doc.lookBase === v, id), 5000);
+  const s = await openSection(page, "look");
+  const radio = s.locator(`fieldset[aria-label="Look"] input[value="${id}"]`);
+  if (await radio.isChecked()) {
+    const reapply = s.locator("button.reapply-look");
+    if ((await reapply.count()) > 0) await reapply.click();
+  } else {
+    await radio.check();
+  }
+  await until(`the ${id} look`, () => page.evaluate((v) => window.boothDev?.booth.doc.lookBase === v && !window.boothDev?.booth.lookModified, id), 5000);
 }
 
 /** Any PNG the browser can read (the old stills are 16-bit), as 8-bit RGBA. */
@@ -279,7 +297,10 @@ async function photo(name: string, ms = 600_000, during?: (state: string) => Pro
     await during?.(state);
     return state === "Done";
   }, ms, 200);
-  const readout = await page.locator(".photo-card .readout").first().innerText();
+  const headline = await page.locator(".photo-card .readout").first().innerText();
+  const hint = await page.locator(".photo-card .hint").first().innerText();
+  const quick = (await page.locator('.photo-card .readout[data-engine="quick"]').count()) > 0;
+  const readout = `${headline} (${hint.replace(/\. Saves as .*$/, "")})`;
   const stopLine = page.locator(".photo-card .readout[data-stopped-by]");
   const stoppedBy = (await stopLine.count()) > 0 ? ((await stopLine.getAttribute("data-stopped-by")) ?? "?") : "samples";
   const stopText = (await stopLine.count()) > 0 ? await stopLine.innerText() : "";
@@ -290,12 +311,16 @@ async function photo(name: string, ms = 600_000, during?: (state: string) => Pro
   const [download] = await Promise.all([page.waitForEvent("download"), page.locator(".photo-card").getByRole("button", { name: "Save" }).click()]);
   const path = join(OUT, `${name}.png`);
   await download.saveAs(path);
-  const m = /(\d+)(?: of \d+)? samples, (\w+)/.exec(readout);
-  return { path, img: readPng(path), readout, engine: m?.[2] ?? "?", samples: Number(m?.[1] ?? NaN), stoppedBy, stopText, ms: Date.now() - t0, sawRefining, refiningLuma, preparing };
+  const m = /(\d+)(?: of \d+)? samples/.exec(hint);
+  const engine = quick ? "Raster"
+    : hint.includes("path traced on the graphics card") ? "WebGPU"
+      : hint.includes("path traced in Blender Cycles") ? "Cycles"
+        : "?";
+  return { path, img: readPng(path), readout, engine, samples: Number(m?.[1] ?? NaN), stoppedBy, stopText, ms: Date.now() - t0, sawRefining, refiningLuma, preparing };
 }
 
 async function closeCard(): Promise<void> {
-  const close = page.getByRole("button", { name: "Close the photo card" });
+  const close = page.locator(".photo-card").getByRole("button", { name: /^Close the photo/ });
   if (await close.count()) await close.click();
 }
 
@@ -351,7 +376,7 @@ try {
     expect(mesh !== null && mesh.tris > 1e6 && mesh.layers > 100, `the scene's part is ${JSON.stringify(mesh)}`);
     expect(count(mask) > 0.1 * img.width * img.height, `the part covers ${count(mask)} pixels of the frame`);
     expect(backdrop - part > 60, `the part (luma ${f1(part)}) does not stand out from the backdrop (${f1(backdrop)})`);
-    const part$ = section(page, "part");
+    const part$ = await openSection(page, "part");
     const sliders = await part$.locator('input[type="range"]').count();
     const facts = (await part$.locator('dl[aria-label="Slicing settings from the file"]').innerText()).replace(/\n/g, " ");
     expect(sliders === 0, `${sliders} slicing sliders in the Part section for a G-code`);
@@ -373,8 +398,8 @@ try {
     const before = await previewShot("2-power-before");
     const mask = await partMask(before.img.width, before.img.height);
     await openSection(page, "lights");
-    const row = page.locator('details.light[data-light="top"]');
-    if ((await row.getAttribute("open")) === null) await row.locator("> summary").click();
+    const row = page.locator('.light[data-light="top"]');
+    if ((await row.getAttribute("data-open")) === null) await row.locator(":scope > .disclosure-head .disclosure-toggle").click();
     const was = Number(await numberField(page, "Top softbox: Power").inputValue());
     await setNumber(page, "Top softbox: Power", String(was * 3));
     await until("the top light at 3x", () => page.evaluate((w) => {
@@ -538,7 +563,9 @@ try {
     await until("a refining image", async () => (await page.locator('.photo-card canvas[aria-label="The photo so far"]').count()) > 0, 120_000);
     const t0 = Date.now();
     await page.locator(".photo-card").getByRole("button", { name: "Cancel" }).click();
-    await until("PHOTO usable again", () => photoButton().isEnabled(), 5000, 10);
+    await until("PHOTO usable again", async () =>
+      (await photoButton().getAttribute("aria-disabled")) !== "true"
+      && (await page.locator(".photo-card").getAttribute("data-phase")) !== "running", 5000, 10);
     const usableMs = Date.now() - t0;
     const state = await cardState();
     expect(usableMs < 1000, `PHOTO came back ${usableMs} ms after Cancel`);
@@ -551,7 +578,7 @@ try {
       await page.locator(".photo-card").getByRole("button", { name: "Finish now" }).click();
     });
     expect(shot.samples < film && shot.samples > 0, `Finish now gave ${shot.readout}, the film asks ${film}`);
-    expect(shot.stoppedBy === "user" && shot.stopText === "Finished early.", `the card says "${shot.stopText}" (${shot.stoppedBy}) after Finish now`);
+    expect(shot.stoppedBy === "user" && shot.stopText === "Finished early, so it may be a little noisy.", `the card says "${shot.stopText}" (${shot.stoppedBy}) after Finish now`);
     expect(meanLuma(shot.img) > 20, "the early photo is black");
     return `PHOTO usable ${usableMs} ms after Cancel (card: ${state}); Finish now: ${shot.readout}; the card says "${shot.stopText}"; ${(shot.ms / 1000).toFixed(1)} s`;
   });
@@ -574,9 +601,9 @@ try {
   await flow("9", "a transparent background has real alpha", async () => {
     await withBsch04();
     await setOutput(1000, 32);
-    await setSwitch("output", "Transparent background", true);
+    await setTransparentBackground(true);
     const shot = await photo("9-transparent");
-    await setSwitch("output", "Transparent background", false);
+    await setTransparentBackground(false);
     const { img } = shot;
     const mask = await partMask(img.width, img.height);
     let zero = 0, partial = 0, partOpaque = 0;
@@ -602,7 +629,7 @@ try {
     const sliceMs = Date.now() - t0;
     await converged();
     await previewShot("10-stl");
-    const facts = () => section(page, "part").locator(".facts").first().innerText().then((t) => t.replace(/\n/g, " "));
+    const facts = async () => (await openSection(page, "part")).locator(".facts").first().innerText().then((t) => t.replace(/\n/g, " "));
     const layers = async () => Number(/([\d,]+) layers/.exec(await facts())?.[1].replace(/,/g, "") ?? NaN);
     const before = await layers();
     const t1 = Date.now();
@@ -668,7 +695,8 @@ try {
     const parseMs = await openPart(LEKV2, "plate_1.gcode");
     // The default limit is 5 minutes and this photo takes over half an hour. It must run to its samples.
     await setTimeLimit("No limit", 0);
-    await setField("output", "Samples", "256");
+    await openFold("photo", "More photo settings");
+    await setField("photo", "Samples", "256");
     const tris = await page.evaluate(() => window.boothDev?.booth.scene.part?.mesh.tris ?? 0);
     await previewShot("12-lekv2-preview");
     const shot = await photo("12-lekv2-cycles", 3_600_000);
@@ -694,7 +722,7 @@ try {
     expect(shot.engine === "Cycles", `engine ${shot.engine}: ${shot.readout}`);
     expect(shot.samples >= 1 && shot.samples < 64, `the photo holds ${shot.samples} samples of 64: ${shot.readout}`);
     expect(shot.ms < 40_000, `press to saved took ${(shot.ms / 1000).toFixed(1)} s against a 30 s limit`);
-    expect(shot.stoppedBy === "time-limit" && shot.stopText === "Stopped at the 30 second limit.", `the card says "${shot.stopText}" (${shot.stoppedBy})`);
+    expect(shot.stoppedBy === "time-limit" && shot.stopText === "Stopped at the 30 second limit, so it may be a little noisy.", `the card says "${shot.stopText}" (${shot.stoppedBy})`);
     const all = meanLuma(shot.img);
     expect(all > 20, `the saved PNG is blank: mean luma ${f1(all)}`);
     return `${shot.readout}; the card says "${shot.stopText}"; press to saved ${(shot.ms / 1000).toFixed(1)} s; PNG ${shot.img.width}x${shot.img.height} mean luma ${f1(all)}`;
@@ -704,19 +732,17 @@ try {
     await load("", true);
     await openPart(LEKV2, "plate_1.gcode");
     // shots.json hero_light: turntable 80, camera azimuth 0, elevation 22, 0.8 m, 85 mm, f/11, 1600 x 2000.
-    await (await openSection(page, "camera")).locator('fieldset[aria-label="Aspect ratio"] input[value="4:5"]').check();
+    await (await openSection(page, "photo")).locator('fieldset[aria-label="Shape"] input[value="4:5"]').check();
     await until("a 4:5 film", () => page.evaluate(() => { const f = window.boothDev?.booth.scene.film; return f !== undefined && f.width * 5 === f.height * 4; }), 5000);
-    const orbit = (await openSection(page, "camera")).locator("details.fold", { hasText: "Orbit" });
-    if ((await orbit.getAttribute("open")) === null) await orbit.locator("> summary").click();
-    await setField("camera", "Azimuth", "0");
-    await setField("camera", "Elevation", "22");
+    await setField("camera", "Angle around", "0");
+    await setField("camera", "Height angle", "22");
     await setField("camera", "Distance", "0.8");
     const ref = await decodeInPage(join(REF, "renders/hero_light.png"));
     const dark = (img: Rgba8) => Uint8Array.from({ length: img.width * img.height }, (_, px) =>
       (0.2126 * img.data[px * 4] + 0.7152 * img.data[px * 4 + 1] + 0.0722 * img.data[px * 4 + 2] < 90 ? 1 : 0));
     const rows: string[] = [];
     for (const turn of [80, -80, 260, 100]) {
-      await setField("pose", "Turntable", String(turn));
+      await setField("camera", "Part angle", String(turn));
       const shot = await previewShot(`hero-turntable-${turn}`);
       const small = resize(ref, shot.img.width, shot.img.height);
       if (turn === 80) writeFileSync(join(OUT, "hero-preview-vs-old-still.png"), encodePng(sideBySide(shot.img, small)));

@@ -99,11 +99,11 @@ try {
     writeFileSync(join(work, `${name}.log`), `state ${report.state} in ${seconds} s\n${output}${error}\n${JSON.stringify(images, null, 1)}\n`);
     await page.waitForTimeout(4000);
     // The rail as a visitor first sees it: the Agent section folded, scrolled to the top.
-    await page.evaluate(() => {
-      const agent = document.querySelector<HTMLDetailsElement>('details.section[data-section="agent"]');
-      if (agent !== null) agent.open = false;
-      document.querySelector(".rail")?.scrollTo(0, 0);
-    });
+    const agent = page.locator('.section[data-section="agent"]');
+    if ((await agent.getAttribute("data-open")) !== null) {
+      await agent.locator(":scope > .disclosure-head .disclosure-toggle").click();
+    }
+    await page.evaluate(() => { document.querySelector(".rail")?.scrollTo(0, 0); });
     await page.waitForTimeout(500);
     await page.screenshot({ path: join(work, `${name}-page.png`) });
     say(`${name}: ${report.state} in ${seconds} s, ${shots} thumbnails`);

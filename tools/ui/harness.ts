@@ -73,11 +73,11 @@ export async function setNumber(page: Page, name: string, value: string): Promis
 }
 
 export function section(page: Page, id: string): Locator {
-  return page.locator(`details.section[data-section="${id}"]`);
+  return page.locator(`.section[data-section="${id}"]`);
 }
 
 export async function openSection(page: Page, id: string): Promise<Locator> {
   const s = section(page, id);
-  if ((await s.getAttribute("open")) === null) await s.locator("> summary").click();
+  if ((await s.getAttribute("data-open")) === null) await s.locator(":scope > .disclosure-head .disclosure-toggle").click();
   return s;
 }

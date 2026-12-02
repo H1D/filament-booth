@@ -1,8 +1,8 @@
-import { useId, useRef, useState } from "react";
+import { useId, useRef } from "react";
 import { defaultDocument } from "../document";
 import { framePart } from "../scene";
-import { encodeShareUrl } from "../share";
 import { downloadAs } from "./download";
+import { restoreOf } from "./model";
 import { describeError, useEdit, useHost } from "./hooks";
 import { Icon } from "./icons";
 
@@ -12,28 +12,18 @@ export function SetupPanel() {
   const { booth, ui } = useHost();
   const edit = useEdit();
   const input = useRef<HTMLInputElement>(null);
-  const confirm = useRef<HTMLDivElement>(null);
+  const confirm = useRef<HTMLDialogElement>(null);
   const confirmId = useId();
-  const [copied, setCopied] = useState(false);
-
-  const copyLink = async () => {
-    try {
-      const base = `${location.origin}${location.pathname}`;
-      const url = await encodeShareUrl(base, booth.doc, booth.partMeta);
-      history.replaceState(null, "", new URL(url).hash);
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => { setCopied(false); }, 1800);
-      ui.setNotice(null);
-    } catch (e) {
-      ui.setNotice(`Could not copy share link. ${describeError(e)}`);
-    }
-  };
+  const keep = useRef<HTMLButtonElement>(null);
+  /** Everything a whole-setup change replaces, so its Undo can put it all back. */
+  const everything = ["slicing", "filament", "studio", "lookBase", "camera", "pose", "output", "props"] as const;
 
   const importFile = async (file: File) => {
     try {
+      const undo = restoreOf(booth.doc, everything);
       booth.importJson(await file.text());
       ui.setNotice(null);
+      ui.toast(`Imported ${file.name}. It replaced every setting of this scene.`, () => { edit(undo); }, { anchor: ".import-json" });
     } catch (e) {
       ui.setNotice(`Could not import ${file.name}. ${describeError(e)}`);
     }
@@ -42,23 +32,22 @@ export function SetupPanel() {
   /** Defaults for every setting. The open part is framed again, since the default camera knows nothing about its size. */
   const resetAll = () => {
     const mesh = booth.scene.part?.mesh ?? null;
+    const undo = restoreOf(booth.doc, everything);
     edit((draft) => {
       Object.assign(draft, defaultDocument());
       if (mesh !== null) Object.assign(draft.camera, framePart(mesh, draft.camera, draft.output.aspect));
     });
-    confirm.current?.hidePopover();
+    confirm.current?.close();
+    ui.toast("Reset every setting of this scene.", () => { edit(undo); }, { anchor: ".export-json", take: true });
   };
 
   return (
     <>
       <div className="actions">
-        <button type="button" className="btn" onClick={() => { void copyLink(); }}>
-          <Icon name="link" />{copied ? "Copied link" : "Copy link"}
-        </button>
-        <button type="button" className="btn" onClick={() => { downloadAs(SETUP_FILE, new Blob([booth.exportJson()], { type: "application/json" })); }}>
+        <button type="button" className="btn export-json" onClick={() => { downloadAs(SETUP_FILE, new Blob([booth.exportJson()], { type: "application/json" })); ui.toast(`Saved the setup to your downloads as ${SETUP_FILE}.`); }}>
           <Icon name="save" />Export JSON
         </button>
-        <button type="button" className="btn" onClick={() => { input.current?.click(); }}>
+        <button type="button" className="btn import-json" onClick={() => { input.current?.click(); }}>
           <Icon name="upload" />Import JSON
         </button>
         <input ref={input} type="file" accept="application/json,.json" hidden aria-label="Import a setup file"
@@ -68,19 +57,23 @@ export function SetupPanel() {
             if (file !== undefined) void importFile(file);
           }} />
       </div>
-      <p className="note">Every setting encodes into the URL hash for sharing and saves in this browser. Big 3D models stay in this browser's local cache; on another machine, drop the model file to keep the link's exact camera.</p>
+      <p className="hint">Settings save in this browser as you go. Copy link, in the top bar, copies a link with every setting; whoever opens it on another machine drops the same model file in.</p>
       <div className="actions">
-        <button type="button" className="btn danger reset-all" popoverTarget={confirmId} popoverTargetAction="toggle">
+        <button type="button" className="btn danger reset-all" aria-haspopup="dialog"
+          onClick={() => { confirm.current?.showModal(); keep.current?.focus(); }}>
           Reset everything
         </button>
       </div>
-      <div id={confirmId} ref={confirm} popover="auto" className="confirm" role="alertdialog" aria-label="Reset everything">
-        <p>Put every setting back to its default? The open part stays.</p>
-        <div className="actions">
-          <button type="button" className="btn" popoverTarget={confirmId} popoverTargetAction="hide">Keep my settings</button>
-          <button type="button" className="btn primary" onClick={resetAll}>Reset everything</button>
-        </div>
-      </div>
+      {/* A modal confirmation: Tab stays inside, Escape keeps the settings, focus starts on the safe choice
+          and goes back to the button that opened it. */}
+      <dialog id={confirmId} ref={confirm} className="confirm" role="alertdialog" aria-label="Reset everything"
+        aria-describedby={`${confirmId}-text`}>
+        <p id={`${confirmId}-text`}>Put every setting of this scene back to its default? The open part and other scenes stay. Undo can bring them back.</p>
+        <form method="dialog" className="actions">
+          <button ref={keep} type="submit" className="btn primary">Keep my settings</button>
+          <button type="button" className="btn quiet danger" onClick={resetAll}>Reset everything</button>
+        </form>
+      </dialog>
     </>
   );
 }

@@ -123,17 +123,35 @@ describe("Slider", () => {
     expect(onChange.mock.calls.map((x) => x[0])).toEqual([500, 0, 1e6]);
   });
 
-  test("text that is not a number is dropped, and Escape drops what was typed", () => {
+  test("text that is not a number stays in the box, marked and explained, and Escape drops it", () => {
     const onChange = vi.fn();
     const c = mount(<Slider {...props} onChange={onChange} />);
     const input = field(c, "Power value");
-    typeInto(input, "abc");
+    typeInto(input, "12abc34");
     press(input, "Enter");
+    expect(input.value).toBe("12abc34");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(c.querySelector("[role=alert]")?.textContent).toMatch(/not a number/);
+    press(input, "Escape");
     expect(input.value).toBe("12.5");
+    expect(input.getAttribute("aria-invalid")).toBe("false");
     typeInto(input, "33");
     press(input, "Escape");
     expect(input.value).toBe("12.5");
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  test("refused text is dropped once the value changes another way, and does not come back with the value", () => {
+    const c = mount(<Slider {...props} onChange={() => {}} />);
+    const input = field(c, "Power value");
+    typeInto(input, "abc");
+    press(input, "Enter");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    act(() => { root?.render(<Slider {...props} value={30} onChange={() => {}} />); });
+    act(() => { root?.render(<Slider {...props} value={12.5} onChange={() => {}} />); });
+    expect(input.value).toBe("12.5");
+    expect(input.getAttribute("aria-invalid")).toBe("false");
+    expect(c.querySelector("[role=alert]")?.textContent ?? "").not.toMatch(/not a number/);
   });
 
   test("a comma decimal and a trailing unit are understood", () => {
@@ -143,6 +161,17 @@ describe("Slider", () => {
     typeInto(input, "7,5 W");
     press(input, "Enter");
     expect(onChange).toHaveBeenCalledExactlyOnceWith(7.5);
+  });
+
+  test("a comma after a leading zero is a decimal point, and a comma after other digits groups thousands", () => {
+    const onChange = vi.fn();
+    const c = mount(<Slider {...props} onChange={onChange} />);
+    const input = field(c, "Power value");
+    typeInto(input, "0,125");
+    press(input, "Enter");
+    typeInto(input, "1,600");
+    press(input, "Enter");
+    expect(onChange.mock.calls.map((x) => x[0])).toEqual([0.125, 1600]);
   });
 
   test("a whole-number field rounds what is typed", () => {

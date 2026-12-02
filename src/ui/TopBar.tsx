@@ -1,30 +1,49 @@
-import { useRef } from "react";
-import { LOOK_IDS } from "../document";
-import { applyLook } from "../edits";
-import { LOOK_PRESETS } from "../presets";
+import { useEffect, useRef } from "react";
 import { AgentBadge } from "./AgentPanel";
-import { useDoc, useEdit, useHost, useLookModified, usePhotoSession, usePrint } from "./hooks";
+import { useHistory, useHost, usePhotoSession, usePrint } from "./hooks";
 import { Icon, Mark } from "./icons";
+import { stepHistory } from "./history-note";
+import { useShareLink } from "./share-link";
 
 export const ACCEPTED_FILES = ".stl,.gcode,.3mf";
 
+/** The keys that take a photo from anywhere, in words. */
+export const PHOTO_KEYS_WORDS = "Ctrl+Enter (⌘+Enter on a Mac)";
+
 export function TopBar() {
-  const { booth, photos } = useHost();
-  const doc = useDoc();
+  const { booth, photos, ui } = useHost();
   const print = usePrint();
-  const edit = useEdit();
-  const modified = useLookModified();
   const { run } = usePhotoSession();
+  const { canUndo, canRedo } = useHistory();
+  const share = useShareLink();
   const picker = useRef<HTMLInputElement>(null);
   const hasPart = print.status === "ready" || (print.status === "error" && print.loaded !== null);
   const rendering = run.phase === "running";
+  const takeOrShow = () => {
+    if (!hasPart) ui.toast("Open a part first: drop an STL or G-code, or try the sample.");
+    else if (rendering) photos.reopen();
+    else photos.take();
+  };
+  // Ctrl+Enter (Cmd+Enter) takes the photo from wherever focus is, so it is never a long way back up the rail.
+  const take = useRef(takeOrShow);
+  useEffect(() => { take.current = takeOrShow; });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.defaultPrevented) return;
+      if (document.querySelector("dialog[open]") !== null) return;
+      e.preventDefault();
+      take.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); };
+  }, []);
 
   return (
     <header className="topbar">
-      <div className="brand"><Mark /><span>Filament Booth</span></div>
+      <h1 className="brand"><Mark /><span>Filament Booth</span></h1>
 
-      <button type="button" className="btn" onClick={() => { picker.current?.click(); }}>
-        <Icon name="open" />Open file
+      <button type="button" className="btn open-file" onClick={() => { picker.current?.click(); }}>
+        <Icon name="open" /><span className="label">Open<span className="long"> file</span></span>
       </button>
       <input ref={picker} type="file" accept={ACCEPTED_FILES} hidden aria-label="Open an STL or G-code file"
         onChange={(e) => {
@@ -33,28 +52,34 @@ export function TopBar() {
           if (file !== undefined) void booth.open(file);
         }} />
 
-      <div className="look-pick">
-        <label htmlFor="look-select">Look</label>
-        <select id="look-select" value={doc.lookBase ?? ""}
-          onChange={(e) => {
-            const id = LOOK_IDS.find((l) => l === e.target.value);
-            if (id !== undefined) edit(applyLook(id));
-          }}>
-          {doc.lookBase === null ? <option value="" disabled>Custom</option> : null}
-          {LOOK_IDS.map((id) => <option key={id} value={id}>{LOOK_PRESETS[id].label}</option>)}
-        </select>
-        {modified ? <span className="tag" data-tone="accent" title="The studio no longer matches this look">modified</span> : null}
-      </div>
-
       <div className="spacer" />
 
       <AgentBadge />
 
-      <button type="button" className="photo" disabled={!hasPart || rendering}
-        title={!hasPart ? "Open a part first" : rendering ? "A photo is rendering" : "Render a photo of what the preview shows"}
-        onClick={() => { photos.take(); }}>
-        <Icon name="camera" />PHOTO
+      <div className="history" role="group" aria-label="History">
+        <button type="button" className="btn quiet" disabled={!canUndo} aria-keyshortcuts="Control+Z Meta+Z"
+          onClick={() => { stepHistory(booth, ui, "undo"); }}>
+          <Icon name="undo" /><span className="label">Undo</span>
+        </button>
+        <button type="button" className="btn quiet" disabled={!canRedo} aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
+          onClick={() => { stepHistory(booth, ui, "redo"); }}>
+          <Icon name="redo" /><span className="label">Redo</span>
+        </button>
+      </div>
+
+      <button type="button" className="btn share" aria-describedby="copy-link-why" onClick={() => { void share.copy(); }}>
+        <Icon name="share" /><span className="label">{share.copied ? "Copied" : "Copy link"}</span>
       </button>
+      <span id="copy-link-why" className="sr-only">A link to this setup, to share it.</span>
+
+      {/* aria-disabled, not disabled: the button stays focusable and a press says why nothing happens. */}
+      <button type="button" className="photo" aria-disabled={!hasPart} aria-describedby="photo-why" aria-keyshortcuts="Control+Enter Meta+Enter"
+        onClick={takeOrShow}>
+        <Icon name="camera" />Take photo
+      </button>
+      <span id="photo-why" className="sr-only">
+        {!hasPart ? "Open a part first." : rendering ? "A photo is rendering; this shows it." : `Renders a photo of what the preview shows. ${PHOTO_KEYS_WORDS} does it from anywhere.`}
+      </span>
     </header>
   );
 }

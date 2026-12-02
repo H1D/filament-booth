@@ -1,10 +1,15 @@
-import { AGX_LOOKS, BOUNDS, OPTICS_PRESET_IDS, REST_FACES, deg, type AgxLook, type FilmOptics, type OpticsPresetId, type Pose } from "../document";
-import { applyOpticsPreset } from "../edits";
-import { OPTICS_PRESETS } from "../presets";
-import { Group, Scope, Select, Slider, Switch, type Option } from "./controls";
+import {
+  AGX_LOOKS, BOUNDS, OPTICS_PRESET_IDS, REST_FACES, deg,
+  type AgxLook, type FilmOptics, type OpticsPresetId, type Pose,
+} from "../document";
+import { applyOpticsPreset, type Edit } from "../edits";
+import type { BeadMesh } from "../print";
+import { ASPECT_PRESETS, OPTICS_PRESETS } from "../presets";
+import { Fold, Group, Scope, Segmented, Select, Slider, Switch, type Option } from "./controls";
 import { linear, logarithmic } from "./mappings";
-import { useDoc, useEdit, useScene } from "./hooks";
-import { DEFAULTS, formatDuration, isSame, titleCase } from "./model";
+import { useDoc, useEdit, useHost, usePhotoSession, useScene } from "./hooks";
+import { Icon } from "./icons";
+import { DEFAULTS, QUALITY_LEVELS, formatDuration, isSame, keepFramed, restoreOf, titleCase } from "./model";
 
 const TURNTABLE = linear(BOUNDS.turntableDeg);
 const LONG_EDGE = linear(BOUNDS.longEdgePx);
@@ -33,76 +38,162 @@ const FACE_LABELS: Record<Pose["restFace"], string> = {
   plate: "Plate, as printed", top: "Top", front: "Front", back: "Back", left: "Left", right: "Right",
 };
 const FACES: Option<Pose["restFace"]>[] = REST_FACES.map((value) => ({ value, label: FACE_LABELS[value] }));
-const LOOKS: Option<AgxLook>[] = AGX_LOOKS.map((value) => ({ value, label: titleCase(value) }));
+const CONTRASTS: Option<AgxLook>[] = AGX_LOOKS.map((value) => ({ value, label: titleCase(value) }));
+
+
+// ---- shape ------------------------------------------------------------------------
+
+type Aspect = { w: number; h: number };
+
+/** The preset whose ratio matches, in either orientation. */
+function presetOf(aspect: Aspect): string | null {
+  const match = ASPECT_PRESETS.find((p) => (p.w === aspect.w && p.h === aspect.h) || (p.w === aspect.h && p.h === aspect.w));
+  return match?.label ?? null;
+}
+
+/** A preset keeps the frame's orientation: a landscape frame stays landscape when the ratio changes.
+ *  A square frame has none, so it takes the preset as labelled. */
+function applyAspect(label: string, current: Aspect): Aspect {
+  const preset = ASPECT_PRESETS.find((p) => p.label === label);
+  if (preset === undefined) return current;
+  if (current.w === current.h) return { w: preset.w, h: preset.h };
+  const short = Math.min(preset.w, preset.h);
+  const long = Math.max(preset.w, preset.h);
+  return current.w > current.h ? { w: long, h: short } : { w: short, h: long };
+}
+
+/** A change of the frame's shape; a framed camera stays framed, so the part still fits the new frame. */
+function reshape(next: (a: Aspect) => Aspect, mesh: BeadMesh | null): Edit {
+  return keepFramed(mesh, (d) => { d.output.aspect = next(d.output.aspect); });
+}
+
+const orientation = (a: Aspect): string => (a.w === a.h ? "square" : a.w > a.h ? "landscape" : "portrait");
+
+// ---- panels -----------------------------------------------------------------------
 
 export function PosePanel() {
   const { pose } = useDoc();
   const edit = useEdit();
   return (
     <>
-      <Slider label="Turntable" unit="°" mapping={TURNTABLE} value={pose.turntableDeg} defaultValue={DEFAULTS.pose.turntableDeg}
-        hint="Turns the part on the floor. The camera and lights stay where they are."
+      <Slider label="Part angle" unit="°" mapping={TURNTABLE} value={pose.turntableDeg} defaultValue={DEFAULTS.pose.turntableDeg}
+        hint="Which side of the part faces the camera; Turn on the preview steps it by 45°. Camera and lights stay put."
         onChange={(v) => { edit((d) => { d.pose.turntableDeg = deg(v); }); }} />
       <Select label="Rest face" value={pose.restFace} options={FACES}
-        hint="Which printed face lies on the floor. Faces are named as the default camera sees the part as printed."
+        hint="Which face of the print lies on the floor."
         onChange={(face) => { edit((d) => { d.pose.restFace = face; }); }} />
     </>
   );
 }
 
-export function OutputPanel() {
-  const { output } = useDoc();
-  const { film } = useScene();
+/**
+ * What the photo looks like and what comes out: the look, the frame's shape,
+ * quality, size and a transparent background. The choices a seller makes for
+ * every photo are here, open; the rest is folded under "More photo settings".
+ */
+export function PhotoPanel() {
+  const doc = useDoc();
+  const { output } = doc;
+  const { film, part } = useScene();
+  const mesh = part?.mesh ?? null;
   const edit = useEdit();
-  const megapixels = (film.width * film.height) / 1e6;
+  const { booth, ui } = useHost();
+  const aspect = presetOf(output.aspect);
+  const { shots } = usePhotoSession();
+  const last = shots.length === 0 ? null : shots[shots.length - 1];
+  const quality = QUALITY_LEVELS.find((q) => Number(q.value) === output.samples) ?? null;
+  const square = output.aspect.w === output.aspect.h;
+  const portrait = output.aspect.h > output.aspect.w;
+  const limit = output.timeLimitS === 0 ? "No time limit." : `A photo stops at the ${formatDuration(output.timeLimitS, true)} limit.`;
+  // Each chip reads as the frame it gives now: in a portrait frame 3:2 is 2:3.
+  const shapes: Option<string>[] = ASPECT_PRESETS.map((p) => {
+    if (square || p.w === p.h) return { value: p.label, label: p.label };
+    const long = Math.max(p.w, p.h), short = Math.min(p.w, p.h);
+    return { value: p.label, label: portrait ? `${short}:${long}` : `${long}:${short}` };
+  });
+
   return (
     <>
+      <div className="shape-row">
+        <Segmented label="Shape" value={aspect} options={shapes}
+          hint={`${orientation(output.aspect)}, ${film.width} by ${film.height} px.`.replace(/^./, (c) => c.toUpperCase())}
+          onChange={(label) => { edit(reshape((a) => applyAspect(label, a), mesh)); }} />
+        {square ? null : (
+          <button type="button" className="btn rotate-frame"
+            onClick={() => { edit(reshape((a) => ({ w: a.h, h: a.w }), mesh)); }}>
+            <Icon name="rotate" />{portrait ? "Make landscape" : "Make portrait"}
+          </button>
+        )}
+      </div>
+
+      <Segmented label="Quality" value={quality?.value ?? null} options={QUALITY_LEVELS}
+        hint={qualityHint(output.samples, quality?.label ?? null, last, film.width * film.height, output.timeLimitS, limit)}
+        onChange={(v) => { edit((d) => { d.output.samples = Number(v); }); }} />
+
       <Slider label="Long edge" unit="px" mapping={LONG_EDGE} value={output.longEdgePx} defaultValue={DEFAULTS.output.longEdgePx}
-        hint="1600 px suits a marketplace listing: Amazon zooms images from 1000 px and recommends 1600 or more. Go larger for print."
+        hint={output.longEdgePx > 4000
+          ? "The photo's longer side. This large takes much longer."
+          : "The photo's longer side. 1600 px suits a listing."}
         onChange={(v) => { edit((d) => { d.output.longEdgePx = v; }); }} />
-      <p className="readout size" aria-live="polite">
-        {film.width} by {film.height} px, {megapixels.toFixed(1)} megapixels
-      </p>
-      <Slider label="Samples" mapping={SAMPLES} value={output.samples} defaultValue={DEFAULTS.output.samples}
-        hint="The quality you are aiming for. More samples means less noise and a longer wait. With Denoise on, 32 holds up in a listing's full-size zoom. Go higher for print or close-ups. The time limit below caps the wait."
-        onChange={(v) => { edit((d) => { d.output.samples = v; }); }} />
-      <Select label="Time limit" value={String(output.timeLimitS)} options={timeLimitOptions(output.timeLimitS)}
-        hint="The longest a photo may take. When the time is up, the photo is made from the samples taken so far, so it may be a little noisier than the target. It stops sooner if the samples are done first. A photo can also be finished early."
-        onChange={(s) => { edit((d) => { d.output.timeLimitS = Number(s); }); }} />
-      <Select label="AgX look" value={output.viewTransform.look} options={LOOKS}
-        hint="The contrast curve applied when the photo is developed."
-        onChange={(look) => { edit((d) => { d.output.viewTransform = { kind: "agx", look }; }); }} />
-      <Scope name="Lens and film">
-        <Group title="Lens and film">
-          <Select label="Profile" value={opticsPresetOf(output.optics) ?? ""} options={OPTICS_OPTIONS}
-            hint="Copies subtle camera lens and sensor imperfections into the sliders below. Clean leaves Cycles and AgX untouched."
-            onChange={(id) => { edit(applyOpticsPreset(id)); }} />
-          <Slider label="Grain" mapping={OPTICS} value={output.optics.grain} defaultValue={DEFAULTS.output.optics.grain}
-            hint="Sensor ISO grain, stronger in shadows and muted in highlights."
-            onChange={(v) => { edit((d) => { d.output.optics.grain = v; }); }} />
-          <Slider label="Glare" mapping={OPTICS} value={output.optics.glare} defaultValue={DEFAULTS.output.optics.glare}
-            hint="Optical highlight bloom and veiling glare in linear light before AgX."
-            onChange={(v) => { edit((d) => { d.output.optics.glare = v; }); }} />
-          <Slider label="Vignette" mapping={OPTICS} value={output.optics.vignette} defaultValue={DEFAULTS.output.optics.vignette}
-            hint="Natural light falloff towards the corners of the lens."
-            onChange={(v) => { edit((d) => { d.output.optics.vignette = v; }); }} />
-          <Slider label="Chromatic" mapping={OPTICS} value={output.optics.chromatic} defaultValue={DEFAULTS.output.optics.chromatic}
-            hint="Subtle lateral red and blue colour fringing towards the frame edges."
-            onChange={(v) => { edit((d) => { d.output.optics.chromatic = v; }); }} />
-          <Slider label="Softness" mapping={OPTICS} value={output.optics.softness} defaultValue={DEFAULTS.output.optics.softness}
-            hint="Optical lens softness, sharpest at the centre and slightly softer at the corners."
-            onChange={(v) => { edit((d) => { d.output.optics.softness = v; }); }} />
-          <Slider label="Warmth" mapping={OPTICS_WARMTH} value={output.optics.warmth} defaultValue={DEFAULTS.output.optics.warmth}
-            hint="White-balance drift from cool to warm."
-            onChange={(v) => { edit((d) => { d.output.optics.warmth = v; }); }} />
-        </Group>
-      </Scope>
-      <Switch label="Transparent background" checked={output.transparentBackground}
-        hint="Keeps the part and its shadow and drops the backdrop."
-        onChange={(on) => { edit((d) => { d.output.transparentBackground = on; }); }} />
-      <Switch label="Denoise" checked={output.denoise}
-        hint="Cleans the leftover noise out of the finished photo with Intel Open Image Denoise, as Blender does, so fewer samples look clean. Runs on the graphics card once sampling ends."
-        onChange={(on) => { edit((d) => { d.output.denoise = on; }); }} />
+
+
+      <Fold title="More photo settings">
+        <Slider label="Samples" mapping={SAMPLES} value={output.samples} defaultValue={DEFAULTS.output.samples}
+          hint="Render passes per pixel. More means less noise and a longer wait."
+          onChange={(v) => { edit((d) => { d.output.samples = v; }); }} />
+        <Select label="Time limit" value={String(output.timeLimitS)} options={timeLimitOptions(output.timeLimitS)}
+          hint="The longest a photo may take. When time is up it uses the samples taken so far."
+          onChange={(s) => { edit((d) => { d.output.timeLimitS = Number(s); }); }} />
+        <Switch label="Denoise" checked={output.denoise}
+          hint="Cleans leftover noise from the finished photo, so fewer samples look clean."
+          onChange={(on) => { edit((d) => { d.output.denoise = on; }); }} />
+        <Select label="Contrast" value={output.viewTransform.look} options={CONTRASTS}
+          hint="How punchy the shadows and highlights are. None keeps the photo as rendered."
+          onChange={(look) => { edit((d) => { d.output.viewTransform = { kind: "agx", look }; }); }} />
+        <Scope name="Film character">
+          <Group title="Film character">
+            <Select label="Profile" value={opticsPresetOf(output.optics) ?? ""} options={OPTICS_OPTIONS}
+              hint="Copies a camera's subtle lens and sensor flaws into the sliders below. Clean adds none."
+              onChange={(id) => {
+              const custom = opticsPresetOf(output.optics) === null;
+              const undo = restoreOf(booth.doc, ["output.optics"]);
+              edit(applyOpticsPreset(id));
+              if (custom) ui.toast(`Switched to the ${OPTICS_PRESETS[id].label} profile. It replaced your own film character sliders.`, () => { edit(undo); });
+            }} />
+            <Slider label="Grain" mapping={OPTICS} value={output.optics.grain} defaultValue={DEFAULTS.output.optics.grain}
+              hint="Sensor grain, strongest in the shadows."
+              onChange={(v) => { edit((d) => { d.output.optics.grain = v; }); }} />
+            <Slider label="Glare" mapping={OPTICS} value={output.optics.glare} defaultValue={DEFAULTS.output.optics.glare}
+              hint="A soft glow around bright highlights."
+              onChange={(v) => { edit((d) => { d.output.optics.glare = v; }); }} />
+            <Slider label="Vignette" mapping={OPTICS} value={output.optics.vignette} defaultValue={DEFAULTS.output.optics.vignette}
+              hint="Darker corners, as a real lens gives."
+              onChange={(v) => { edit((d) => { d.output.optics.vignette = v; }); }} />
+            <Slider label="Chromatic" mapping={OPTICS} value={output.optics.chromatic} defaultValue={DEFAULTS.output.optics.chromatic}
+              hint="Faint red and blue fringes towards the edges."
+              onChange={(v) => { edit((d) => { d.output.optics.chromatic = v; }); }} />
+            <Slider label="Softness" mapping={OPTICS} value={output.optics.softness} defaultValue={DEFAULTS.output.optics.softness}
+              hint="Sharp in the middle, slightly soft in the corners."
+              onChange={(v) => { edit((d) => { d.output.optics.softness = v; }); }} />
+            <Slider label="Warmth" mapping={OPTICS_WARMTH} value={output.optics.warmth} defaultValue={DEFAULTS.output.optics.warmth}
+              hint="White balance, from cool to warm."
+              onChange={(v) => { edit((d) => { d.output.optics.warmth = v; }); }} />
+          </Group>
+        </Scope>
+      </Fold>
     </>
   );
+}
+
+/**
+ * What a quality costs in time. Before the first photo, against Standard; after it, in seconds,
+ * scaled by samples from how long the last photo took here, and whether the time limit will stop it.
+ */
+function qualityHint(samples: number, level: string | null, last: { readonly seconds: number; readonly photo: { readonly samples: number; readonly width: number; readonly height: number } } | null, pixels: number, limitS: number, limit: string): string {
+  const named = level === null ? `Custom, ${samples} samples` : `${samples} samples`;
+  if (last === null || last.photo.samples === 0) return `${named}. Against Standard, Draft takes half the time, High 4 times and Best 16. ${limit}`;
+  // The time grows with both the samples and the pixels, against the last photo's.
+  const estimate = last.seconds * (samples / last.photo.samples) * (pixels / Math.max(1, last.photo.width * last.photo.height));
+  const over = limitS > 0 && estimate > limitS;
+  return `${named}. About ${formatDuration(Math.max(1, estimate))} here, going by the last photo.${over ? ` That passes the limit, so it would stop early and be a little noisier.` : ` ${limit}`}`;
 }

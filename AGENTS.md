@@ -15,6 +15,7 @@ bun run typecheck:dev  # tools and dev page types
 bun run lint           # oxlint
 bun run build          # tsc -b && vite build into dist/
 bun run ui:drive       # panels on dev/panels.html with fakes, headless Chromium
+bun tools/ui/usability.ts [label]  # usability out of 10: 20 tasks costed with KLM on desktop and phone, plus 12 checks (tools/ui/out/usability/)
 bun run e2e [flows]    # real app in a hardware-GPU Chromium (needs gamescope, Blender 5.2.3)
 bun run agent          # the agent bridge: an MCP server on stdio plus the loopback socket the tab dials (--pair prints the link)
 bun run bridge:build   # bundle the bridge for Node into packages/bridge/bridge.mjs, the filament-booth npm package

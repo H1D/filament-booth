@@ -2,8 +2,8 @@ import { describe, expect, test } from "vitest";
 import { deg, m, mm, watts } from "../src/document";
 import { applyFilamentPreset, applyLook, patchLight, setFocal } from "../src/edits";
 import type { BeadMesh, LoadedPrint, PrintSource, PrintState, SlicedPrint } from "../src/print";
-import { DEFAULTS, SECTION_IDS, formatDuration, isSame, lookLight, printSource, sectionState, slicingEditable, sourceName, stageLabel, titleCase, type SectionId } from "../src/ui/model";
-import { defaultFStopForPart } from "../src/scene";
+import { DEFAULTS, SECTION_IDS, isFramed, keepFramed, formatDuration, isSame, lookLight, printSource, sectionState, slicingEditable, sourceName, stageLabel, titleCase, type SectionId, SECTION_PATHS, restoreOf } from "../src/ui/model";
+import { defaultFStopForPart, framePart } from "../src/scene";
 import { boothWith } from "./ui-fixtures";
 
 const stl: PrintSource = { kind: "stl", file: new File([], "bracket.stl"), fileHash: "x" };
@@ -41,9 +41,12 @@ describe("section state", () => {
     ["lights", (b) => { b.update(patchLight("top", { powerW: watts(30) })); }],
     ["world", (b) => { b.update((d) => { d.studio.backdrop.roughness = 0.9; }); }],
     ["camera", (b) => { b.update((d) => { d.camera.fStop = 4; }); }],
-    ["pose", (b) => { b.update((d) => { d.pose.turntableDeg = deg(30); }); }],
-    ["output", (b) => { b.update((d) => { d.output.samples = 1024; }); }],
-    ["output", (b) => { b.update((d) => { d.output.timeLimitS = 0; }); }],
+    ["camera", (b) => { b.update((d) => { d.pose.turntableDeg = deg(30); }); }],
+    ["look", (b) => { b.update((d) => { d.studio.backdrop.color = [1, 1, 1]; }); }],
+    ["look", (b) => { b.update((d) => { d.output.transparentBackground = true; }); }],
+    ["photo", (b) => { b.update((d) => { d.output.samples = 1024; }); }],
+    ["photo", (b) => { b.update((d) => { d.output.timeLimitS = 0; }); }],
+    ["photo", (b) => { b.update((d) => { d.output.aspect = { w: 4, h: 5 }; }); }],
   ])("%s is marked after an edit and its reset restores it", (id, edit) => {
     const { booth } = boothWith();
     edit(booth);
@@ -54,12 +57,32 @@ describe("section state", () => {
     expect(stateOf(booth, empty, id).modified).toBe(false);
   });
 
-  test("the camera is marked by focal length, aperture, focus or aspect, but not by orbiting", () => {
+  test("the camera is marked by focal length, aperture, focus or its angles, but not by zoom or the photo's shape", () => {
     const { booth } = boothWith();
-    booth.update((d) => { d.camera.azimuth = deg(40); d.camera.elevation = deg(10); d.camera.distance = m(1.2); });
+    booth.update((d) => { d.camera.distance = m(1.2); });
+    booth.update((d) => { d.output.aspect = { w: 16, h: 9 }; });
+    expect(stateOf(booth, empty, "camera").modified).toBe(false);
+    booth.update((d) => { d.camera.azimuth = deg(40); d.camera.elevation = deg(10); });
+    expect(stateOf(booth, empty, "camera").modified).toBe(true);
+    const reset = stateOf(booth, empty, "camera").reset;
+    if (reset !== null) booth.update(reset);
+    expect(booth.doc.camera.azimuth).toBe(DEFAULTS.camera.azimuth);
+    expect(booth.doc.camera.elevation).toBe(DEFAULTS.camera.elevation);
     expect(stateOf(booth, empty, "camera").modified).toBe(false);
     booth.update(setFocal(50));
     expect(stateOf(booth, empty, "camera").modified).toBe(true);
+  });
+
+  test("the transparent background belongs to Look: it does not mark Photo settings, and their Reset keeps it", () => {
+    const { booth } = boothWith();
+    booth.update((d) => { d.output.transparentBackground = true; });
+    expect(stateOf(booth, empty, "photo").modified).toBe(false);
+    expect(stateOf(booth, empty, "look").modified).toBe(true);
+    booth.update((d) => { d.output.samples = 128; });
+    const reset = stateOf(booth, empty, "photo").reset;
+    if (reset !== null) booth.update(reset);
+    expect(booth.doc.output.samples).toBe(DEFAULTS.output.samples);
+    expect(booth.doc.output.transparentBackground).toBe(true);
   });
 
   test("resetting the camera keeps the framing: the distance follows the focal length back", () => {
@@ -72,12 +95,44 @@ describe("section state", () => {
     expect(booth.doc.camera.distance).toBeCloseTo((wide * 85) / 35, 9);
   });
 
+  test("a lens or shape change keeps a framed camera framed, and a zoom marks the camera", () => {
+    const { booth } = boothWith();
+    const part = loaded(stl, "booth");
+    const open: PrintState = { status: "ready", loaded: part };
+    booth.update((d) => { Object.assign(d.camera, framePart(part.mesh, d.camera, d.output.aspect)); });
+    expect(isFramed(part.mesh, booth.doc.camera, booth.doc.output.aspect)).toBe(true);
+    booth.update(keepFramed(part.mesh, setFocal(35)));
+    expect(isFramed(part.mesh, booth.doc.camera, booth.doc.output.aspect)).toBe(true);
+    booth.update(keepFramed(part.mesh, (d) => { d.output.aspect = { w: 16, h: 9 }; }));
+    expect(isFramed(part.mesh, booth.doc.camera, booth.doc.output.aspect)).toBe(true);
+    booth.update(keepFramed(part.mesh, setFocal(DEFAULTS.camera.focalMm)));
+    booth.update((d) => { d.output.aspect = { ...DEFAULTS.output.aspect }; Object.assign(d.camera, framePart(part.mesh, d.camera, d.output.aspect)); });
+    expect(stateOf(booth, open, "camera").modified).toBe(false);
+    booth.update((d) => { d.camera.distance = m(d.camera.distance * 1.3); });
+    expect(stateOf(booth, open, "camera").modified).toBe(true);
+  });
+
+  test("a pan alone marks the camera, and its Reset looks at the part again", () => {
+    const { booth } = boothWith();
+    const part = loaded(stl, "booth");
+    const open: PrintState = { status: "ready", loaded: part };
+    booth.update((d) => { Object.assign(d.camera, framePart(part.mesh, d.camera, d.output.aspect)); d.camera.fStop = defaultFStopForPart(part.mesh, d.camera.focalMm, d.output.aspect); });
+    expect(stateOf(booth, open, "camera").modified).toBe(false);
+    booth.update((d) => { d.camera.target = [m(d.camera.target[0] + 0.05), d.camera.target[1], d.camera.target[2]]; });
+    const panned = stateOf(booth, open, "camera");
+    expect(panned.modified).toBe(true);
+    if (panned.reset !== null) booth.update(panned.reset);
+    expect(booth.doc.camera.target).toEqual(framePart(part.mesh, booth.doc.camera, booth.doc.output.aspect).target);
+    expect(stateOf(booth, open, "camera").modified).toBe(false);
+  });
+
   test("with a part open, the camera baseline f-stop is the part's dynamic f-stop", () => {
     const { booth } = boothWith();
     const part = loaded(stl, "booth");
     const open: PrintState = { status: "ready", loaded: part };
     const expected = defaultFStopForPart(part.mesh, DEFAULTS.camera.focalMm, DEFAULTS.output.aspect);
-    booth.update((d) => { d.camera.fStop = expected; });
+    // Framed as opening the part frames it, at the part's own aperture.
+    booth.update((d) => { Object.assign(d.camera, framePart(part.mesh, d.camera, d.output.aspect)); d.camera.fStop = expected; });
     expect(stateOf(booth, open, "camera").modified).toBe(false);
     booth.update((d) => { d.camera.fStop = 4; });
     const marked = stateOf(booth, open, "camera");
@@ -87,14 +142,15 @@ describe("section state", () => {
     expect(stateOf(booth, open, "camera").modified).toBe(false);
   });
 
-  test("the output section ignores the aspect, which the camera section owns", () => {
+  test("the photo section owns the shape: its reset brings the square back and leaves the camera alone", () => {
     const { booth } = boothWith();
+    booth.update(setFocal(50));
     booth.update((d) => { d.output.aspect = { w: 16, h: 9 }; });
-    const output = stateOf(booth, empty, "output");
-    expect(output.modified).toBe(false);
-    expect(stateOf(booth, empty, "camera").modified).toBe(true);
-    if (output.reset !== null) booth.update(output.reset);
-    expect(booth.doc.output.aspect).toEqual({ w: 16, h: 9 });
+    const photo = stateOf(booth, empty, "photo");
+    expect(photo.modified).toBe(true);
+    if (photo.reset !== null) booth.update(photo.reset);
+    expect(booth.doc.output.aspect).toEqual(DEFAULTS.output.aspect);
+    expect(booth.doc.camera.focalMm).toBe(50);
   });
 
   test("lights and world are compared with the look the studio came from, not with the default", () => {
@@ -199,5 +255,34 @@ describe("formatDuration", () => {
 
   test("reads before a noun without a plural", () => {
     expect([30, 60, 300, 3600].map((s) => formatDuration(s, true))).toEqual(["30 second", "1 minute", "5 minute", "1 hour"]);
+  });
+});
+
+describe("putting back", () => {
+  test("restoreOf writes back only the saved paths, keeping edits made since elsewhere", () => {
+    const { booth } = boothWith();
+    booth.update((d) => { d.pose.turntableDeg = deg(10); d.output.samples = 512; });
+    const undo = restoreOf(booth.doc, SECTION_PATHS.photo);
+    booth.update((d) => { d.output.samples = 16; });
+    booth.update((d) => { d.pose.turntableDeg = deg(20); });
+    booth.update(undo);
+    expect(booth.doc.output.samples).toBe(512);
+    expect(booth.doc.pose.turntableDeg).toBe(20);
+  });
+
+  test("Undo of a Photo settings Reset puts back the camera the Reset reframed", () => {
+    const { booth } = boothWith();
+    const part = loaded(stl, "booth");
+    const open: PrintState = { status: "ready", loaded: part };
+    booth.update(keepFramed(part.mesh, (d) => { d.output.aspect = { w: 16, h: 9 }; Object.assign(d.camera, framePart(part.mesh, d.camera, d.output.aspect)); }));
+    const before = booth.doc;
+    const reset = stateOf(booth, open, "photo").reset;
+    if (reset !== null) booth.update(reset);
+    expect(booth.doc.camera.distance).not.toBe(before.camera.distance);
+    booth.update(restoreOf(before, SECTION_PATHS.photo));
+    expect(booth.doc.output.aspect).toEqual(before.output.aspect);
+    expect(booth.doc.camera.distance).toBe(before.camera.distance);
+    expect(booth.doc.camera.fStop).toBe(before.camera.fStop);
+    expect(isFramed(part.mesh, booth.doc.camera, booth.doc.output.aspect)).toBe(true);
   });
 });

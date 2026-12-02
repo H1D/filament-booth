@@ -78,9 +78,22 @@ export function usePhotoSession(): SessionState {
   return useStore(useHost().photos.state);
 }
 
+/**
+ * A refusal in plain words, as a sentence. A document error names its setting
+ * by the last part of its path in words ("camera.fStop" is "F stop"), not by
+ * the path itself.
+ */
 export function describeError(e: unknown): string {
-  if (e instanceof DocumentError) return `${e.path}: ${e.message.replace(`${e.path}: `, "")}`;
-  return e instanceof Error ? e.message : String(e);
+  let t: string;
+  if (e instanceof DocumentError) {
+    const leaf = e.path.split(".").pop() ?? e.path;
+    const words = leaf.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/\[\d+\]/g, "").toLowerCase();
+    t = `${words.charAt(0).toUpperCase()}${words.slice(1)}: ${e.message.replace(`${e.path}: `, "").trim()}`;
+  } else {
+    const raw = (e instanceof Error ? e.message : String(e)).trim();
+    t = raw.charAt(0).toUpperCase() + raw.slice(1);
+  }
+  return /[.!?]$/.test(t) ? t : `${t}.`;
 }
 
 /** Applies an edit. A refusal lands in the status line and the document stays as it was. */
@@ -108,3 +121,14 @@ export function useAttempt(): (action: () => void) => void {
     }
   }, [ui]);
 }
+
+/** Whether undo and redo have anything to do. */
+export function useHistory(): { canUndo: boolean; canRedo: boolean } {
+  const { booth } = useHost();
+  const canUndo = useSyncExternalStore(booth.subscribe, () => booth.canUndo);
+  const canRedo = useSyncExternalStore(booth.subscribe, () => booth.canRedo);
+  return { canUndo, canRedo };
+}
+
+/** The scene on show, for typing that must not carry over to another scene with the same value. */
+export const SceneKeyContext = createContext("");

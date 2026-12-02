@@ -60,25 +60,24 @@ ul { list-style: none; }
 
 .app {
   height: 100%;
+  overflow-x: clip;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--rail);
-  grid-template-rows: 2.75rem minmax(0, 1fr) 1.75rem;
+  grid-template-rows: auto minmax(0, 1fr) 1.75rem;
   grid-template-areas: "top top" "stage rail" "status status";
 }
 
 .topbar {
   grid-area: top;
   display: flex; align-items: center; gap: 0.75rem;
-  padding: 0 0.75rem;
+  min-height: 2.75rem; padding: 0 0.75rem;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
-.brand { display: flex; align-items: center; gap: 0.5rem; font-weight: 600; letter-spacing: 0.01em; margin-right: 0.5rem; }
+.brand { display: flex; align-items: center; gap: 0.5rem; font-size: 13px; font-weight: 600; letter-spacing: 0.01em; margin-right: 0.5rem; }
 .mark { color: var(--accent); }
 .spacer { flex: 1; }
-
-.look-pick { display: flex; align-items: center; gap: 0.5rem; color: var(--text-dim); }
-.look-pick select { min-width: 7rem; }
+.history { display: flex; gap: 0.15rem; }
 
 .stage { grid-area: stage; position: relative; overflow: hidden; background: var(--stage); }
 .canvas-slot { position: absolute; inset: 0; }
@@ -87,6 +86,7 @@ ul { list-style: none; }
 
 .rail {
   grid-area: rail;
+  position: relative;
   overflow-y: auto;
   background: var(--panel);
   border-left: 1px solid var(--line);
@@ -105,7 +105,7 @@ ul { list-style: none; }
   font-variant-numeric: tabular-nums;
   white-space: nowrap; overflow: hidden;
 }
-.status-main { overflow: hidden; text-overflow: ellipsis; }
+.status-main { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .status-notice { display: inline-flex; gap: 0.5rem; align-items: center; }
 [data-tone="warn"] { color: var(--warn); }
 [data-tone="accent"] { color: var(--accent); }
@@ -123,7 +123,7 @@ ul { list-style: none; }
   transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
 }
 .btn:hover:not(:disabled), .icon-btn:hover:not(:disabled), .reset:hover { background: var(--raised-hi); }
-.btn:disabled, .photo:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn:disabled, .photo:disabled, .photo[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
 .btn[aria-pressed="true"], .btn[data-active] { background: var(--accent-wash); border-color: var(--accent); color: var(--accent); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .btn.primary:hover:not(:disabled) { background: oklch(0.85 0.14 70); }
@@ -138,11 +138,11 @@ ul { list-style: none; }
   min-height: 2rem; padding: 0 1.1rem;
   background: var(--accent); color: var(--accent-ink);
   border: 0; border-radius: var(--radius);
-  font-weight: 700; letter-spacing: 0.1em;
+  font-weight: 700; letter-spacing: 0.02em;
   cursor: pointer;
   transition: background-color 120ms var(--ease);
 }
-.photo:hover:not(:disabled) { background: oklch(0.86 0.14 70); }
+.photo:hover:not(:disabled):not([aria-disabled="true"]) { background: oklch(0.86 0.14 70); }
 
 .link { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; text-underline-offset: 0.2em; cursor: pointer; }
 
@@ -155,26 +155,39 @@ ul { list-style: none; }
 
 /* ---- rail sections ---------------------------------------------------------------- */
 
+/* A disclosure's header row: the toggle (chevron and name) first, its quick controls to the right. */
+.disclosure-head { display: flex; align-items: center; gap: 0.4rem; }
+.disclosure-head > h2 { flex: 1; min-width: 0; display: flex; }
+.disclosure-toggle {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.5rem;
+  padding: 0.4rem 0.75rem; min-height: 2.5rem; margin: 0;
+  background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; user-select: none;
+}
+.disclosure-toggle:hover { background: var(--raised); }
+.disclosure-toggle > .icon { transition: rotate 160ms var(--ease); color: var(--text-faint); flex: none; }
+[data-open] > .disclosure-head .disclosure-toggle > .icon { rotate: 90deg; }
+
 .section { border-top: 1px solid var(--line-soft); }
-.section:first-child { border-top: 0; }
-.section > summary {
-  display: flex; align-items: center; gap: 0.5rem;
-  min-height: 2.5rem; padding: 0.4rem 0.75rem;
-  cursor: pointer; list-style: none; user-select: none;
-}
-.section > summary::-webkit-details-marker { display: none; }
-.section > summary:hover { background: var(--raised); }
-.section > summary h2 {
-  flex: 1;
-  font-size: 11.5px; font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-dim);
-}
-.section[open] > summary h2 { color: var(--text); }
-.section > summary .icon, .light > summary .icon { transition: rotate 160ms var(--ease); color: var(--text-faint); }
-.section[open] > summary .icon, .light[open] > summary .icon { rotate: 90deg; }
+.section-title { flex: 1; font-size: 11.5px; font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-dim); }
+.section[data-open] .section-title { color: var(--text); }
+.section > .disclosure-head > .reset { margin-right: 0.75rem; flex: none; }
 .mod { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
 .reset { min-height: 1.5rem; padding: 0 0.5rem; font-size: 12px; color: var(--text-dim); }
+.hint { color: var(--text-dim); font-size: 12.5px; line-height: 1.4; max-width: 60ch; }
+.swatch { width: 0.8rem; height: 0.8rem; border-radius: 3px; margin-right: 0.35rem; border: 1px solid var(--line); flex: none; }
+.swatch[data-none] { background: repeating-conic-gradient(var(--raised-hi) 0 25%, var(--panel) 0 50%) 0 0 / 6px 6px; }
+/* Custom before a colour is picked: a colour wheel, so it does not read as the see-through checkerboard. */
+.swatch[data-any] { background: conic-gradient(#e53935, #fdd835, #43a047, #1e88e5, #8e24aa, #e53935); }
+.slider > .hint, .slider > .field-feedback { grid-column: 1 / -1; margin-top: -0.3rem; }
+.row > .hint, .row > .field-feedback { grid-column: 2; margin-top: -0.2rem; }
+.field-feedback { color: var(--warn); font-size: 11.5px; line-height: 1.35; }
+input[aria-invalid="true"] { color: var(--warn); }
+.color:has(input[aria-invalid="true"]) .hex { border-color: var(--warn); }
+.segmented > .hint { margin-top: 0.1rem; }
+.switch-row { display: grid; gap: 0.15rem; }
 .reset:hover { color: var(--text); }
 .section-body { display: grid; gap: 0.5rem; padding: 0.25rem 0.75rem 1rem; }
+.section-body[hidden], .light-body-wrap[hidden] { display: none; }
 
 .group { display: grid; gap: 0.35rem; }
 .group + .group { margin-top: 0.5rem; }
@@ -203,23 +216,22 @@ ul { list-style: none; }
 /* ---- controls --------------------------------------------------------------------- */
 
 .slider {
-  display: grid; grid-template-columns: 6.4rem minmax(0, 1fr) 5.2rem; align-items: center; gap: 0.5rem;
+  display: grid; grid-template-columns: 6.4rem minmax(0, 1fr) 5.2rem 1.5rem; align-items: center; gap: 0.5rem;
   min-height: 1.75rem;
 }
+/* A changed slider offers its reset in the last column; an unchanged one keeps the column empty, so rows align. */
+.slider-reset { width: 1.5rem; }
+.icon-btn.slider-reset { min-height: 1.5rem; height: 1.5rem; color: var(--accent); }
 .slider-label, .row-label {
   color: var(--text-dim);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .slider[data-changed] .slider-label { color: var(--text); }
-.slider[data-changed] .slider-label::before {
-  content: ""; display: inline-block; width: 5px; height: 5px; margin-right: 0.35rem;
-  border-radius: 50%; background: var(--accent); vertical-align: 0.12em;
-}
 
 .range {
   --track-bg: var(--raised-hi);
   -webkit-appearance: none; appearance: none;
-  width: 100%; height: 1.25rem; margin: 0; background: transparent; cursor: pointer;
+  width: 100%; height: 1.5rem; margin: 0; background: transparent; cursor: pointer;
 }
 .range::-webkit-slider-runnable-track {
   height: 4px; border-radius: 2px;
@@ -241,20 +253,21 @@ ul { list-style: none; }
 
 .num {
   display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 0.2rem;
-  height: 1.6rem; padding: 0 0.4rem;
+  height: 1.75rem; padding: 0 0.4rem;
   background: var(--raised); border: 1px solid var(--line); border-radius: 4px;
   font-variant-numeric: tabular-nums;
 }
 .num:focus-within { border-color: var(--accent); }
+.num:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .num input {
-  width: 100%; min-width: 0; padding: 0; background: transparent; border: 0; text-align: right; outline: none;
-  align-self: center;
+  width: 100%; min-width: 0; height: 100%; padding: 0; background: transparent; border: 0; text-align: right; outline: none;
+  align-self: stretch;
 }
 .num-affix { color: var(--text-faint); font-size: 11.5px; align-self: center; white-space: nowrap; }
 
 .row { display: grid; grid-template-columns: 6.4rem minmax(0, 1fr); align-items: center; gap: 0.5rem; min-height: 1.75rem; }
 select, .text, .hex {
-  min-height: 1.6rem; padding: 0 0.4rem;
+  min-height: 1.75rem; padding: 0 0.4rem;
   background: var(--raised); border: 1px solid var(--line); border-radius: 4px;
   min-width: 0; width: 100%;
 }
@@ -264,24 +277,24 @@ select:focus-visible, .text:focus-visible, .hex:focus-visible { outline-offset: 
 
 .color { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); gap: 0.5rem; }
 input[type="color"] {
-  width: 100%; height: 1.6rem; padding: 2px;
+  width: 100%; height: 1.75rem; padding: 2px;
   background: var(--raised); border: 1px solid var(--line); border-radius: 4px; cursor: pointer;
 }
 input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
 input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 
 .segmented { border: 0; margin: 0; padding: 0; display: grid; gap: 0.25rem; min-width: 0; }
-.segmented > legend { padding: 0; float: left; width: 100%; margin-bottom: 0.25rem; }
+.segmented > legend:not(.sr-only) { padding: 0; float: left; width: 100%; margin-bottom: 0.25rem; }
 .chips { display: flex; flex-wrap: wrap; gap: 0.25rem; clear: both; }
 .chip { position: relative; display: inline-flex; }
 .chip input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
-.chip span {
-  display: inline-flex; align-items: center; min-height: 1.6rem; padding: 0 0.6rem;
+.chip > span {
+  display: inline-flex; align-items: center; min-height: 1.75rem; padding: 0 0.6rem;
   background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius);
   font-variant-numeric: tabular-nums;
   transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
 }
-.chip:hover span { background: var(--raised-hi); }
+.chip:hover > span { background: var(--raised-hi); }
 .chip input:checked + span { background: var(--accent-wash); border-color: var(--accent); color: var(--accent); }
 .chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .chip[data-marked] input:checked + span::after {
@@ -308,14 +321,18 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 
 .look-row { display: flex; align-items: flex-start; gap: 0.5rem; flex-wrap: wrap; }
 .look-row .segmented { flex: 1; }
+.shape-row { display: flex; align-items: flex-start; gap: 0.5rem; }
+.shape-row .segmented { flex: 1; }
+.shape-row .rotate-frame { margin-top: 1.45rem; flex: none; }
+/* A row's quick controls (power, on) sit to the right of its toggle, outside it. */
+.light-quick { display: flex; align-items: center; gap: 0.4rem; padding-right: 0.5rem; flex: none; }
+.light-power { width: 4.6rem; }
 .lights { display: grid; gap: 1px; background: var(--line-soft); border: 1px solid var(--line-soft); border-radius: var(--radius); overflow: hidden; }
 .lights li { background: var(--panel); }
-.light > summary {
-  display: flex; align-items: center; gap: 0.5rem; min-height: 2.1rem; padding: 0.2rem 0.5rem;
-  cursor: pointer; list-style: none;
-}
-.light > summary::-webkit-details-marker { display: none; }
-.light > summary:hover { background: var(--raised); }
+.light .disclosure-toggle { min-height: 2.1rem; padding: 0.2rem 0.5rem; flex-wrap: wrap; }
+.light > .field-feedback { padding: 0 0.75rem 0.35rem 2rem; }
+.light-quick .switch-label { font-size: 12px; color: var(--text-dim); min-width: 1.6rem; }
+.light[data-off] .light-power { color: var(--text-dim); }
 .light-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .light-meta { color: var(--text-faint); font-variant-numeric: tabular-nums; font-size: 12px; }
 .light[data-off] .light-name, .light[data-off] .light-meta { opacity: 0.5; }
@@ -324,6 +341,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 /* ---- stage overlays --------------------------------------------------------------- */
 
 .empty { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+@media (pointer: coarse) { .empty::before { display: none; } }
 .empty::before {
   content: ""; position: absolute; inset: 1.25rem;
   border: 1px dashed var(--line); border-radius: 12px;
@@ -332,9 +350,10 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
   position: relative; display: grid; justify-items: center; gap: 0.75rem; text-align: center;
   max-width: 26rem; padding: 1.5rem; pointer-events: auto; color: var(--text-dim);
 }
-.empty-card .icon { width: 28px; height: 28px; color: var(--accent); }
+.empty-mark .icon { width: 28px; height: 28px; color: var(--accent); }
 .empty-card h2 { font-size: 17px; font-weight: 600; color: var(--text); }
 .empty-card b { color: var(--text); font-weight: 600; }
+.empty-card .actions { justify-content: center; }
 
 .overlays {
   position: absolute; top: 0.75rem; left: 0.75rem; right: 0.75rem;
@@ -359,6 +378,41 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 }
 .banner.share-prompt p { padding-top: 0; }
 .banner.share-prompt .btn { flex: none; }
+.banner.notice { align-items: center; background: var(--panel); border-color: var(--warn); }
+.banner.notice p { padding-top: 0; }
+.row > .field-feedback { grid-column: 2; }
+
+.toast { gap: 0.4rem; padding-right: 0.3rem; }
+.toast .btn { min-height: 1.5rem; padding: 0 0.5rem; }
+
+/* Bottom right of the preview: how to move the view, and turning the part. */
+.stage-dock {
+  position: absolute; left: 0.75rem; right: 0.75rem; bottom: 0.75rem;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 0.4rem; pointer-events: none;
+}
+.view-hint {
+  max-width: 100%; text-align: right;
+  padding: 0.2rem 0.55rem; border-radius: 0.8rem;
+  background: oklch(0.14 0.006 255 / 0.72); color: var(--text-dim); font-size: 11.5px;
+}
+/* Words for a mouse or for a finger: a phone is told to open a file, not to drop one. */
+.for-touch, .view-hint .for-keys { display: none; }
+@media (pointer: coarse) {
+  .for-mouse { display: none; }
+  .for-touch { display: inline; }
+}
+/* With the preview focused from the keyboard, the hint gives its keys instead. */
+.canvas-slot:focus-visible:not([data-pointer]) ~ .stage-dock .view-hint :is(.for-mouse, .for-touch) { display: none; }
+.canvas-slot:focus-visible:not([data-pointer]) ~ .stage-dock .view-hint .for-keys { display: inline; }
+.turn { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.35rem; pointer-events: auto; }
+.turn .btn { background: oklch(0.2 0.009 255 / 0.9); }
+.turn-group { display: flex; align-items: center; gap: 0.25rem; }
+.turn-angle {
+  min-width: 3.2rem; padding: 0.15rem 0.4rem; border-radius: 999px; text-align: center;
+  background: oklch(0.14 0.006 255 / 0.72); font-variant-numeric: tabular-nums; color: var(--text);
+}
+.canvas-slot:focus-visible { outline: none; }
+.canvas-slot:focus-visible:not([data-pointer]) { outline: 2px solid var(--accent); outline-offset: -3px; }
 
 .busy { display: flex; align-items: center; gap: 0.6rem; color: var(--accent); }
 .busy:empty { display: block; height: 0; overflow: hidden; }
@@ -380,13 +434,17 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 /* ---- photo card ------------------------------------------------------------------- */
 
 .photo-card {
-  position: absolute; left: 0.75rem; bottom: 0.75rem;
-  width: 20rem; max-width: calc(100% - 1.5rem); max-height: calc(100% - 1.5rem); overflow-y: auto;
-  display: grid; gap: 0.5rem; padding: 0.6rem 0.75rem 0.75rem;
+  /* At the preview's right edge beside the rail, near Take photo and the rail where the pointer already is,
+     above the turn buttons and clear of the notices along the top. */
+  position: fixed; inset: auto calc(var(--rail) + 0.75rem) calc(1.75rem + 6rem) auto; margin: 0; color: var(--text);
+  width: 20rem; max-width: calc(100% - 1.5rem); max-height: calc(100dvh - 11.5rem); overflow-y: auto;
+  gap: 0.5rem; padding: 0.6rem 0.75rem 0.75rem;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   box-shadow: 0 10px 28px oklch(0 0 0 / 0.45);
   scrollbar-width: thin;
 }
+/* Only when open: `display` on the closed popover would beat the browser's `display: none`. */
+.photo-card:popover-open { display: grid; }
 .photo-card:focus-visible { outline-offset: 0; }
 .photo-card header { display: flex; align-items: center; gap: 0.5rem; }
 .photo-card h2 { font-size: 11.5px; font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-dim); }
@@ -394,9 +452,19 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .photo-body { display: grid; gap: 0.5rem; }
 .photo-frame {
   display: block; width: 100%; height: auto; border-radius: 4px; background: var(--stage);
-  max-height: 22rem; object-fit: contain;
+  max-height: min(18rem, 34dvh); object-fit: contain;
 }
-.photo-frame.empty { aspect-ratio: 4 / 3; border: 1px dashed var(--line); background: transparent; }
+.photo-frame.empty { aspect-ratio: 4 / 3; min-height: 8rem; border: 1px dashed var(--line); background: transparent; }
+.photo-zoom { display: block; padding: 0; border: 0; background: none; cursor: zoom-in; border-radius: 4px; }
+.photo-full { max-width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); padding: 0.5rem; overflow: hidden; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
+.photo-full[open] { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 0.5rem; }
+.photo-full::backdrop { background: oklch(0.1 0.005 255 / 0.9); }
+/* Fitted to the screen by default; Actual pixels shows it 1:1 and lets it scroll. */
+.photo-full-frame { min-height: 0; overflow: auto; display: grid; place-items: center; }
+.photo-full img { display: block; max-width: 100%; max-height: calc(100dvh - 5.5rem); width: auto; height: auto; object-fit: contain; }
+.photo-full[data-actual] img { max-width: none; max-height: none; }
+.photo-full[data-actual] .photo-full-frame { place-items: start; }
+.photo-full form { justify-content: flex-end; }
 
 progress { appearance: none; width: 100%; height: 6px; border: 0; border-radius: 3px; background: var(--raised-hi); overflow: hidden; }
 progress::-webkit-progress-bar { background: var(--raised-hi); }
@@ -415,20 +483,16 @@ progress:indeterminate::-webkit-progress-bar {
 .thumbs button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .thumbs img { display: block; width: 100%; height: 100%; object-fit: cover; }
 
-/* ---- reset confirmation (native popover, anchored to its button) -------------------- */
+/* ---- reset confirmation (a modal dialog) -------------------------------------------- */
 
-.reset-all { anchor-name: --reset-all; }
 .confirm {
-  position-anchor: --reset-all;
-  inset: auto; top: anchor(bottom); right: anchor(right); margin: 0.35rem 0 0;
-  position-try-fallbacks: flip-block;
-  width: 17rem; padding: 0.75rem; gap: 0.75rem;
+  width: min(20rem, calc(100vw - 2rem)); padding: 0.9rem;
   background: var(--panel); color: var(--text);
   border: 1px solid var(--line); border-radius: 8px;
   box-shadow: 0 10px 28px oklch(0 0 0 / 0.5);
 }
-/* Only when open: `display` on the closed popover would beat the browser's `display: none`. */
-.confirm:popover-open { display: grid; }
+.confirm[open] { display: grid; gap: 0.75rem; }
+.confirm::backdrop { background: oklch(0.1 0.005 255 / 0.6); }
 
 /* ---- the props section's add menu (native popover, anchored to its button) ---------------- */
 
@@ -460,8 +524,8 @@ progress:indeterminate::-webkit-progress-bar {
 .agent-menu {
   position-anchor: --agent-badge;
   inset: auto; top: anchor(bottom); right: anchor(right); margin: 0.35rem 0 0;
-  position-try-fallbacks: flip-block;
-  width: 19rem; padding: 0.75rem; gap: 0.75rem;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  width: min(19rem, calc(100vw - 1.5rem)); padding: 0.75rem; gap: 0.75rem;
   background: var(--panel); color: var(--text);
   border: 1px solid var(--line); border-radius: 8px;
   box-shadow: 0 10px 28px oklch(0 0 0 / 0.5);
@@ -474,44 +538,94 @@ progress:indeterminate::-webkit-progress-bar {
 @media (max-width: 52rem) {
   .app {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 2.75rem 45vh minmax(0, 1fr) 1.75rem;
+    grid-template-rows: auto 45dvh minmax(0, 1fr) 1.75rem;
     grid-template-areas: "top" "stage" "rail" "status";
   }
   .rail { border-left: 0; border-top: 1px solid var(--line); }
-  .brand span { display: none; }
+  /* While typing in the rail the preview's hint gives way, so the smaller preview still shows the part.
+     Only the stage changes, so nothing in the rail moves under a finger. */
+  .app:has(.rail input[type="text"]:focus) .view-hint { display: none; }
+  /* The preview is a share of the visible height: with interactive-widget=resizes-content the on-screen
+     keyboard shrinks the layout, so the preview gives way while typing, and nothing moves under a finger
+     on its way from one control to the next (a :focus rule would shift the rail between press and click). */
+  /* On a phone the photo is a sheet along the bottom: the picture, then Save or Cancel, all in reach. */
+  .photo-card { inset: auto 0 0 0; width: auto; max-width: none; max-height: 85dvh; border-radius: 12px 12px 0 0; border-bottom: 0; }
+  .photo-card .photo-frame { max-height: 36dvh; margin-inline: auto; width: auto; max-width: 100%; }
+  .photo-card .photo-zoom { margin-inline: auto; }
+  .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .status-film, .status-viewport { display: none; }
 }
 
 @media (max-width: 40rem) {
-  /* The top bar fits a 360 px phone: the Look label stays for screen readers only. */
-  .topbar { gap: 0.4rem; padding: 0 0.5rem; }
+  /* The top bar fits a 360 px phone, with the agent badge too: small words under the icons, tight gaps. */
+  .topbar { gap: 0.2rem; padding: 0 0.35rem; }
+  .photo { padding: 0 0.6rem; }
   .brand { margin-right: 0; }
   .topbar .btn, .topbar .photo { flex: none; white-space: nowrap; }
   .topbar .btn { padding: 0 0.55rem; }
-  .photo { padding: 0 0.75rem; }
-  /* No spacer item, so no gap on each side of it: the Look picker pushes the rest right instead. */
-  .topbar .spacer { display: none; }
-  .look-pick { flex: 0 1 auto; min-width: 0; margin-right: auto; }
-  .look-pick label, .agent-badge-label {
-    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
-    overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  /* A small word under each icon, as phone tab bars do; the longer words return on wider screens. */
+  .topbar .history .btn, .topbar .share, .topbar .open-file, .turn-group .btn, .turn > .btn {
+    flex-direction: column; gap: 0.05rem; padding: 0.15rem 0.3rem; font-size: 10.5px; line-height: 1.1;
   }
-  .look-pick select { min-width: 4.25rem; max-width: 8.5rem; }
-  .look-pick .tag { display: none; }
-  /* The agent badge keeps its dot, a square as tall as PHOTO; its words stay its accessible name
-     (clipped above, so a minimum font size cannot spill them) and are in its menu. */
-  .topbar .agent-badge { gap: 0; padding: 0; width: 2rem; min-height: 2rem; }
+  /* The longer words leave the screen but stay in the name ("Open file"), so it does not change with the width. */
+  .topbar .label .long, .turn .label .long, .agent-badge-label .long {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  /* The name stays the page's heading for screen readers; the mark gives its room to the buttons. */
+  .topbar .brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* The agent badge is a dot over the small word Agent, like the buttons beside it; its state is in its name and menu. */
+  .topbar .agent-badge { flex-direction: column; gap: 0.15rem; padding: 0.15rem 0.3rem; font-size: 10.5px; line-height: 1.1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, ::backdrop { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 
-/* ---- scenes ---- */
-.scenes { display: grid; gap: 0.25rem; }
-.scenes .scene { width: 100%; justify-content: flex-start; gap: 0.5rem; }
-.scene-index { min-width: 1.2rem; color: var(--text-faint); font-variant-numeric: tabular-nums; }
-.scene[aria-pressed="true"] .scene-index { color: inherit; }
-.scene-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+/* ---- skip links: hidden until Tab reaches them, then a row of section names ---- */
+.skip-links:not(:focus-within) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Over the top of the rail while in use, so the rail under it does not jump down and back. */
+.skip-links:focus-within {
+  /* Chips and switches below are positioned, so the bar needs a layer of its own to stay on top. */
+  position: absolute; inset: 0 0 auto 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--line); background: var(--raised); box-shadow: 0 6px 16px rgb(0 0 0 / 0.35);
+}
+.skip-links .btn { min-height: 1.75rem; padding: 0 0.5rem; font-size: 12px; }
+.skip-help { flex-basis: 100%; margin: 0.15rem 0 0; font-size: 12px; color: var(--text-dim); }
+
+/* ---- scenes: a strip at the top of the rail, one line until there is a second scene ---- */
+.scene-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; padding: 0.5rem 0.75rem; }
+.scene-strip > .hint { flex: 1 1 12rem; }
+.scene-strip > .scene-tools, .scene-strip:has(.scene-tools) > .hint { flex-basis: 100%; }
+.scene-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.scenes { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.scenes .scene { gap: 0.4rem; max-width: 12rem; }
+.scene-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-tools { display: grid; gap: 0.4rem; }
+
+/* A dark look's note on a small preview takes the gesture hint's place, so the two do not cover the part. */
+@media (max-width: 40rem) {
+  .stage-dock:has(.look-note) .view-hint:not(.look-note) { display: none; }
+}
+
+/* ---- touch screens and narrow windows: every control at least 40 px on its smaller side ---- */
+@media (pointer: coarse), (max-width: 40rem) {
+  .btn, .icon-btn, .reset, .photo, .chip > span, select, .text, .hex, .num, input[type="color"] { min-height: 2.5rem; }
+  .icon-btn { width: 2.5rem; }
+  .num { height: 2.625rem; }
+  .btn { min-width: 2.5rem; }
+  .range { height: 2.5rem; }
+  .range::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -8px; }
+  .switch { min-height: 2.5rem; min-width: 2.5rem; }
+  .disclosure-toggle, .light .disclosure-toggle, .fold > summary { min-height: 2.75rem; }
+  /* The reset column takes room only when a slider has been changed, so the track stays wide on a phone. */
+  .slider { grid-template-columns: 6rem minmax(0, 1fr) 5.6rem auto; }
+  span.slider-reset { width: 0; }
+  .icon-btn.slider-reset { width: 2.5rem; height: 2.5rem; min-height: 2.5rem; }
+  .chip > span { min-width: 2.5rem; justify-content: center; }
+  .topbar .agent-badge { min-height: 2.5rem; }
+  .skip-links .btn { min-height: 2.5rem; }
+  .topbar { min-height: 3.25rem; }
+}
 
 /* ---- welcome splash (native modal dialog, once per device) ---------------------------- */
 

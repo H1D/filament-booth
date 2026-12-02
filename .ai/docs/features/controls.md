@@ -1,6 +1,6 @@
 # Controls
 
-The React rail on the right. Collapsible sections for scenes, part, filament, lights, backdrop and world, camera, output, setup and agent. Every control reads `Booth` through `useSyncExternalStore` and writes through `booth.update`.
+The React rail on the right (below the preview on a phone). Skip links (one Tab stop shown over the top of the rail when Tab reaches it; arrow keys pick a section and Enter puts focus on its first control), a scene strip, then collapsible sections: Look (the look and the backdrop: the look's own, a plain colour, Custom or Transparent), Photo settings, Filament, Lights (every light's On/Off and brightness in its row; these four open), Camera and lens, Backdrop paper and environment, Props, Part and slicing, Setup, Agent. Every control reads `Booth` through `useSyncExternalStore` and writes through `booth.update`. Undo and redo (`booth.undo`, `booth.redo`) cover every edit and scene change; `tools/ui/usability.ts` measures how easy all of it is to use.
 
 ```toon
 status: stable
@@ -8,7 +8,7 @@ depends_on[3]: booth,preview,photo
 entry_point: src/App.tsx
 test_cmd: bunx vitest run tests/ui-controls.test.tsx tests/ui-agent.test.tsx tests/ui-panels.test.tsx tests/ui-model.test.ts tests/ui-wire.test.ts tests/ui-bounds.test.ts tests/ui-color.test.ts tests/ui-photo-session.test.ts
 
-files[30]{path,purpose}:
+files[41]{path,purpose}:
   src/App.tsx,app shell
   src/main.tsx,builds the real parts and mounts the app
   src/index.css,all styles in plain CSS
@@ -38,10 +38,35 @@ files[30]{path,purpose}:
   src/ui/SetupPanel.tsx,export and import of the setup JSON
   src/ui/AgentPanel.tsx,Agent section (switch and port and token and privacy note) and the top bar badge
   src/ui/Stage.tsx,the viewport host and drop target
-  src/ui/TopBar.tsx,top bar with the PHOTO button
+  src/ui/TopBar.tsx,top bar: Open file and Undo and Redo and Copy link and Take photo
+  src/ui/LookPanel.tsx,the look chips with a line on each and the background colour chips
+  src/ui/shortcuts.ts,Ctrl+Z and Ctrl+Shift+Z (Command on a Mac) and when a text field keeps them
+  src/ui/share-link.ts,copies the setup link and says so in a toast
+  src/ui/reveal.ts,scrolls a section or light that a click opened into view
+  src/ui/stage-actions.ts,the sample part and the turn step
+  src/ui/feedback.ts,how long a field's note or error stays
+  src/ui/history-note.ts,Undo and Redo with a toast naming where the change was
+  src/ui/disclosure.tsx,a collapsible block whose header row is the toggle and then its quick controls
+  src/ui/PhotoCard.tsx,the photo card: progress and Save and the full-size view
+  src/ui/how-made.ts,how a finished photo was made, in the card's words
+  tools/ui/usability.ts,the usability benchmark: 20 tasks costed with KLM on desktop and phone and 20 checks
 ```
 
 ## Design Notes
+
+- Hints are text under the control, linked by `aria-describedby`, never `title` tooltips: touch screens and keyboards have no hover.
+- An edit that throws work away says so: removing a light, scene or prop, a section Reset, or a look, material or lens profile picked over hand edits shows a toast with Undo. Its Undo is a `restore` that writes back exactly what was replaced (`restoreOf` and `SECTION_PATHS` in `model.ts`, `booth.restoreScene`), so edits made since are kept. When the removed button takes focus with it, focus moves to Undo.
+- A note under a field is tied to the value it is about (`useFeedback(value)`), and typing is tied to the value it was typed against: when the value changes another way (the slider, Undo, a reset) both go. `parseTyped` reads a number with the field's own prefix and unit words only.
+- Slider arrow keys step the value through `mapping.nudge` (a log scale moves by about 12 percent), so every slider moves by keyboard.
+- Escape is used once, by one handler in `App.tsx`: a field that drops typing marks it used, then the focus tool, the photo card when focus is in it, a toast, the missing-file prompt, a notice, an error banner and the photo card, in that order. Reset everything is a modal `<dialog>` that starts on Keep.
+- Typed numbers go through `NumberField` (`controls.tsx`): a refused, clamped or past-the-slider value says so under the field (`feedback.ts`). An error about text still in the box stays until it is fixed.
+- The photo card is a manual popover placed right after the top bar: top layer for paint, near in Tab order. Keyboard users are moved to Cancel while it renders and to Save when it is done.
+- A finished photo says how it was made (`howMade`, src/ui/how-made.ts): path traced on the graphics card or in Blender Cycles in the line under Save, and a quick render from the raster fallback as its own line above Save, since its light is simpler than the settings describe.
+- Sections, light rows and prop rows are `Disclosure`s, not `<details>`: a header row with the toggle button first and its quick controls (Reset, watts, On) after it, so Tab reads left to right and never jumps back up. Folds inside a section are still `<details>`.
+- `booth.continuous(fn)` marks edits from a drag (a range thumb, an orbit, typing a name) so they make one undo step; every other edit is its own step.
+- A typed value that is refused or clamped says why under the field (`role="alert"`). Colour fields take hex or CSS colour names.
+- On a phone the photo card is a sheet along the bottom with Save and Cancel in reach; Close and Escape put it away and Photos (n) on the preview brings it back.
+- The preview takes focus: arrow keys orbit, + and - zoom, F frames the part.
 
 - Pattern follows the keenface project. Rail sections collapse, show a reset when modified, and sliders carry a numeric readout.
 - Limits come from `BOUNDS` in `src/document.ts`. Do not hard-code a min or max in a panel.
@@ -56,3 +81,10 @@ files[30]{path,purpose}:
 - `dev/panels.html` runs the panels with fakes from `dev/fakes.ts`. `bun run ui:drive` drives it (27 checks). It does not exercise the real viewport or engines.
 - oxlint's hooks rule reads any callback parameter named `use` as a React hook.
 - `src/ui/StatusLine.tsx`, `src/ui/icons.tsx` and `src/ui/download.ts` are small helpers not listed above.
+- A section's marker and Reset cover only what the section shows: the transparent background belongs to Look, so Photo settings ignores it; Camera and lens covers the camera's angles too, and its Reset frames the part again. A shape change moves an aperture still at the part's default along with it.
+- The row's toggle for a light or prop reads "Top softbox settings", apart from its switch. Toast words go into a status region that is always mounted, so screen readers read each new one.
+- A picked Custom backdrop holds only while the colour and scene it was picked in stand; a look, scene, Reset or Undo lets it go. Undo of a look names the look. While a photo renders, a thumbnail shows its finished photo with a way back to the one in progress.
+- A lens or frame-shape change (`keepFramed` in `model.ts`) keeps what was automatic: a camera that stood framed is framed again and an aperture at the part's default takes the new default. Camera and lens is marked when the camera is no longer framed (a zoom). A changed look can be put back with Reapply; its replacement note names only what was changed.
+- Ctrl+Enter (Cmd+Enter) takes a photo from anywhere (`aria-keyshortcuts` on Take photo). Escape leaves the skip toolbar. Toasts move focus to Undo only after a key press. A field's error belongs to its scene and is cleared by its section's Reset (sections re-key `SceneKeyContext`).
+- Render all drops a queued scene that is removed (`PhotoSession.keepQueued`, from `connectPhotos`). A photo looked at while another renders goes back when that run ends. File names carry seconds.
+- New props stand beside the part (a block to its right, a wall behind it). Switches with On/Off words carry the word on show in their name ("Top softbox: Off").

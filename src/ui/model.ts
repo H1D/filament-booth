@@ -15,21 +15,20 @@ import {
 import { applyFilamentPreset, setFocal, type Edit } from "../edits";
 import { LOOK_PRESETS } from "../presets";
 import type { BeadMesh, PrintSource, PrintState } from "../print";
-import { defaultFStopForPart } from "../scene";
+import { defaultFStopForPart, framePart } from "../scene";
 
-export const SECTION_IDS = ["scenes", "part", "filament", "lights", "props", "world", "camera", "pose", "output", "setup", "agent"] as const;
+export const SECTION_IDS = ["look", "photo", "filament", "lights", "camera", "world", "props", "part", "setup", "agent"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
 
 export const SECTION_TITLES: Record<SectionId, string> = {
-  scenes: "Scenes",
-  part: "Part and slicing",
+  look: "Look",
+  photo: "Photo settings",
   filament: "Filament",
   lights: "Lights",
+  camera: "Camera and lens",
+  world: "Backdrop paper and environment",
   props: "Props",
-  world: "Backdrop and world",
-  camera: "Camera",
-  pose: "Pose",
-  output: "Output",
+  part: "Part and slicing",
   setup: "Setup",
   agent: "Agent",
 };
@@ -122,8 +121,6 @@ export interface SectionState {
   readonly reset: Edit | null;
 }
 
-const outputWithoutAspect = (o: BoothDocument["output"]) => ({ ...o, aspect: null });
-
 const resetSlicing: Edit = (d) => { d.slicing = { ...DEFAULT_SLICE }; };
 
 const resetFilament = (presetId: BoothDocument["filament"]["presetId"]): Edit => (d) => {
@@ -134,11 +131,19 @@ const resetFilament = (presetId: BoothDocument["filament"]["presetId"]): Edit =>
 
 const resetLights = (base: LookId): Edit => (d) => { d.studio.lights = structuredClone(LOOK_PRESETS[base].studio.lights); };
 
+/** The environment's own part: the paper's finish, the world light and the floor cards. The colour belongs to Look. */
 const resetWorld = (base: LookId): Edit => (d) => {
   const look = LOOK_PRESETS[base].studio;
-  d.studio.backdrop = structuredClone(look.backdrop);
+  d.studio.backdrop.roughness = look.backdrop.roughness;
+  d.studio.backdrop.texture = look.backdrop.texture;
   d.studio.world = structuredClone(look.world);
   d.studio.floorCards = structuredClone(look.floorCards);
+};
+
+/** The look's backdrop colour back, and the backdrop showing again. */
+const resetBackdropColour = (base: LookId): Edit => (d) => {
+  d.studio.backdrop.color = [...LOOK_PRESETS[base].studio.backdrop.color];
+  d.output.transparentBackground = DEFAULTS.output.transparentBackground;
 };
 
 function loadedMesh(print: PrintState): BeadMesh | null {
@@ -147,20 +152,53 @@ function loadedMesh(print: PrintState): BeadMesh | null {
   return null;
 }
 
-/** The focal length goes through setFocal, so resetting it keeps the framing like the slider does. */
-const resetCamera = (defaultFStop: number): Edit => (d) => {
+/**
+ * The lens, aperture, focus, pose and where the camera stands, back to how a
+ * part opens: the default angles, and the part framed as on opening.
+ */
+const resetCamera = (defaultFStop: number, mesh: BeadMesh | null): Edit => (d) => {
   setFocal(DEFAULTS.camera.focalMm)(d);
   d.camera.fStop = defaultFStop;
   d.camera.focusPartPoint = null;
-  d.output.aspect = { ...DEFAULTS.output.aspect };
+  d.camera.azimuth = DEFAULTS.camera.azimuth;
+  d.camera.elevation = DEFAULTS.camera.elevation;
+  if (mesh !== null) Object.assign(d.camera, framePart(mesh, d.camera, d.output.aspect));
+  d.pose = { ...DEFAULTS.pose };
 };
 
-const resetPose: Edit = (d) => { d.pose = { ...DEFAULTS.pose }; };
+/**
+ * Whether the camera stands where Frame the part puts it for this lens and frame shape, within 1 percent
+ * of the distance: as far away, and looking at the same point (a pan moves that point).
+ */
+export function isFramed(mesh: BeadMesh, cam: BoothDocument["camera"], aspect: { w: number; h: number }): boolean {
+  const frame = framePart(mesh, cam, aspect);
+  const framed = frame.distance ?? cam.distance;
+  const target = frame.target ?? cam.target;
+  const off = Math.hypot(cam.target[0] - target[0], cam.target[1] - target[1], cam.target[2] - target[2]);
+  return Math.abs(cam.distance - framed) <= framed * 0.01 && off <= framed * 0.01;
+}
 
-const resetOutput: Edit = (d) => {
-  const { aspect } = d.output;
-  d.output = { ...structuredClone(DEFAULTS.output), aspect };
-};
+/**
+ * Runs an edit to the lens or the frame's shape, and keeps what was automatic automatic: a camera that
+ * stood framed is framed again, and an aperture at the part's default takes the new default. What was set
+ * by hand stays.
+ */
+export function keepFramed(mesh: BeadMesh | null, run: Edit): Edit {
+  return (d) => {
+    if (mesh === null) { run(d); return; }
+    const framed = isFramed(mesh, d.camera, d.output.aspect);
+    const autoStop = d.camera.fStop === defaultFStopForPart(mesh, d.camera.focalMm, d.output.aspect);
+    run(d);
+    if (framed) d.camera.distance = framePart(mesh, d.camera, d.output.aspect).distance ?? d.camera.distance;
+    if (autoStop) d.camera.fStop = defaultFStopForPart(mesh, d.camera.focalMm, d.output.aspect);
+  };
+}
+
+/** The photo's own settings. Whether the background shows belongs to Look, so it is left as it is. */
+const resetPhoto: Edit = (d) => { d.output = { ...structuredClone(DEFAULTS.output), transparentBackground: d.output.transparentBackground }; };
+
+/** The output, less what Look owns. */
+const photoPart = (output: BoothDocument["output"]) => ({ ...output, transparentBackground: false });
 
 export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
   const { doc } = ctx;
@@ -184,29 +222,31 @@ export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
       return doc.lookBase === null || look === null
         ? { modified: false, reset: null }
         : {
-          modified: !isSame(doc.studio.backdrop, look.backdrop) || !isSame(doc.studio.world, look.world)
-            || !isSame(doc.studio.floorCards, look.floorCards),
+          modified: doc.studio.backdrop.roughness !== look.backdrop.roughness || doc.studio.backdrop.texture !== look.backdrop.texture
+            || !isSame(doc.studio.world, look.world) || !isSame(doc.studio.floorCards, look.floorCards),
           reset: resetWorld(doc.lookBase),
         };
     case "camera": {
       const c = doc.camera;
       const d = DEFAULTS.camera;
       const mesh = loadedMesh(ctx.print);
-      const defaultFStop = mesh === null ? d.fStop : defaultFStopForPart(mesh, d.focalMm, DEFAULTS.output.aspect);
+      const defaultFStop = mesh === null ? d.fStop : defaultFStopForPart(mesh, d.focalMm, doc.output.aspect);
       return {
-        modified: c.focalMm !== d.focalMm || c.fStop !== defaultFStop || c.focusPartPoint !== null
-          || !isSame(doc.output.aspect, DEFAULTS.output.aspect),
-        reset: resetCamera(defaultFStop),
+        modified: c.focalMm !== d.focalMm || c.fStop !== defaultFStop || c.focusPartPoint !== null || !isSame(doc.pose, DEFAULTS.pose)
+          || c.azimuth !== d.azimuth || c.elevation !== d.elevation || (mesh !== null && !isFramed(mesh, c, doc.output.aspect)),
+        reset: resetCamera(defaultFStop, mesh),
       };
     }
-    case "pose":
-      return { modified: !isSame(doc.pose, DEFAULTS.pose), reset: resetPose };
-    case "output":
-      return {
-        modified: !isSame(outputWithoutAspect(doc.output), outputWithoutAspect(DEFAULTS.output)),
-        reset: resetOutput,
-      };
-    case "scenes":
+    case "look":
+      // The look's own part is the backdrop colour and whether it shows; lights and the environment have their own sections.
+      return doc.lookBase === null || look === null
+        ? { modified: false, reset: null }
+        : {
+          modified: !isSame(doc.studio.backdrop.color, look.backdrop.color) || doc.output.transparentBackground !== DEFAULTS.output.transparentBackground,
+          reset: resetBackdropColour(doc.lookBase),
+        };
+    case "photo":
+      return { modified: !isSame(photoPart(doc.output), photoPart(DEFAULTS.output)), reset: keepFramed(loadedMesh(ctx.print), resetPhoto) };
     case "props":
     case "setup":
     case "agent":
@@ -232,4 +272,40 @@ export function formatEta(seconds: number): string {
   if (s < 60) return `about ${s} s left`;
   const min = Math.floor(s / 60);
   return `about ${min} min ${s % 60} s left`;
+}
+
+/** Named quality levels over the sample count. A count between them shows no level picked. */
+export const QUALITY_LEVELS = [
+  { value: "16", label: "Draft" }, { value: "32", label: "Standard" }, { value: "128", label: "High" }, { value: "512", label: "Best" },
+] as const;
+
+// ---- putting back -------------------------------------------------------------------
+
+/** The parts of the document each section's Reset writes, as dotted paths. */
+export const SECTION_PATHS: Readonly<Record<SectionId, readonly string[]>> = {
+  look: ["studio.backdrop.color", "output.transparentBackground"],
+  // The photo's Reset keeps a framed camera framed for the new shape, so its Undo puts the camera back too.
+  photo: [...Object.keys(DEFAULTS.output).filter((k) => k !== "transparentBackground").map((k) => `output.${k}`), "camera.distance", "camera.fStop"],
+  filament: ["filament"],
+  lights: ["studio.lights"],
+  camera: ["camera", "pose"],
+  world: ["studio.backdrop.roughness", "studio.backdrop.texture", "studio.world", "studio.floorCards"],
+  props: ["props"],
+  part: ["slicing"],
+  setup: [],
+  agent: [],
+};
+
+/**
+ * An edit that writes back what `before` held at these paths, and nothing
+ * else: the Undo of a toast, which must not take back edits made since.
+ */
+export function restoreOf(before: Readonly<BoothDocument>, paths: readonly string[]): Edit {
+  const saved = paths.map((path) => ({ path: path.split("."), value: structuredClone(path.split(".").reduce<unknown>((o, k) => (o as Record<string, unknown>)[k], before)) }));
+  return (d) => {
+    for (const { path, value } of saved) {
+      const parent = path.slice(0, -1).reduce<Record<string, unknown>>((o, k) => o[k] as Record<string, unknown>, d as unknown as Record<string, unknown>);
+      parent[path[path.length - 1]!] = structuredClone(value);
+    }
+  };
 }

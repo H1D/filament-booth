@@ -76,16 +76,19 @@ export function agentControl(
 }
 
 /**
- * Keeps the photos Download all saves in step with the booth: a removed
- * scene's photo goes, and a different part (an open or a re-slice) drops them
- * all, since they show a part that is no longer there.
+ * Keeps the photos Download all saves in step with the booth: a different part
+ * (an open or a re-slice) drops them all, since they show a part that is no
+ * longer there. A removed scene keeps its photo, so undoing the removal brings
+ * both back; the panel only lists scenes that exist. A removed scene waiting in
+ * the Render all queue leaves the queue.
  */
 export function connectPhotos(booth: Booth, photos: PhotoSession): () => void {
   let part = booth.scene.part?.mesh;
   return booth.subscribe(() => {
     const now = booth.scene.part?.mesh;
-    photos.keepScenePhotos(now === part ? booth.scenes.map((s) => s.id) : []);
+    if (now !== part) photos.keepScenePhotos([]);
     part = now;
+    photos.keepQueued(booth.scenes.map((s) => s.id));
   });
 }
 
@@ -155,7 +158,7 @@ export function connectPhotoPrepare(booth: Pick<Booth, "subscribe" | "scene" | "
 export function viewportEvents(booth: Booth, ui: Ui): ViewportEvents {
   return {
     onCameraEdited: (camera) => {
-      booth.update((draft) => { Object.assign(draft.camera, camera); });
+      booth.continuous(() => { booth.update((draft) => { Object.assign(draft.camera, camera); }); });
     },
     onFocusPicked: (point) => {
       booth.update(focusAt([m(point[0]), m(point[1]), m(point[2])]));

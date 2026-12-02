@@ -67,7 +67,14 @@ export function logarithmic(b: Bounds): Mapping {
       return b.int === true ? Math.round(v) : v;
     },
     limits,
-    nudge: (v, dir, big) => clamp(v + dir * span.step * (big ? 10 : 1), limits.min, limits.max),
+    // A step is a share of the value, as the slider spaces them: about 12 percent, or a doubling with Shift.
+    // A whole-number value always moves by at least one, so 32 goes to 36 and back, never stays put.
+    nudge: (v, dir, big) => {
+      const factor = big ? 2 : 1.12;
+      const raw = dir > 0 ? v * factor : v / factor;
+      const next = b.int === true ? (dir > 0 ? Math.max(Math.round(raw), v + 1) : Math.min(Math.round(raw), v - 1)) : raw;
+      return clamp(next, limits.min, limits.max);
+    },
     digits: decimalsOf(span.step),
     int: b.int === true,
   };
@@ -95,9 +102,49 @@ export function ladder(rungs: readonly number[], b: Bounds): Mapping {
 
 const NUMBER_JUNK = /[^0-9eE+\-.,]/g;
 
-/** NaN when there is no digit to read: Number("") is 0, and "abc" must not become a zero. */
-export function parseTyped(text: string): number {
-  const cleaned = text.replace(NUMBER_JUNK, "").replace(",", ".");
+/** Commas that group thousands, as English writes 1,600 or 12,000.5. A leading 0 makes it a decimal comma: 0,005. */
+const THOUSANDS = /^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/;
+/** Dots that group thousands, as much of Europe writes 1.600: read so only where a whole number is wanted. */
+const THOUSANDS_DOT = /^[+-]?[1-9]\d{0,2}(\.\d{3})+$/;
+
+/** The words a field's unit may be typed as, lower case. A unit the field does not use is not a number. */
+const UNIT_WORDS: Readonly<Record<string, readonly string[]>> = {
+  px: ["px", "pixel", "pixels"],
+  W: ["w", "watt", "watts"],
+  mm: ["mm"],
+  m: ["m", "metre", "metres", "meter", "meters"],
+  "°": ["°", "deg", "degree", "degrees"],
+  s: ["s", "sec", "secs", "second", "seconds"],
+  K: ["k", "kelvin"],
+  x: ["x", "×"],
+};
+
+/**
+ * What a typed value says, or NaN when it is not a number for this field. A
+ * number may carry the field's prefix ("f/8") and its unit in any usual
+ * spelling ("25 W", "1600 pixels", "45°"); any other letters ("12abc34",
+ * "100cm", "50%") make it not a number, never a misread. A comma that groups
+ * thousands ("1,600") is dropped, any other comma is a decimal point ("0,5"),
+ * and in a whole-number field "1.600" is sixteen hundred.
+ */
+export function parseTyped(text: string, field: { readonly prefix?: string; readonly unit?: string; readonly int?: boolean } = {}): number {
+  let t = text.trim();
+  // The prefix as photographers write it: "f/8", "f8" and "f 8" all mean f/8.
+  if (field.prefix !== undefined) {
+    const letters = field.prefix.replace(/[^a-z]/gi, "");
+    const written = new RegExp(`^${letters}\\s*/?\\s*`, "i");
+    if (letters !== "" && written.test(t)) t = t.replace(written, "");
+  }
+  // In a whole-number field, spaces may group thousands: "1 600".
+  if (field.int === true) t = t.replace(/^([+-]?\d{1,3})((?:[ \u00a0\u202f]\d{3})+)(?!\d)/, (_m, head: string, rest: string) => head + rest.replace(/\D/g, ""));
+  const m = /^([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(.*)$/.exec(t);
+  if (m === null) return Number.NaN;
+  const word = m[2]!.trim().toLowerCase();
+  if (word !== "" && !(field.unit !== undefined && (UNIT_WORDS[field.unit] ?? [field.unit.toLowerCase()]).includes(word))) return Number.NaN;
+  const stripped = m[1]!.replace(NUMBER_JUNK, "");
+  const cleaned = THOUSANDS.test(stripped) ? stripped.replaceAll(",", "")
+    : field.int === true && THOUSANDS_DOT.test(stripped) ? stripped.replaceAll(".", "")
+      : stripped.replace(",", ".");
   return /\d/.test(cleaned) ? Number(cleaned) : Number.NaN;
 }
 

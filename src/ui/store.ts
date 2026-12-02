@@ -46,12 +46,30 @@ export interface UiState {
   readonly showAgent: boolean;
   /** A shared link named a model file that was not in local cache: prompt the user to drop it. */
   readonly missingPart: MissingSharedPart | null;
+  /** A short message about something just done that undo can take back, such as a removal. */
+  readonly toast: Toast | null;
+}
+
+export interface Toast {
+  readonly text: string;
+  /**
+   * Puts back exactly what the toast announced, as a new edit, so later edits
+   * cannot get in the way. Null for a toast that only informs.
+   */
+  readonly restore: (() => void) | null;
+  /** Where focus goes after Undo or Dismiss: selectors tried in order, the first that finds something wins; without one, back to where it came from. */
+  readonly anchor: readonly string[] | null;
+  /** Takes focus on Undo when it appears, even if focus is still somewhere: the control that acted is about to be taken away. */
+  readonly take: boolean;
+  /** Tells two toasts with the same words apart, so the newer one restarts the timer. */
+  readonly id: number;
 }
 
 export class Ui {
   readonly state = new Store<UiState>({
-    focusTool: false, viewportStatus: "", notice: null, dismissedPrint: null, showAgent: false, missingPart: null,
+    focusTool: false, viewportStatus: "", notice: null, dismissedPrint: null, showAgent: false, missingPart: null, toast: null,
   });
+  #toasts = 0;
 
   #patch(patch: Partial<UiState>): void {
     this.state.set({ ...this.state.get(), ...patch });
@@ -63,4 +81,8 @@ export class Ui {
   dismissPrintError(print: PrintState): void { this.#patch({ dismissedPrint: print }); }
   revealAgent(): void { this.#patch({ showAgent: true }); }
   setMissingPart(part: MissingSharedPart | null): void { this.#patch({ missingPart: part }); }
+  toast(text: string, restore: (() => void) | null = null, { anchor = null, take = false }: { readonly anchor?: string | readonly string[] | null; readonly take?: boolean } = {}): void {
+    this.#patch({ toast: { text, restore, anchor: typeof anchor === "string" ? [anchor] : anchor, take, id: ++this.#toasts } });
+  }
+  dismissToast(): void { this.#patch({ toast: null }); }
 }

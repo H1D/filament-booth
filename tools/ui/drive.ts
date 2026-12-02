@@ -22,7 +22,7 @@ async function check(name: string, body: () => Promise<string>): Promise<void> {
     const detail = await body();
     results.push({ name, ok: true, detail });
   } catch (e) {
-    results.push({ name, ok: false, detail: e instanceof Error ? e.message : String(e) });
+    results.push({ name, ok: false, detail: e instanceof Error ? e.message.replace(/\s+/g, " ").slice(0, 900) : String(e) });
   }
   const r = results[results.length - 1];
   console.log(`${r.ok ? "PASS" : "FAIL"}  ${r.name}: ${r.detail}`);
@@ -44,6 +44,19 @@ async function until<T>(what: string, probe: () => Promise<T | null | false>, ms
 
 const text = (page: Page, selector: string): Promise<string> => page.locator(selector).first().innerText();
 
+/** A section's reset sits in its header row, beside the toggle. */
+const sectionReset = (page: Page, id: string, title: string) => page.locator(`[data-section="${id}"] > .disclosure-head > button.reset`).and(page.getByRole("button", { name: `Reset ${title}` }));
+
+/** The look picked in the Photo section. */
+const pickedLook = (page: Page): Promise<string> => page.locator('fieldset[aria-label="Look"] input:checked').inputValue().catch(() => "");
+
+/** Opens "More photo settings" (or any fold) by its title, with its section. */
+async function openFold(page: Page, section: string, title: string): Promise<void> {
+  const s = await openSection(page, section);
+  const fold = s.locator("details.fold").filter({ has: page.locator(":scope > summary", { hasText: title }) }).first();
+  if ((await fold.getAttribute("open")) === null) await fold.locator(":scope > summary").click();
+}
+
 async function inputValue(page: Page, name: string): Promise<string> {
   return numberField(page, name).inputValue();
 }
@@ -54,8 +67,9 @@ async function lightPower(page: Page, id: string): Promise<number | null> {
 }
 
 async function expandLight(page: Page, id: string): Promise<void> {
-  const row = page.locator(`details.light[data-light="${id}"]`);
-  if ((await row.getAttribute("open")) === null) await row.locator("> summary").click();
+  await openSection(page, "lights");
+  const row = page.locator(`.light[data-light="${id}"]`);
+  if ((await row.getAttribute("data-open")) === null) await row.locator(":scope > .disclosure-head .disclosure-toggle").click();
 }
 
 async function ready(page: Page, file: string): Promise<void> {
@@ -110,34 +124,35 @@ try {
   });
 
   await check("a look then an edit shows the modified mark", async () => {
-    const tag = page.locator(".look-pick .tag");
+    const flagged = page.locator('fieldset[aria-label="Look"] .chip[data-marked]');
     await page.locator(".chip", { hasText: "Dark" }).click();
-    await until("the Dark look", async () => ((await page.locator("#look-select").inputValue()) === "dark" ? true : null));
-    const cleanAfterLook = (await tag.count()) === 0 && (await section(page, "lights").getAttribute("data-modified")) === null;
+    await until("the Dark look", async () => ((await pickedLook(page)) === "dark" ? true : null));
+    const cleanAfterLook = (await flagged.count()) === 0 && (await section(page, "lights").getAttribute("data-modified")) === null;
     expect(cleanAfterLook, "a freshly applied look is already marked modified");
     await expandLight(page, "top");
     await setNumber(page, "Top softbox: Power", "9");
-    await until("the modified tag", async () => ((await tag.count()) === 1 ? true : null));
+    await until("the look chip to be flagged", async () => ((await flagged.count()) === 1 ? true : null));
     const marked = await section(page, "lights").getAttribute("data-modified");
-    const chip = await page.locator(".chip[data-marked]").innerText();
-    expect(marked !== null && chip === "Dark", "the lights section or the look chip is not marked");
-    return `Dark applied clean; after editing, top bar tag "${await tag.innerText()}", Lights section marked, chip "${chip}" flagged`;
+    const chip = await flagged.innerText();
+    const hint = await text(page, 'fieldset[aria-label="Look"] .hint');
+    expect(marked !== null && chip === "Dark" && /changed/.test(hint), `the lights section or the look chip is not marked: hint "${hint}"`);
+    return `Dark applied clean; after editing, Lights section marked, chip "${chip}" flagged, the look's hint reads "${hint}"`;
   });
 
   await check("resetting a section restores the look and clears the mark", async () => {
-    await section(page, "lights").getByRole("button", { name: "Reset Lights" }).click();
+    await sectionReset(page, "lights", "Lights").click();
     await until("the mark to clear", async () => ((await section(page, "lights").getAttribute("data-modified")) === null ? true : null));
     const power = await lightPower(page, "top");
     expect(power === 3, `top light is ${power} W, the Dark look has 3 W`);
-    expect(await page.locator(".look-pick .tag").count() === 0, "the top bar still says modified");
-    expect(await section(page, "lights").getByRole("button", { name: "Reset Lights" }).count() === 0, "the reset button stays when nothing is modified");
+    expect(await page.locator('fieldset[aria-label="Look"] .chip[data-marked]').count() === 0, "the look is still flagged");
+    expect(await sectionReset(page, "lights", "Lights").count() === 0, "the reset button stays when nothing is modified");
 
-    await openSection(page, "pose");
-    await setNumber(page, "Turntable", "45");
-    await until("the pose mark", async () => ((await section(page, "pose").getAttribute("data-modified")) !== null ? true : null));
-    await section(page, "pose").getByRole("button", { name: "Reset Pose" }).click();
-    await until("the pose mark to clear", async () => ((await section(page, "pose").getAttribute("data-modified")) === null ? true : null));
-    return `Lights reset to the Dark look (top 3 W), mark and button gone; Pose 45 -> ${await inputValue(page, "Turntable")} degrees after reset`;
+    await openSection(page, "camera");
+    await setNumber(page, "Part angle", "45");
+    await until("the camera mark", async () => ((await section(page, "camera").getAttribute("data-modified")) !== null ? true : null));
+    await sectionReset(page, "camera", "Camera and lens").click();
+    await until("the camera mark to clear", async () => ((await section(page, "camera").getAttribute("data-modified")) === null ? true : null));
+    return `Lights reset to the Dark look (top 3 W), mark and button gone; turntable 45 -> ${await inputValue(page, "Part angle")} degrees after the camera and lens reset`;
   });
 
   await check("an STL slicing edit shows the re-slicing state", async () => {
@@ -164,7 +179,7 @@ try {
     const facts = await part.locator('dl[aria-label="Slicing settings from the file"]').innerText();
     expect(sliders === 0, `${sliders} sliders are still in the slicing section`);
     expect(/from the G-code file/i.test(note), `no read-only note: ${note}`);
-    expect(await part.getByRole("button", { name: /Reset/ }).count() === 0, "a reset button is offered for read-only slicing");
+    expect(await page.locator('[data-section-wrap="part"] > button.reset').count() === 0, "a reset button is offered for read-only slicing");
     return `0 sliders; note "${note}"; file values ${facts.replace(/\n/g, " ")}`;
   });
 
@@ -200,7 +215,7 @@ try {
 
   await check("a filament preset nobody calibrated is marked as an estimate", async () => {
     const filament = await openSection(page, "filament");
-    const select = filament.locator('select[aria-label="Preset"]');
+    const select = filament.locator('select[aria-label="Filament: Material"]');
     const labels = await select.locator("option").allInnerTexts();
     expect(labels.join("|") === "PETG Basic|PLA Basic (estimate)|PLA Matte|PLA Silk (estimate)", `the presets read ${labels.join(", ")}`);
     await select.selectOption("pla-silk");
@@ -214,13 +229,18 @@ try {
     await openSection(page, "camera");
     const before = await standIn(page);
     if (before === null) throw new Error("no readout");
-    await page.locator(".chip", { hasText: /^35$/ }).click();
+    await page.locator(".chip", { hasText: /^35\b/ }).click();
     const after = await until("the 35 mm camera", async () => {
       const r = await standIn(page);
       return r !== null && r.camera.focalMm === 35 ? r : null;
     });
-    const expected = (before.camera.distanceM * 35) / before.camera.focalMm;
-    expect(Math.abs(after.camera.distanceM - expected) / expected < 0.01, `distance ${after.camera.distanceM} is not ${expected}`);
+    // A camera that stood framed is framed again at the new lens, as Frame the part would put it.
+    await page.locator('[data-section="camera"]').getByRole("button", { name: "Frame the part" }).click();
+    await page.waitForTimeout(250);
+    const framed = await until("framed again", async () => standIn(page));
+    expect(Math.abs(framed.camera.distanceM - after.camera.distanceM) / after.camera.distanceM < 0.01,
+      `after the 35 mm preset the camera is at ${after.camera.distanceM}, Frame the part puts it at ${framed.camera.distanceM}`);
+    await openFold(page, "camera", "Any focal length");
     await setNumber(page, "Focal length", "135");
     const long = await until("the 135 mm camera", async () => {
       const r = await standIn(page);
@@ -263,7 +283,7 @@ try {
     await page.getByRole("button", { name: "Clear focus" }).click();
     const cleared = await until("focus cleared", async () => {
       const t = await text(page, '[data-section="camera"] .note');
-      return /orbit target/.test(t) ? t : null;
+      return /middle of the view/.test(t) ? t : null;
     });
     return `pick -> "${note}"; Clear -> "${cleared}"`;
   });
@@ -287,7 +307,8 @@ try {
     expect(await save.isEnabled(), "Save is not enabled");
     const meta = await text(page, ".photo-card .readout");
     photosTaken += 1;
-    expect(await page.locator(".photo-card .thumbs li").count() === photosTaken, "the thumbnail tray did not gain a photo");
+    // The tray shows once there is more than one photo to pick between.
+    expect(await page.locator(".photo-card .thumbs li").count() === (photosTaken > 1 ? photosTaken : 0), "the thumbnail tray is wrong");
     expect(sawProgress && sawEta, `progress bar seen ${sawProgress}, time left seen ${sawEta}`);
     const download = page.waitForEvent("download");
     await save.click();
@@ -303,6 +324,7 @@ try {
     await until("cancelled", async () => ((await text(page, ".photo-card .state").catch(() => "")) === "Cancelled" ? true : null));
     expect(await page.getByRole("button", { name: "Save" }).count() === 0, "Save is offered for a cancelled photo");
     expect(await page.locator(".topbar .photo").isEnabled(), "PHOTO stays disabled after a cancel");
+    // The tray stays after a cancel, so the earlier photo is one click away, but the cancelled one is not in it.
     expect(await page.locator(".photo-card .thumbs li").count() === photosTaken, "a cancelled photo reached the tray");
     return `Finish now was enabled mid-run: ${finish}; card shows "Cancelled", no Save, PHOTO enabled again, tray still ${photosTaken}`;
   });
@@ -314,14 +336,14 @@ try {
     await page.getByRole("button", { name: "Finish now" }).click();
     await until("done", async () => ((await text(page, ".photo-card .state").catch(() => "")) === "Done" ? true : null), 5000);
     photosTaken += 1;
-    const lines = (await page.locator(".photo-card .readout").allInnerTexts()).join(" | ");
-    expect(/\d+ of \d+ samples/.test(lines) && lines.includes("Finished early."), `the card reads "${lines}" after Finish now`);
+    const lines = (await page.locator(".photo-card :is(.readout, .hint)").allInnerTexts()).join(" | ");
+    expect(/\d+ of \d+ samples/.test(lines) && lines.includes("Finished early"), `the card reads "${lines}" after Finish now`);
     return `done ${((Date.now() - started) / 1000).toFixed(1)} s after Finish now, tray holds ${await page.locator(".photo-card .thumbs li").count()}; the card reads "${lines}"`;
   });
 
   await check("the time limit offers nine choices and starts at 5 minutes", async () => {
-    const output = await openSection(page, "output");
-    const limit = output.getByRole("combobox", { name: "Time limit", exact: true });
+    await openFold(page, "photo", "More photo settings");
+    const limit = section(page, "photo").getByRole("combobox", { name: "Time limit", exact: true });
     const offered = await limit.locator("option").allInnerTexts();
     expect(offered.length === 9 && offered[0] === "No limit" && offered[8] === "1 hour", `options: ${offered.join(", ")}`);
     expect((await limit.inputValue()) === "300", `the limit starts at ${await limit.inputValue()} s`);
@@ -331,7 +353,7 @@ try {
   });
 
   await check("export then import restores an edited value", async () => {
-    await openSection(page, "output");
+    await openFold(page, "photo", "More photo settings");
     await setNumber(page, "Samples", "777");
     await openSection(page, "setup");
     const download = page.waitForEvent("download");
@@ -356,21 +378,21 @@ try {
     writeFileSync(path, JSON.stringify({ version: 1, slicing: {} }));
     await page.locator('input[aria-label="Import a setup file"]').setInputFiles(path);
     const notice = await until("the notice", async () => {
-      const t = await text(page, ".status-notice").catch(() => "");
+      const t = await text(page, ".banner.notice").catch(() => "");
       return t === "" ? null : t;
     });
     expect(await inputValue(page, "Samples") === "777", "the setup changed after a refused import");
-    await page.getByRole("button", { name: "Dismiss", exact: true }).click();
-    return `status line: "${notice.replace(/\n/g, " ")}"; samples still 777`;
+    await page.getByRole("button", { name: "Dismiss the notice", exact: true }).click();
+    return `notice banner: "${notice.replace(/\n/g, " ")}"; samples still 777`;
   });
 
   await check("a reload restores the saved setup", async () => {
     await new Promise((r) => setTimeout(r, 800));
     await page.reload();
     await page.waitForSelector(".app");
-    await openSection(page, "output");
+    await openFold(page, "photo", "More photo settings");
     const samples = await inputValue(page, "Samples");
-    const lookTag = await page.locator("#look-select").inputValue();
+    const lookTag = await pickedLook(page);
     expect(samples === "777", `samples read ${samples} after the reload`);
     return `samples ${samples} and look "${lookTag}" survived the reload`;
   });
@@ -379,9 +401,10 @@ try {
   await ready(page, "bracket.stl");
 
   await check("every control in the rail is reachable with the Tab key", async () => {
-    for (const id of ["part", "filament", "lights", "props", "world", "camera", "pose", "output", "setup", "agent"]) await openSection(page, id);
+    for (const id of ["look", "photo", "filament", "lights", "camera", "world", "props", "part", "setup", "agent"]) await openSection(page, id);
     await page.evaluate(() => {
-      for (const d of document.querySelectorAll("details.light, details.fold")) d.setAttribute("open", "");
+      for (const d of document.querySelectorAll("details.fold")) d.setAttribute("open", "");
+      for (const b of document.querySelectorAll<HTMLButtonElement>(".light button[aria-expanded='false']")) b.click();
     });
     const expected = await page.evaluate(() => {
       const visible = (el: Element): boolean => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
@@ -460,17 +483,17 @@ try {
     };
     await addFromMenu("Cylinder");
     await addFromMenu("Cube");
-    await until("two props", async () => ((await props.locator("details.light").count()) === 2 ? true : null));
+    await until("two props", async () => ((await props.locator(".light").count()) === 2 ? true : null));
     await setNumber(page, "Cube: Location: X", "0.3");
     await setNumber(page, "Cube: Rotation: Z", "30");
     expect(await inputValue(page, "Cube: Location: X") === "0.3", "the location did not stick");
     expect(await props.locator('input[aria-label="Cube: Segments"]').count() === 0, "a cube offers segments");
-    await props.locator('details[data-prop="prop-1"] > summary').click();
+    await props.locator('[data-prop="prop-1"] .disclosure-toggle').click();
     expect(await props.locator('input[aria-label="Cylinder: Segments"]').count() === 1, "a cylinder offers no segments");
-    await props.locator('details[data-prop="prop-1"] > summary').click();
-    await props.locator('label.switch:has(input[aria-label="Cylinder: On"])').click();
-    expect(await props.locator('details[data-prop="prop-1"][data-off]').count() === 1, "the row does not show the prop is off");
-    await props.locator('label.switch:has(input[aria-label="Cylinder: On"])').click();
+    await props.locator('[data-prop="prop-1"] .disclosure-toggle').click();
+    await props.locator('label.switch:has(input[aria-label^="Cylinder"])').click();
+    expect(await props.locator('[data-prop="prop-1"][data-off]').count() === 1, "the row does not show the prop is off");
+    await props.locator('label.switch:has(input[aria-label^="Cylinder"])').click();
     await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
     await props.screenshot({ path: join(OUT, "props-section.png") });
 
@@ -479,34 +502,36 @@ try {
     [0, 0, 0, 10, 0, 0, 0, 10, 5].forEach((v, k) => { stl.writeFloatLE(v, 84 + 12 + k * 4); });
     const picker = page.locator('input[aria-label="Choose an STL for a prop"]');
     await picker.setInputFiles({ name: "battery.stl", mimeType: "model/stl", buffer: stl });
-    await until("the mesh prop", async () => ((await props.locator('details[data-prop="prop-3"] .light-name').innerText().catch(() => "")) === "battery" ? true : null));
+    await until("the mesh prop", async () => ((await props.locator('[data-prop="prop-3"] .light-name').innerText().catch(() => "")) === "battery" ? true : null));
     expect(await props.locator(".note", { hasText: "again to show it" }).count() === 0, "a fresh import says to import again");
 
     await page.reload();
     await page.waitForSelector(".app");
     const reopened = await openSection(page, "props");
-    await reopened.locator('details[data-prop="prop-3"] > summary').click();
+    await reopened.locator('[data-prop="prop-3"] .disclosure-toggle').click();
     const missing = await reopened.locator(".note", { hasText: "again to show it" }).innerText();
     expect(missing === "Import battery again to show it", `the note reads "${missing}"`);
     await picker.setInputFiles({ name: "battery.stl", mimeType: "model/stl", buffer: stl });
     await until("the note to go", async () => ((await reopened.locator(".note", { hasText: "again to show it" }).count()) === 0 ? true : null));
     await dropFile(page, "bracket.stl", "stl");
     await ready(page, "bracket.stl");
-    await openSection(page, "output"); // the reload folded it, and the next check reads Samples
+    await openFold(page, "photo", "More photo settings"); // the reload folded it, and the next check reads Samples
     return `Cylinder and Cube added from the popover and it closed after each; location and rotation typed; segments only on the cylinder; off switch marks the row; battery.stl added, after a reload the note "${missing}" and importing the same file cleared it`;
   });
 
-  await check("Reset everything confirms in a native popover", async () => {
+  await check("Reset everything confirms in a modal dialog that starts on Keep", async () => {
     await openSection(page, "setup");
     await page.getByRole("button", { name: "Reset everything" }).first().click();
-    const open = await page.evaluate(() => document.querySelector(".confirm")?.matches(":popover-open") === true);
-    expect(open, "the confirmation is not an open popover");
+    const open = await page.evaluate(() => document.querySelector("dialog.confirm")?.matches("[open]:modal") === true);
+    expect(open, "the confirmation is not an open modal dialog");
+    const first = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
+    expect(first === "Keep my settings", `focus starts on "${first}"`);
     await page.locator(".confirm").getByRole("button", { name: "Reset everything" }).click();
     await until("samples back at 32", async () => ((await inputValue(page, "Samples")) === "32" ? true : null));
-    const closed = await page.evaluate(() => document.querySelector(".confirm")?.matches(":popover-open") === false);
-    expect(closed, "the popover stays open after confirming");
+    const closed = await page.evaluate(() => document.querySelector("dialog.confirm")?.hasAttribute("open") === false);
+    expect(closed, "the dialog stays open after confirming");
     expect((await standIn(page))?.hasPart === true, "the open part was dropped by the reset");
-    return "popover opened from the button, Reset everything restored samples to 32 and left the part open";
+    return "modal dialog opened on Keep my settings; Reset everything restored samples to 32 and left the part open";
   });
 
 

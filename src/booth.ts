@@ -38,6 +38,8 @@ export interface BoothDeps {
   readonly schedule?: Schedule;
   /** Optional IndexedDB cache for big part and prop files referenced by shared links. */
   readonly partCache?: PartCache;
+  /** The clock that groups a run of edits into one undo step. Defaults to Date.now. */
+  readonly now?: () => number;
 }
 
 export const STORAGE_KEY = "booth.document";
@@ -48,9 +50,25 @@ export const STORAGE_KEY = "booth.document";
  * as the only scene.
  */
 export const SCENES_KEY = "booth.scenes";
+/** The last part opened from a file: its name and content hash, so a reload can offer it again from the part cache. */
+export const LAST_PART_KEY = "booth.lastPart";
 const SCENE_NAME_MAX = 60;
 const RESLICE_QUIET_MS = 300;
 const SAVE_QUIET_MS = 500;
+/**
+ * Continuous edits (see `continuous`) to the same settings closer together than
+ * this are one undo step: a slider drag, an orbit, typing a name.
+ */
+const UNDO_GROUP_MS = 1000;
+const UNDO_DEPTH = 100;
+
+/** Everything undo restores: every scene's document, the scene list and which one is on show. Never the part. */
+interface Snapshot {
+  readonly doc: BoothDocument;
+  readonly scenes: readonly SceneEntry[];
+  readonly activeId: string;
+  readonly stored: ReadonlyMap<string, BoothDocument>;
+}
 
 type StlSource = Extract<PrintSource, { kind: "stl" }>;
 
@@ -101,11 +119,20 @@ export class Booth {
   readonly #stored = new Map<string, BoothDocument>();
   /** The scene list changed since the last save, so SCENES_KEY is written too. */
   #scenesDirty = false;
+  /** Undo and redo stacks, newest last. */
+  #past: Snapshot[] = [];
+  #future: Snapshot[] = [];
+  /** What the newest undo step changed and when, so the next continuous edit to the same settings joins it. */
+  #group: { readonly paths: Set<string>; at: number } | null = null;
+  /** Set while `continuous` runs. */
+  #continuous = false;
+  readonly #now: () => number;
 
   constructor(deps: BoothDeps) {
     this.#deps = deps;
     this.#schedule = deps.schedule ?? setTimer;
     this.#partCache = deps.partCache ?? NO_PART_CACHE;
+    this.#now = deps.now ?? Date.now;
     this.#doc = freezeDeep(restore(deps.storage));
     const saved = restoreScenes(deps.storage);
     if (saved === null) {
@@ -125,6 +152,25 @@ export class Booth {
   /** The scene on show: the one the document, the preview and every edit belong to. */
   get activeSceneId(): string { return this.#activeId; }
   get print(): PrintState { return this.#print; }
+
+  /** The file opened last, from this or an earlier visit, or null. */
+  get lastPart(): { readonly name: string; readonly hash: string } | null {
+    try {
+      const raw = this.#deps.storage.getItem(LAST_PART_KEY);
+      if (raw === null) return null;
+      const v: unknown = JSON.parse(raw);
+      if (typeof v !== "object" || v === null || !("name" in v) || !("hash" in v) || typeof v.name !== "string" || typeof v.hash !== "string") return null;
+      return { name: v.name, hash: v.hash };
+    } catch {
+      return null;
+    }
+  }
+
+  /** The last part's file from the part cache, or null when it is not there (another browser, a cleared cache). */
+  lastPartFile(): Promise<File | null> {
+    const last = this.lastPart;
+    return last === null ? Promise.resolve(null) : this.#partCache.get(partCacheKey(last.hash));
+  }
   get scene(): Scene { return this.#scene; }
 
   /** The name of the part on show, without its print extension, or null with no part. */
@@ -202,8 +248,98 @@ export class Booth {
     const before = this.#doc;
     const after = this.#revise(mutate);
     if (after === before) return;
+    this.#remember(changedPaths(before, after));
     this.#commit({ doc: after });
     if (after.slicing !== before.slicing) this.#scheduleReslice();
+  }
+
+  // ---- undo --------------------------------------------------------------------
+
+  get canUndo(): boolean { return this.#past.length > 0; }
+
+  /**
+   * Runs edits that are one movement of the hand: a slider being dragged, the
+   * view being orbited, a name being typed. Each joins the undo step before it
+   * when that was the same movement on the same settings. Every other edit is
+   * a step of its own, however soon it follows.
+   */
+  continuous(run: () => void): void {
+    const was = this.#continuous;
+    this.#continuous = true;
+    try {
+      run();
+    } finally {
+      this.#continuous = was;
+    }
+  }
+  get canRedo(): boolean { return this.#future.length > 0; }
+
+  /**
+   * Steps back over the last edit: a setting, a run of edits to the same
+   * settings (a drag), or a scene added, renamed or removed. Opening a part
+   * starts the history afresh, since older cameras were framed on another part.
+   */
+  undo(): void {
+    const to = this.#past.pop();
+    if (to === undefined) return;
+    this.#future.push(this.#snapshot());
+    this.#group = null;
+    this.#restore(to);
+  }
+
+  redo(): void {
+    const to = this.#future.pop();
+    if (to === undefined) return;
+    this.#past.push(this.#snapshot());
+    this.#group = null;
+    this.#restore(to);
+  }
+
+  #snapshot(): Snapshot {
+    return { doc: this.#doc, scenes: this.#scenes, activeId: this.#activeId, stored: new Map(this.#stored) };
+  }
+
+  /**
+   * Called before a change lands. A continuous change soon after the last one joins its step when it
+   * touches any of the same settings: an orbit that starts moving the height too, or a colour drag
+   * that moves a new channel, is still one movement.
+   */
+  #remember(paths: readonly string[]): void {
+    const now = this.#now();
+    const group = this.#group;
+    if (this.#continuous && group !== null && now - group.at < UNDO_GROUP_MS && paths.some((p) => group.paths.has(p))) {
+      group.at = now;
+      for (const p of paths) group.paths.add(p);
+    } else {
+      this.#past.push(this.#snapshot());
+      if (this.#past.length > UNDO_DEPTH) this.#past.shift();
+      // Only a continuous edit can be joined by the next one.
+      this.#group = this.#continuous ? { paths: new Set(paths), at: now } : null;
+    }
+    this.#future = [];
+  }
+
+  #forget(): void {
+    this.#past = [];
+    this.#future = [];
+    this.#group = null;
+  }
+
+  #restore(to: Snapshot): void {
+    const slicing = this.#doc.slicing;
+    this.#stored.clear();
+    for (const [id, doc] of to.stored) this.#stored.set(id, doc);
+    this.#scenes = to.scenes;
+    this.#activeId = to.activeId;
+    this.#scenesDirty = true;
+    // Compared after reuse: a scene switched away and back holds an equal document under a new reference.
+    const doc = reuseUnchanged(this.#doc, to.doc);
+    if (doc !== this.#doc) this.#commit({ doc });
+    else {
+      this.#scheduleSave();
+      this.#notify();
+    }
+    if (this.#doc.slicing !== slicing && !same(this.#doc.slicing, slicing)) this.#scheduleReslice();
   }
 
   /**
@@ -228,6 +364,11 @@ export class Booth {
     if (job !== this.#job) return;
     if (source.kind === "stl" || source.kind === "gcode") {
       void file.arrayBuffer().then((buf) => this.#partCache.put(partCacheKey(source.fileHash), file.name, buf), () => {});
+      try {
+        this.#deps.storage.setItem(LAST_PART_KEY, JSON.stringify({ name: file.name, hash: source.fileHash }));
+      } catch {
+        // A full or blocked store only costs the offer to reopen the part next time.
+      }
     }
     const preserve = keepCamera || this.#consumeSharedPart(source);
     await this.#load(job, source, preserve);
@@ -321,6 +462,7 @@ export class Booth {
 
   /** Adds a copy of the scene on show after it and shows the copy. Returns its id. */
   addScene(): string {
+    this.#remember(["scenes"]);
     const id = `scene-${crypto.randomUUID().slice(0, 8)}`;
     const at = this.#scenes.findIndex((s) => s.id === this.#activeId) + 1;
     const scenes = [...this.#scenes];
@@ -333,6 +475,7 @@ export class Booth {
   /** Shows another scene. Its document becomes the one every edit and the preview use. */
   switchScene(id: string): void {
     if (id === this.#activeId) return;
+    this.#group = null;
     const doc = this.#storedDoc(id);
     this.#stored.delete(id);
     this.#stored.set(this.#activeId, this.#doc);
@@ -346,6 +489,7 @@ export class Booth {
     if (trimmed === "") throw new DocumentError("scene.name", "a scene needs a name");
     if (this.#scenes.some((s) => s.id !== id && s.name === trimmed)) throw new DocumentError("scene.name", `another scene is called ${trimmed}`);
     if (this.#entry(id).name === trimmed) return;
+    this.#remember([`rename ${id}`]);
     this.#setScenes(this.#scenes.map((s) => (s.id === id ? { id, name: trimmed } : s)), this.#activeId, this.#doc);
   }
 
@@ -353,6 +497,7 @@ export class Booth {
   removeScene(id: string): void {
     this.#entry(id);
     if (this.#scenes.length === 1) throw new DocumentError("scene", "the last scene cannot be removed");
+    this.#remember(["scenes"]);
     const at = this.#scenes.findIndex((s) => s.id === id);
     const scenes = this.#scenes.filter((s) => s.id !== id);
     if (id !== this.#activeId) {
@@ -364,6 +509,21 @@ export class Booth {
     const doc = this.#storedDoc(next);
     this.#stored.delete(next);
     this.#setScenes(scenes, next, reuseUnchanged(this.#doc, doc));
+  }
+
+  /** A copy of a scene, its entry and document, to put back after a removal. */
+  sceneCopy(id: string): { readonly entry: SceneEntry; readonly doc: BoothDocument; readonly at: number } {
+    return { entry: this.#entry(id), doc: id === this.#activeId ? this.#doc : this.#storedDoc(id), at: this.#scenes.findIndex((s) => s.id === id) };
+  }
+
+  /** Puts back a removed scene where it was, as an edit of its own. Shows it. Does nothing if it is still there. */
+  restoreScene(copy: { readonly entry: SceneEntry; readonly doc: BoothDocument; readonly at: number }): void {
+    if (this.#scenes.some((s) => s.id === copy.entry.id)) return;
+    this.#remember(["scenes"]);
+    const scenes = [...this.#scenes];
+    scenes.splice(Math.min(copy.at, scenes.length), 0, copy.entry.name === "" || scenes.some((s) => s.name === copy.entry.name) ? { ...copy.entry, name: freeName(scenes) } : copy.entry);
+    this.#stored.set(this.#activeId, this.#doc);
+    this.#setScenes(scenes, copy.entry.id, reuseUnchanged(this.#doc, { ...copy.doc, slicing: this.#doc.slicing }));
   }
 
   #entry(id: string): SceneEntry {
@@ -545,6 +705,7 @@ export class Booth {
         }
       }
       this.#stl = source.kind === "stl" ? source : null;
+      if (!keepCamera) this.#forget();
       this.#commit({ doc, shown: loaded, print: { status: "ready", loaded } });
     } catch (e) {
       this.#fail(e);
@@ -685,6 +846,19 @@ function fnv1a(bytes: Uint8Array): string {
   let h = 0x811c9dc5;
   for (const b of bytes) h = Math.imul(h ^ b, 0x01000193);
   return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * The settings that differ between two documents, as dotted paths at most
+ * four deep ("studio.lights.0.powerW"). Two edits with the same paths are
+ * edits to the same settings.
+ */
+function changedPaths(a: unknown, b: unknown, path = "", depth = 4): string[] {
+  if (same(a, b)) return [];
+  if (depth === 0 || typeof a !== "object" || typeof b !== "object" || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return [path];
+  if (Array.isArray(a) && Array.isArray(b) && a.length !== b.length) return [path];
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].sort().flatMap((k) => changedPaths(Reflect.get(a, k), Reflect.get(b, k), path === "" ? k : `${path}.${k}`, depth - 1));
 }
 
 /** Deep equality for plain JSON data. */
