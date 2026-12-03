@@ -182,7 +182,7 @@ describe("opening the fixture as a file", () => {
   });
 
   test("rejects G-code with no extrusions it can model", async () => {
-    await expect(new PrintSession().open(gcodeSource("G28\nG1 X10 Y10\n"), DEFAULT_SLICE, recordingJob())).rejects.toThrow(/no Bambu \/ Orca extrusions/);
+    await expect(new PrintSession().open(gcodeSource("G28\nG1 X10 Y10\n"), DEFAULT_SLICE, recordingJob())).rejects.toThrow(/no walls or skins found/);
   });
 
   test("rejects uneven layers and spiral vase mode, which the bead model cannot place", async () => {

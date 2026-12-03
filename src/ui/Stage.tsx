@@ -143,7 +143,7 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
               <span className="for-mouse">Drop a 3D print here to photograph it</span>
               <span className="for-touch">Open a 3D print to photograph it</span>
             </>}</h2>
-            <p>Open an <b>.stl</b>, <b>.gcode</b> or <b>.gcode.3mf</b>. You get a studio preview, then a product photo with every layer line.</p>
+            <p>Open an <b>.stl</b>, <b>.3mf</b> or <b>.obj</b>, or G-code from Bambu Studio, OrcaSlicer, PrusaSlicer or Cura. You get a studio preview, then a product photo with every layer line.</p>
             <div className="actions">
               {lastPart !== null && missing === null ? (
                 <button type="button" className="btn primary" onClick={reopenLast}><Icon name="open" />Reopen {lastPart.name}</button>

@@ -16,7 +16,9 @@ import type { LoadedPrint, PrintSource, PrintState } from "./print";
 import { setTimer, type Schedule } from "./schedule";
 import { compileScene, framePart, stlPropGeometry, type PropGeometry, type Scene } from "./scene";
 import type { SharePartMeta, ShareState } from "./share";
-import { triangleSoup } from "./print/stl";
+import { isBgcode } from "./print/bgcode";
+import { stlFromObj, triangleSoup } from "./print/stl";
+import { hasGcode, stlFrom3mf } from "./print/threemf";
 
 /**
  * The part of PrintPipeline that Booth uses. The real pipeline satisfies it
@@ -909,25 +911,40 @@ const HEAD_BYTES = 512;
 const BINARY_STL_HEADER = 84;
 const BINARY_STL_TRIANGLE = 50;
 
-/** Names the file's kind from its extension, then checks the bytes agree. Throws a message fit to show the user. */
+/**
+ * Names the file's kind from its extension, then checks the bytes agree. A 3MF
+ * holding no sliced plate and an OBJ become STL, which the booth slices; the
+ * hash stays the dropped file's. Throws a message fit to show the user.
+ */
 async function sourceOf(file: File): Promise<PrintSource> {
   const head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
   const name = file.name.toLowerCase();
   const zip = ZIP_MAGIC.every((byte, i) => head[i] === byte);
-  let kind: "stl" | "gcode";
+  const fileHash = await sha256Hex(file);
+  const asStl = (stl: ArrayBuffer): PrintSource => ({ kind: "stl", file: new File([stl], file.name, { type: "model/stl" }), fileHash });
   if (name.endsWith(".3mf")) {
     if (!zip) throw new Error(`${file.name} is not a 3MF file (it is not a zip archive)`);
-    kind = "gcode";
-  } else if (name.endsWith(".gcode")) {
-    if (!zip && head.includes(0)) throw new Error(`${file.name} is not G-code (it holds binary data)`);
-    kind = "gcode";
-  } else if (name.endsWith(".stl")) {
-    if (zip || !looksLikeStl(head, file.size)) throw new Error(`${file.name} is not an STL file`);
-    kind = "stl";
-  } else {
-    throw new Error(`${file.name}: drop an .stl, .gcode or .gcode.3mf file`);
+    if (name.endsWith(".gcode.3mf")) return { kind: "gcode", file, fileHash };
+    const buf = await file.arrayBuffer();
+    return hasGcode(buf) ? { kind: "gcode", file, fileHash } : asStl(await stlFrom3mf(buf));
   }
-  return { kind, file, fileHash: await sha256Hex(file) };
+  if (name.endsWith(".bgcode")) {
+    if (!isBgcode(head.buffer)) throw new Error(`${file.name} is not binary G-code`);
+    return { kind: "gcode", file, fileHash };
+  }
+  if (/\.(gcode|gco|g)$/.test(name)) {
+    if (!zip && head.includes(0) && !isBgcode(head.buffer)) throw new Error(`${file.name} is not G-code (it holds binary data)`);
+    return { kind: "gcode", file, fileHash };
+  }
+  if (name.endsWith(".stl")) {
+    if (zip || !looksLikeStl(head, file.size)) throw new Error(`${file.name} is not an STL file`);
+    return { kind: "stl", file, fileHash };
+  }
+  if (name.endsWith(".obj")) {
+    if (zip || head.includes(0)) throw new Error(`${file.name} is not an OBJ file`);
+    return asStl(stlFromObj(await file.text()));
+  }
+  throw new Error(`${file.name}: drop an .stl, .3mf or .obj model, or .gcode, .bgcode or .gcode.3mf from a slicer`);
 }
 
 /** ASCII STL starts with "solid". Binary STL is an 84 byte header and 50 bytes a triangle, and a header may start with "solid" too, so the size is the check. */
@@ -947,5 +964,5 @@ async function sha256Hex(file: File): Promise<string> {
 /** The photo's file name stem: the file or sample name without its print extension. */
 function partNameOf(source: PrintSource): string {
   const raw = source.kind === "bin" ? (source.url.split(/[?#]/)[0].split("/").pop() ?? "") : source.file.name;
-  return raw.replace(/\.(gcode\.3mf|3mf|gcode|stl|bin)$/i, "") || "part";
+  return raw.replace(/\.(gcode\.3mf|3mf|bgcode|gcode|gco|g|stl|obj|bin)$/i, "") || "part";
 }

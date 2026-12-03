@@ -85,7 +85,7 @@ try {
 
   await check("drop a file to the ready state", async () => {
     const empty = await text(page, ".empty-card");
-    expect(/\.stl/.test(empty) && /\.gcode\b/.test(empty) && /\.gcode\.3mf/.test(empty), `empty state does not name the file types: ${empty.replace(/\n/g, " ")}`);
+    expect(/\.stl/.test(empty) && /\.3mf/.test(empty) && /G-code/.test(empty), `empty state does not name the file types: ${empty.replace(/\n/g, " ")}`);
     const photoWas = await page.locator(".topbar .photo").isDisabled();
     await dropFile(page, "bracket.stl", "stl");
     const seen = new Set<string>();
@@ -195,7 +195,7 @@ try {
     const status = await page.locator(".statusline").innerText();
     const shown = (await standIn(page))?.hasPart === true;
     expect(shown, "the part is gone after the error");
-    expect(/\.stl, \.gcode or \.gcode\.3mf/.test(banner), `the banner does not name the problem: ${banner}`);
+    expect(/\.stl, \.3mf or \.obj model, or \.gcode, \.bgcode or \.gcode\.3mf/.test(banner), `the banner does not name the problem: ${banner}`);
     await page.getByRole("button", { name: "Dismiss the error" }).click();
     expect(await page.locator(".banner").count() === 0, "the banner stays after Dismiss");
     return `banner "${banner.replace(/\n/g, " ")}"; status line shows the message: ${status.includes("drop an .stl")}; part still in the viewport`;

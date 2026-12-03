@@ -5,7 +5,7 @@ import { Icon, Mark } from "./icons";
 import { stepHistory } from "./history-note";
 import { useShareLink } from "./share-link";
 
-export const ACCEPTED_FILES = ".stl,.gcode,.3mf";
+export const ACCEPTED_FILES = ".stl,.3mf,.obj,.gcode,.gco,.g,.bgcode";
 
 /** The keys that take a photo from anywhere, in words. */
 export const PHOTO_KEYS_WORDS = "Ctrl+Enter (⌘+Enter on a Mac)";

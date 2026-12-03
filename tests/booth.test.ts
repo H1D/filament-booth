@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, expectTypeOf, test, vi } from "vitest";
 import { Booth, SCENES_KEY, STORAGE_KEY, type BoothDeps, type PrintPort } from "../src/booth";
 import type { Schedule } from "../src/schedule";
@@ -7,6 +8,7 @@ import type { Photo, PhotoRun } from "../src/photo/photo";
 import { FILAMENT_PRESETS, LOOK_PRESETS } from "../src/presets";
 import { Superseded, type BeadMesh, type LoadedPrint, type PrintPipeline, type PrintSource, type SlicedPrint } from "../src/print";
 import { framePart, type Scene } from "../src/scene";
+import { zip } from "./support/print";
 
 // ---- fixtures ------------------------------------------------------------------
 
@@ -448,12 +450,32 @@ describe("open", () => {
     ["a .gcode", gcodeFile(), "gcode"],
     ["a .gcode.3mf", threeMf(), "gcode"],
     ["an upper case .STL", binaryStl("PART.STL"), "stl"],
+    ["a PrusaSlicer .bgcode", new File([readFileSync(new URL("fixtures/cube-prusa.bgcode", import.meta.url))], "cube.bgcode"), "gcode"],
+    ["a .gco", gcodeFile("benchy.gco"), "gcode"],
   ] as const)("%s is classified as %s", async (_, file, kind) => {
     const rig = setup();
     await openPart(rig, file);
     const src = lastCall(rig).src;
     expect(src).toMatchObject({ kind, file });
     expect(src !== null && src.kind !== "bin" && src.fileHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test.each([
+    ["a PrusaSlicer project .3mf", "cube-prusa.3mf", 12],
+    ["an .obj", "cube.obj", 2],
+  ])("%s becomes an STL to slice, keeping its name and its own hash", async (_, name, triangles) => {
+    const original = name.endsWith(".obj")
+      ? new File([bytes("v 0 0 0\nv 8 0 0\nv 8 8 0\nv 0 8 0\nf 1 2 3 4\n")], name)
+      : new File([readFileSync(new URL(`fixtures/${name}`, import.meta.url))], name);
+    const rig = setup();
+    await openPart(rig, original);
+    const src = lastCall(rig).src;
+    expect(src).toMatchObject({ kind: "stl" });
+    if (src === null || src.kind !== "stl") throw new Error("not an STL source");
+    expect(src.file.name).toBe(name);
+    expect(new DataView(await src.file.arrayBuffer()).getUint32(80, true)).toBe(triangles);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await original.arrayBuffer()));
+    expect(src.fileHash).toBe(Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join(""));
   });
 
   test("the hash follows the content, not the name", async () => {
@@ -467,7 +489,10 @@ describe("open", () => {
   });
 
   test.each([
-    ["an unknown extension", new File([bytes("solid x")], "model.obj"), /\.stl/],
+    ["an unknown extension", new File([bytes("solid x")], "model.step"), /\.stl/],
+    ["an .obj without faces", new File([bytes("v 0 0 0\n")], "x.obj"), /no faces/],
+    ["a .bgcode that is text", new File([bytes("G1 X0\n")], "x.bgcode"), /not binary G-code/],
+    ["a .3mf with neither plates nor meshes", new File([zip([{ name: "readme.txt", text: "hi", deflate: false }])], "x.3mf"), /no \.gcode or 3D model/],
     ["an .stl that is really a zip", new File([bytes([0x50, 0x4b, 0x03, 0x04], "xx")], "x.stl"), /not an STL/],
     ["an .stl of random text", new File([bytes("hello world, this is not a mesh")], "x.stl"), /not an STL/],
     ["a .3mf that is not a zip", new File([bytes("plain text")], "x.3mf"), /not a 3MF/],

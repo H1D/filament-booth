@@ -44,7 +44,7 @@ describe("flats", () => {
 
   test("aligned walls stay covered under the per-layer wobble, which the test leaves out", () => {
     const walls = stack([0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8], [0, 0, 10, 0]);
-    const tp = { runs: walls, layerTime: new Float64Array(0), layerFan: new Float64Array(0), widthTagged: true };
+    const tp = { runs: walls, layerTime: new Float64Array(0), layerFan: new Float64Array(0), widthTagged: true, otherSlicer: false };
     const cl = wallsToCentreline(tp, H, 0.02);
     expect(cl.p).not.toEqual(centreline(walls, H, 0).p);
     const bits = [...coverOfToolpath(tp, H)];
