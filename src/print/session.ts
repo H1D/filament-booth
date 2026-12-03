@@ -6,13 +6,14 @@
 import { DEFAULT_SLICE } from "../document";
 import type { SliceSettings } from "../document";
 import type { BeadMesh, Centreline, PrintSource, SlicedPrint } from "../print";
+import { gcodeFromBgcode, isBgcode } from "./bgcode";
 import { fromBin, thin } from "./centreline";
 import { parse, type Run, type Toolpath } from "./gcode";
 import { readHeader } from "./header";
 import { sliceStl } from "./slicer";
 import { hiddenFaces, sweep, sweepWithFaces, type SweptFaces } from "./sweep";
 import { gcodeFrom3mf, isZip } from "./threemf";
-import { coverOfToolpathOnWorkers, coverOfToolpathParallel, shownRuns, tablesOf, wallsToCentreline } from "./toolpath";
+import { coverOfToolpathOnWorkers, coverOfToolpathParallel, evenLayers, shownRuns, tablesOf, wallsToCentreline } from "./toolpath";
 
 export type Stage = "reading" | "slicing" | "parsing" | "walls" | "sweeping";
 
@@ -159,7 +160,8 @@ export class PrintSession {
       text = await sliceStl(bytes, settings, job.signal);
       sliced = { settings, settingsSource: "booth", layerHeightMm: settings.layerHeight, filamentName: null, bedFromFile: null, note };
     } else {
-      ({ text, note } = isZip(bytes) ? await gcodeFrom3mf(bytes) : { text: new TextDecoder().decode(bytes), note: null });
+      if (isZip(bytes)) ({ text, note } = await gcodeFrom3mf(bytes));
+      else text = isBgcode(bytes) ? await gcodeFromBgcode(bytes) : new TextDecoder().decode(bytes);
       const header = readHeader(text);
       if (header.unmodelled.length) note = [note, `file also sets ${header.unmodelled.join(", ")}`].filter(Boolean).join("; ");
       sliced = {
@@ -170,6 +172,7 @@ export class PrintSession {
     job.stage("parsing");
     await job.checkpoint();
     const tp = parse(text, sliced.layerHeightMm);
+    if (src.kind === "gcode") evenLayers(tp, sliced.layerHeightMm);
     job.stage("walls");
     await job.checkpoint();
     const shown = shownRuns(tp);

@@ -111,7 +111,7 @@ describe("PrintPipeline over a real worker", () => {
 
   test("reports a parse failure as an error and keeps working afterwards", async () => {
     const { worker } = inProcessWorker(), p = pipeline(() => worker);
-    await expect(p.open(gcodeSource("G28\n", "empty.gcode"), DEFAULT_SLICE, noStage)).rejects.toThrow(/no Bambu \/ Orca extrusions/);
+    await expect(p.open(gcodeSource("G28\n", "empty.gcode"), DEFAULT_SLICE, noStage)).rejects.toThrow(/no walls or skins found/);
     const loaded = await p.open(gcodeSource(MINI_GCODE), DEFAULT_SLICE, noStage);
     expect(loaded.mesh.layerCount).toBe(3);
   });

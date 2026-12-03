@@ -1,6 +1,6 @@
 /** Parsed toolpath to centreline: which extrusions are visible, and the tables the print reports. */
 import type { Centreline } from "../print";
-import { INNER_WALL_MIN_WIDTH, JITTER, KEEP } from "./calibration";
+import { INNER_WALL_MIN_WIDTH, JITTER, KEEP, PART } from "./calibration";
 import { centreline } from "./centreline";
 import { coverFaces } from "./cover";
 import { coverFacesParallel, coverWorkers } from "./cover-parallel";
@@ -20,15 +20,23 @@ export function tablesOf(tp: Toolpath): PrintTables {
 }
 
 /**
- * Keeps the walls and skins that show, then builds the centreline. A G-code
- * without width tags comes from a slicer that tags every wall alike and every
- * shell layer alike: its walls are told apart by width, its skins by what lies
- * above them. A tagged one needs neither.
+ * Keeps the walls and skins that show, then builds the centreline. A slicer
+ * that tags every wall alike has its walls told apart by width; one that tags
+ * no bottom surface has its skins told apart by what lies above them.
  */
 export function wallsToCentreline(tp: Toolpath, H: number, jitter: number = JITTER, shown: Run[] = shownRuns(tp)): Centreline {
   const cl = centreline(shown, H, jitter);
-  if (!cl.n) throw new Error("no Bambu / Orca extrusions (; FEATURE: walls, skins) found in this G-code");
+  if (!cl.n) throw new Error("no walls or skins found in this G-code (it needs the feature comments Bambu Studio, OrcaSlicer, PrusaSlicer and Cura write)");
   return cl;
+}
+
+/** Beads are placed a layer height apart from the plate up, so a first layer of another height cannot be placed. */
+export function evenLayers(tp: Toolpath, H: number): void {
+  let first = Infinity;
+  for (const r of tp.runs) if (r.layer >= 0 && r.feat !== null && PART.has(r.feat)) first = Math.min(first, r.z);
+  if (Number.isFinite(first) && Math.abs(first - H) > 0.005) {
+    throw new Error(`only even layers are modelled (this slice: ${+H.toFixed(3)} mm, first ${+first.toFixed(3)} mm). Slice again with the first layer as high as the others`);
+  }
 }
 
 /**
@@ -61,8 +69,9 @@ export function coverOfToolpathOnWorkers(tp: Toolpath, H: number, signal?: Abort
 /** The extrusions the mesh shows. Relabelling an untagged slicer's wide outer walls is idempotent, and the result depends only on the toolpath. */
 export function shownRuns(tp: Toolpath): Run[] {
   const { runs } = tp, untagged = !tp.widthTagged;
-  if (untagged) for (const r of runs) if (r.feat === "Outer wall" && r.w[0] > INNER_WALL_MIN_WIDTH) r.feat = "Inner wall";
-  return runs.filter((r) => r.feat !== null && KEEP.has(r.feat)).concat(exposedInner(runs, 0.1, untagged));
+  const has = (feat: string): boolean => runs.some((r) => r.feat === feat);
+  if (untagged && !has("Inner wall")) for (const r of runs) if (r.feat === "Outer wall" && r.w[0] > INNER_WALL_MIN_WIDTH) r.feat = "Inner wall";
+  return runs.filter((r) => r.feat !== null && KEEP.has(r.feat)).concat(exposedInner(runs, 0.1, untagged || !has("Bottom surface")));
 }
 
 /** G-code text to centreline and tables in one step, without the worker's stages. */
