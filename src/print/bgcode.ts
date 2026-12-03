@@ -17,12 +17,14 @@ export async function gcodeFromBgcode(buf: ArrayBuffer): Promise<string> {
   const dv = new DataView(buf), crc = dv.getUint16(8, true) === 1 ? 4 : 0;
   const gcode: string[] = [], meta: string[] = [];
   for (let p = 10; p < buf.byteLength;) {
-    if (p + 8 > buf.byteLength) throw new Error("corrupt binary G-code (truncated block)");
+    const truncated = new Error("corrupt binary G-code (truncated block)");
+    if (p + 8 > buf.byteLength) throw truncated;
     const type = dv.getUint16(p, true), compression = dv.getUint16(p + 2, true), size = dv.getUint32(p + 4, true);
+    if (compression !== 0 && p + 12 > buf.byteLength) throw truncated;
     const stored = compression === 0 ? size : dv.getUint32(p + 8, true);
     const head = p + (compression === 0 ? 8 : 12), params = type === THUMBNAIL_BLOCK ? 6 : 2;
+    if (head + params + stored + crc > buf.byteLength) throw truncated;
     const data = new Uint8Array(buf, head + params, stored);
-    if (head + params + stored > buf.byteLength) throw new Error("corrupt binary G-code (truncated block)");
     if (type !== THUMBNAIL_BLOCK) {
       const encoding = dv.getUint16(head, true);
       const raw = await inflate(data, compression, size);

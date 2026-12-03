@@ -22,7 +22,7 @@ export function stlOfSoup(soup: Float32Array): ArrayBuffer {
 export function stlFromObj(text: string): ArrayBuffer {
   const v: number[] = [], soup: number[] = [];
   for (const line of text.split("\n")) {
-    const t = line.trim().split(/\s+/);
+    const t = line.replace(/#.*/, "").trim().split(/\s+/);
     if (t[0] === "v") v.push(+t[1], +t[2], +t[3]);
     else if (t[0] === "f") {
       const idx = t.slice(1).map((s) => { const i = parseInt(s, 10); return i < 0 ? v.length / 3 + i : i - 1; });

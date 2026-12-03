@@ -20,9 +20,11 @@ export function tablesOf(tp: Toolpath): PrintTables {
 }
 
 /**
- * Keeps the walls and skins that show, then builds the centreline. A slicer
- * that tags every wall alike has its walls told apart by width; one that tags
- * no bottom surface has its skins told apart by what lies above them.
+ * Keeps the walls and skins that show, then builds the centreline. A G-code
+ * without width tags in Bambu / Orca's words comes from a slicer that tags every
+ * wall alike: its walls are told apart by width. Its skins, and those of Cura
+ * and PrusaSlicer, which tag no bottom surface, are told apart by what lies
+ * above them.
  */
 export function wallsToCentreline(tp: Toolpath, H: number, jitter: number = JITTER, shown: Run[] = shownRuns(tp)): Centreline {
   const cl = centreline(shown, H, jitter);
@@ -69,9 +71,8 @@ export function coverOfToolpathOnWorkers(tp: Toolpath, H: number, signal?: Abort
 /** The extrusions the mesh shows. Relabelling an untagged slicer's wide outer walls is idempotent, and the result depends only on the toolpath. */
 export function shownRuns(tp: Toolpath): Run[] {
   const { runs } = tp, untagged = !tp.widthTagged;
-  const has = (feat: string): boolean => runs.some((r) => r.feat === feat);
-  if (untagged && !has("Inner wall")) for (const r of runs) if (r.feat === "Outer wall" && r.w[0] > INNER_WALL_MIN_WIDTH) r.feat = "Inner wall";
-  return runs.filter((r) => r.feat !== null && KEEP.has(r.feat)).concat(exposedInner(runs, 0.1, untagged || !has("Bottom surface")));
+  if (untagged && !tp.otherSlicer) for (const r of runs) if (r.feat === "Outer wall" && r.w[0] > INNER_WALL_MIN_WIDTH) r.feat = "Inner wall";
+  return runs.filter((r) => r.feat !== null && KEEP.has(r.feat)).concat(exposedInner(runs, 0.1, untagged || tp.otherSlicer));
 }
 
 /** G-code text to centreline and tables in one step, without the worker's stages. */

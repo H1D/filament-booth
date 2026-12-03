@@ -51,6 +51,13 @@ describe("Cura G-code", () => {
     expect(shown).toEqual(new Set(["Outer wall", "Inner wall", "Bottom surface", "Top surface"]));
   });
 
+  test("a single wall keeps every layer's outer wall, though wider than an Orca outer wall", () => {
+    const oneWall = parse(CURA.replaceAll(";TYPE:WALL-INNER", ";TYPE:WALL-OUTER"), 0.2);
+    const walls = oneWall.runs.filter((r) => r.feat === "Outer wall").length;
+    expect(walls).toBe(10);
+    expect(shownRuns(oneWall).filter((r) => r.feat === "Outer wall")).toHaveLength(walls);
+  });
+
   test("opens as a part", async () => {
     const loaded = await new PrintSession().open(gcodeSource(CURA, "cube.gcode"), DEFAULT_SLICE, recordingJob());
     expect(loaded.sliced.layerHeightMm).toBe(0.2);
@@ -102,6 +109,10 @@ describe("PrusaSlicer binary G-code", () => {
     expect(loaded.mesh.tris).toBeGreaterThan(1000);
   });
 
+  test("a truncated file is reported as corrupt", async () => {
+    await expect(gcodeFromBgcode(bin.slice(0, bin.byteLength - 100))).rejects.toThrow(/corrupt binary G-code \(truncated block\)/);
+  });
+
   test("heatshrink copies back references that overlap their own output", () => {
     // literal 'a' (1 01100001), then back 1 count 4 (0 00000000000 0011): "aaaaa"
     const bits = "101100001" + "0" + "00000000000" + "0011";
@@ -137,6 +148,17 @@ describe("3MF models", () => {
       { name: "3D/Objects/part_1.model", text: box, deflate: true },
     ]);
     expect(shape(await stlFrom3mf(buf))).toEqual({ triangles: 2, size: [20, 20, 30] });
+  });
+
+  test("a transform is in its own file's unit, and a mirrored one keeps the faces outward", async () => {
+    const tri = `<model unit="centimeter"><resources><object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
+      <triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources></model>`;
+    const root = `<model unit="millimeter"><resources><object id="2"><components><component p:path="/3D/tri.model" objectid="1" transform="-1 0 0 0 1 0 0 0 1 5 0 0"/></components></object></resources>
+      <build><item objectid="2"/></build></model>`;
+    const soup = triangleSoup(await stlFrom3mf(zip([{ name: "3D/3dmodel.model", text: root, deflate: false }, { name: "3D/tri.model", text: tri, deflate: false }])));
+    expect(Math.max(...[soup[0], soup[3], soup[6]])).toBeCloseTo(5); // 5 mm, not 5 cm
+    const [ax, ay, , bx, by, , cx, cy] = soup;
+    expect((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)).toBeGreaterThan(0); // still facing +z
   });
 
   test("a 3MF holding a sliced plate is G-code", () => {

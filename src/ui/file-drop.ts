@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from "react";
 
-const ACCEPTED = /\.(stl|gcode|3mf)$/i;
+const ACCEPTED = /\.(stl|3mf|obj|gcode|gco|g|bgcode)$/i;
 
 /**
  * True while a file is being dragged over the window. Dropping anywhere opens it.

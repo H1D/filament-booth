@@ -21,6 +21,8 @@ export interface Toolpath {
   layerFan: Float64Array;
   /** The slicer wrote `; LINE_WIDTH:` tags. Without them widths come from E. */
   widthTagged: boolean;
+  /** Feature names came from Cura or PrusaSlicer, which tag outer and inner walls apart but not every bottom skin. */
+  otherSlicer: boolean;
 }
 
 function arcPoints(out: number[], x0: number, y0: number, x1: number, y1: number, i: number, j: number, cw: boolean): void {
@@ -77,7 +79,7 @@ const FEATURE_NAMES: ReadonlyMap<string, string> = new Map([
   ["SUPPORT", "Support"], ["SUPPORT-INFILL", "Support"], ["SUPPORT-INTERFACE", "Support interface"],
   ["SKIRT", "Skirt"], ["PRIME-TOWER", "Prime tower"],
 ]);
-const featureOf = (tag: string): string => FEATURE_NAMES.get(tag) ?? tag;
+
 
 /** Layer markers: Bambu / Orca, PrusaSlicer / Orca, Cura. A file may write more than one kind, so the first kind seen counts. */
 const LAYER_MARKS = ["; CHANGE_LAYER", "; LAYER ", ";LAYER_CHANGE", ";LAYER:"] as const;
@@ -98,7 +100,13 @@ function seconds(s: string): number {
 export function parse(text: string, H: number = H0): Toolpath {
   const runs: Run[] = [], lt: number[] = [], lf: number[] = [];
   let cur: Run | null = null, x = 0, y = 0, z = 0, absolute = true, feat: string | null = null, w = DEFAULT_WIDTH, layer = -1, pos = 0;
-  let feed = 50, acc = 6000, fan = 0, total = 0, widthFromE = true, layerMark = -1, absoluteE = false, lastE = 0;
+  let feed = 50, acc = 6000, fan = 0, total = 0, widthFromE = true, layerMark = -1, absoluteE = false, lastE = 0, otherSlicer = false;
+  const featureOf = (tag: string): string => {
+    const name = FEATURE_NAMES.get(tag);
+    if (name === undefined) return tag;
+    otherSlicer = true;
+    return name;
+  };
   const spend = (t: number): void => {
     if (layer >= 0 && t > 0) { lt[layer] = (lt[layer] || 0) + t; lf[layer] = (lf[layer] || 0) + t * fan; }
   };
@@ -176,5 +184,5 @@ export function parse(text: string, H: number = H0): Toolpath {
   const layerFan = Float64Array.from({ length: n }, (_, k) => (lt[k] ? lf[k] / lt[k] : 0));
   const sum = layerTime.reduce((s, t) => s + t, 0);
   if (total && sum) for (let k = 0; k < n; k++) layerTime[k] *= total / sum; // trust the slicer's total, keep our split
-  return { runs, layerTime, layerFan, widthTagged: !widthFromE };
+  return { runs, layerTime, layerFan, widthTagged: !widthFromE, otherSlicer };
 }

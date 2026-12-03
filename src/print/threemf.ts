@@ -59,13 +59,16 @@ const UNITS: Readonly<Record<string, number>> = { micron: 1e-3, millimeter: 1, c
 
 const attrsOf = (s: string): Map<string, string> => new Map([...s.matchAll(/([\w:]+)\s*=\s*"([^"]*)"/g)].map((m) => [m[1], m[2]]));
 
-/** A 3MF transform "m00 m01 m02 m10 m11 m12 m20 m21 m22 m30 m31 m32" maps a row vector p to p M. */
+/** A 3MF transform "m00 m01 m02 m10 m11 m12 m20 m21 m22 m30 m31 m32" maps a row vector p to p M. Its translation is kept in mm. */
 type Affine = readonly number[];
 const IDENTITY: Affine = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
-const affineOf = (s: string | undefined): Affine => {
+const affineOf = (s: string | undefined, unit: number): Affine => {
   const m = s?.trim().split(/\s+/).map(Number);
-  return m?.length === 12 && m.every(Number.isFinite) ? m : IDENTITY;
+  return m?.length === 12 && m.every(Number.isFinite) ? m.map((v, k) => (k >= 9 ? v * unit : v)) : IDENTITY;
 };
+/** A mirroring transform turns the triangles' winding over. */
+const mirrors = (m: Affine): boolean =>
+  m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]) < 0;
 /** a then b. */
 const then = (a: Affine, b: Affine): Affine => [
   a[0] * b[0] + a[1] * b[3] + a[2] * b[6], a[0] * b[1] + a[1] * b[4] + a[2] * b[7], a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
@@ -82,7 +85,7 @@ function modelPart(xml: string): ModelPart {
   const objects = new Map<string, ModelObject>();
   for (const [, head, body] of xml.matchAll(/<(?:\w+:)?object\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?object>/g)) {
     const a = attrsOf(head), type = a.get("type") ?? "model";
-    if (type !== "model" && type !== "solidsupport") continue;
+    if (type !== "model") continue;
     const vertices: number[] = [], triangles: number[] = [];
     for (const [, v] of body.matchAll(/<(?:\w+:)?vertex\b([^>]*)>/g)) {
       const va = attrsOf(v);
@@ -94,13 +97,13 @@ function modelPart(xml: string): ModelPart {
     }
     const components = [...body.matchAll(/<(?:\w+:)?component\b([^>]*)>/g)].map(([, c]) => {
       const ca = attrsOf(c);
-      return { id: ca.get("objectid") ?? "", path: ca.get("p:path"), m: affineOf(ca.get("transform")) };
+      return { id: ca.get("objectid") ?? "", path: ca.get("p:path"), m: affineOf(ca.get("transform"), unit) };
     });
     objects.set(a.get("id") ?? "", { vertices, triangles, components });
   }
   const items = [...xml.matchAll(/<(?:\w+:)?item\b([^>]*)>/g)].map(([, s]) => attrsOf(s))
     .filter((a) => a.get("printable") !== "0")
-    .map((a) => ({ id: a.get("objectid") ?? "", path: a.get("p:path"), m: affineOf(a.get("transform")) }));
+    .map((a) => ({ id: a.get("objectid") ?? "", path: a.get("p:path"), m: affineOf(a.get("transform"), unit) }));
   return { unit, objects, items };
 }
 
@@ -127,11 +130,11 @@ export async function stlFrom3mf(buf: ArrayBuffer): Promise<ArrayBuffer> {
     if (depth > 16) throw new Error("this .3mf nests its components too deep");
     const { unit, objects } = await part(path), o = objects.get(id);
     if (!o) return;
-    const t = o.triangles, v = o.vertices;
+    const t = o.triangles, v = o.vertices, order = mirrors(m) ? [0, 2, 1] : [0, 1, 2];
     for (let k = 0; k + 2 < t.length; k += 3) {
-      for (let c = 0; c < 3; c++) {
+      for (const c of order) {
         const i = 3 * t[k + c], x = v[i] * unit, y = v[i + 1] * unit, z = v[i + 2] * unit;
-        soup.push(x * m[0] + y * m[3] + z * m[6] + m[9] * unit, x * m[1] + y * m[4] + z * m[7] + m[10] * unit, x * m[2] + y * m[5] + z * m[8] + m[11] * unit);
+        soup.push(x * m[0] + y * m[3] + z * m[6] + m[9], x * m[1] + y * m[4] + z * m[7] + m[10], x * m[2] + y * m[5] + z * m[8] + m[11]);
       }
     }
     for (const c of o.components) await add(c.path ?? path, c.id, then(c.m, m), depth + 1);
