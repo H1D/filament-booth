@@ -38,7 +38,7 @@ window.booth = booth;
 
 createRoot(root).render(
   <StrictMode>
-    <App host={{ booth, ui, photos, agent }} canvas={canvas} />
+    <App host={{ booth, ui, photos, agent, orca: null }} canvas={canvas} />
   </StrictMode>,
 );
 

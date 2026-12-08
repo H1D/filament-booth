@@ -7,6 +7,13 @@ import type { ReactNode } from "react";
 const PATHS = {
   chevron: <path d="M6 3.5 10.5 8 6 12.5" />,
   back: <path d="M10 3.5 5.5 8l4.5 4.5" />,
+  check: <path d="M3 8.5 6.5 12 13 4.5" />,
+  copy: (
+    <>
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1" />
+      <path d="M10.5 3.5v-.5a.5.5 0 0 0-.5-.5H3a.5.5 0 0 0-.5.5v7a.5.5 0 0 0 .5.5h.5" />
+    </>
+  ),
   open: <path d="M2.5 5.5V12a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V6.5a1 1 0 0 0-1-1H8L6.5 3.5h-3a1 1 0 0 0-1 1v1Z" />,
   camera: (
     <>

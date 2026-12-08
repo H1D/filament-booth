@@ -196,6 +196,14 @@ input[aria-invalid="true"] { color: var(--warn); }
 .note[data-tone="warn"] { color: var(--warn); }
 .readout { color: var(--text-dim); font-variant-numeric: tabular-nums; font-size: 12px; }
 .readout.size { margin-top: -0.15rem; }
+/* Where a saved photo went: folder in words, the file under it, then what to do with it. */
+.saved-to { display: grid; gap: 0.4rem; font-size: 13px; }
+.saved-to > p { margin: 0; display: grid; grid-template-columns: auto 1fr; column-gap: 0.4rem; align-items: baseline; color: var(--text); }
+.saved-to > p .icon { color: var(--accent); align-self: center; }
+.saved-to .saved-file { grid-column: 2; color: var(--text-dim); font-size: 12px; overflow-wrap: anywhere; }
+.saved-to .actions { gap: 0.4rem; }
+p.saved-to { display: block; color: var(--text-dim); }
+p.saved-to .icon { color: var(--accent); vertical-align: -2px; margin-right: 0.3rem; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.2rem 0.75rem; }
@@ -354,6 +362,13 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .empty-card h2 { font-size: 17px; font-weight: 600; color: var(--text); }
 .empty-card b { color: var(--text); font-weight: 600; }
 .empty-card .actions { justify-content: center; }
+/* In OrcaSlicer nothing is dropped here: no drop outline, and a card that reads over the studio's paper. */
+.orca-empty::before { display: none; }
+.orca-empty .empty-card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 8px 28px oklch(0 0 0 / 0.35);
+}
+.orca-empty .busy-bar { display: inline-block; vertical-align: middle; margin-right: 0.4rem; }
 
 .overlays {
   position: absolute; top: 0.75rem; left: 0.75rem; right: 0.75rem;

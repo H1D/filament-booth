@@ -34,3 +34,6 @@ packages/bridge/bridge.mjs
 # Copied from the root by the package's prepack, so the npm tarball carries the licence.
 packages/bridge/LICENSE
 tools/bench/out/
+
+# Python (packages/orca-plugin)
+__pycache__/

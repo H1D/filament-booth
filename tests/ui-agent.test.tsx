@@ -39,7 +39,7 @@ function mount(node: ReactNode, options: Parameters<typeof agentWith>[0] = {}) {
   document.body.append(host);
   root = createRoot(host);
   const container = host;
-  const render = (): void => { act(() => { root?.render(<HostProvider host={{ booth, ui, photos, agent: rig.agent }}>{node}</HostProvider>); }); };
+  const render = (): void => { act(() => { root?.render(<HostProvider host={{ booth, ui, photos, agent: rig.agent, orca: null }}>{node}</HostProvider>); }); };
   render();
   return { container, ui, ...rig };
 }

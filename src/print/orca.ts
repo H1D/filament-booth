@@ -66,7 +66,8 @@ export function settingsFromOrca(get: (key: string) => string | undefined, base:
   const pattern = get("top_surface_pattern");
   let topSurfacePattern = base.topSurfacePattern;
   if (pattern !== undefined) {
-    const hit = TOP_PATTERNS.find(([, orca]) => orca === pattern);
+    // OrcaSlicer 2.5 renamed zig-zag to rectilinear (and rewrites old configs on load).
+    const hit = TOP_PATTERNS.find(([, orca]) => orca === (pattern === "rectilinear" ? "zig-zag" : pattern));
     if (hit) topSurfacePattern = hit[0];
     else unmodelled.push(`top_surface_pattern = ${pattern}`);
   }

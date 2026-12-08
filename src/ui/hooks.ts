@@ -11,14 +11,25 @@ import { DocumentError, type BoothDocument } from "../document";
 import type { Edit } from "../edits";
 import type { PrintState } from "../print";
 import type { Scene } from "../scene";
+import type { OrcaLink, OrcaStatus } from "../orca/link";
 import type { PhotoSession, SessionState } from "./photo-session";
-import type { Store, Ui, UiState } from "./store";
+import { Store, type Ui, type UiState } from "./store";
 
 export interface Host {
   readonly booth: Booth;
   readonly ui: Ui;
   readonly photos: PhotoSession;
   readonly agent: AgentControl;
+  /** Set when the booth runs in OrcaSlicer's Photo tab: the slices come from there, photos save through it. */
+  readonly orca: OrcaLink | null;
+}
+
+const NO_ORCA: Store<OrcaStatus | null> = new Store<OrcaStatus | null>(null);
+
+/** Where the booth stands with OrcaSlicer, or null outside it. */
+export function useOrca(): OrcaStatus | null {
+  const { orca } = useHost();
+  return useStore<OrcaStatus | null>(orca?.status ?? NO_ORCA);
 }
 
 export const HostContext = createContext<Host | null>(null);

@@ -3,7 +3,7 @@ type: typescript/browser-app
 framework: react+three.js+vite
 updated: 2026-11-21
 
-features[9]{name,path,status,layer}:
+features[11]{name,path,status,layer}:
   booth,.ai/docs/features/booth.md,stable,frontend
   scene,.ai/docs/features/scene.md,stable,frontend
   print,.ai/docs/features/print.md,stable,frontend
@@ -13,6 +13,8 @@ features[9]{name,path,status,layer}:
   agent,.ai/docs/features/agent.md,active,frontend
   cycles-wasm,.ai/docs/features/cycles-wasm.md,stable,infra
   verification,.ai/docs/features/verification.md,stable,infra
+  offline,.ai/docs/features/offline.md,active,frontend
+  orca-plugin,.ai/docs/features/orca-plugin.md,active,integration
 
 docs[4]{type,path}:
   overview,.ai/docs/overview.md
