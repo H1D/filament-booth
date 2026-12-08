@@ -30,7 +30,7 @@ function mount(booth: Booth): { container: HTMLElement; ui: Ui } {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  act(() => { root?.render(<HostProvider host={{ booth, ui, photos, agent: agentWith().agent }}><ScenesPanel /></HostProvider>); });
+  act(() => { root?.render(<HostProvider host={{ booth, ui, photos, agent: agentWith().agent, orca: null }}><ScenesPanel /></HostProvider>); });
   return { container: host, ui };
 }
 

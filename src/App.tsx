@@ -10,8 +10,12 @@ import { StatusLine } from "./ui/StatusLine";
 import { TopBar } from "./ui/TopBar";
 
 function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
-  const { booth, ui, photos } = useHost();
-  const open = useCallback((file: File) => { void booth.open(file); }, [booth]);
+  const { booth, ui, photos, orca } = useHost();
+  // In OrcaSlicer the booth photographs what OrcaSlicer slices, so a dropped file is not opened (or sliced) here.
+  const open = useCallback((file: File) => {
+    if (orca === null) void booth.open(file);
+    else ui.toast("In OrcaSlicer the booth photographs the plate you slice: press Slice plate on the Prepare tab.");
+  }, [booth, orca, ui]);
   const dragging = useFileDrop(open);
   useUndoKeys(booth, ui);
 
@@ -48,7 +52,7 @@ function Shell({ canvas }: { canvas: HTMLCanvasElement }) {
   }, [ui, photos]);
 
   return (
-    <div className="app">
+    <div className="app" data-host={orca === null ? undefined : "orca"}>
       <TopBar />
       <PhotoCard />
       <Stage canvas={canvas} />

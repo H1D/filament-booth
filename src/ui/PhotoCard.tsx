@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Photo, StoppedBy } from "../photo/photo";
-import { downloadAs } from "./download";
+import { saveFile } from "./download";
 import { howMade } from "./how-made";
 import { useHost, usePhotoSession, useScene, useScenes } from "./hooks";
 import { Icon } from "./icons";
@@ -174,11 +174,82 @@ function stopText(stoppedBy: Exclude<StoppedBy, { kind: "samples" }>): string {
   return stoppedBy.kind === "time-limit" ? `Stopped at the ${formatDuration(stoppedBy.limitS, true)} limit, so it may be a little noisy.` : "Finished early, so it may be a little noisy.";
 }
 
+type SaveState = { readonly to: string } | "saving" | { readonly error: string } | null;
+/** Each shot's save, for as long as the shot lives: the card shows one shot at a time. */
+const savedShots = new WeakMap<Shot, { readonly to: string }>();
+
+/** "Finder" on a Mac, "Explorer" on Windows; on Linux the folder opens. */
+function fileManager(): string | null {
+  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  return /Mac/.test(ua) ? "Finder" : /Windows/.test(ua) ? "Explorer" : null;
+}
+
+/** Copies text with the Clipboard API, or with a selected text area where a web view has none. */
+async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    // An embedded web view may have no Clipboard API, or refuse it: the old way still works there.
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.select();
+  const ok = document.execCommand("copy");
+  area.remove();
+  if (!ok) throw new Error("the clipboard is not available here");
+}
+
+/**
+ * Where a saved photo went. In a browser, the downloads. In OrcaSlicer, the folder and file, with the
+ * whole path a press away and the file a press away in Finder or Explorer.
+ */
+function SavedTo({ to, inOrca }: { to: string; inOrca: boolean }) {
+  const { orca } = useHost();
+  const [said, setSaid] = useState("");
+  if (!inOrca) return <p className="saved-to" role="status"><Icon name="check" />Saved to {to}.</p>;
+  const parts = to.split(/[\\/]/);
+  const file = parts.at(-1) ?? to;
+  const folder = parts.at(-2) ?? "";
+  const manager = fileManager();
+  return (
+    <div className="saved-to" role="status">
+      <p title={to}><Icon name="check" /><span>Saved to <b>{folder}</b></span><span className="saved-file">{file}</span></p>
+      <div className="actions">
+        <button type="button" className="btn" onClick={() => {
+          copyText(to).then(() => { setSaid("Path copied."); }, (e: unknown) => { setSaid(`Could not copy: ${e instanceof Error ? e.message : String(e)}.`); });
+        }}><Icon name="copy" />Copy path</button>
+        {orca === null ? null : (
+          <button type="button" className="btn" onClick={() => {
+            orca.reveal(to).then(() => { setSaid(""); }, (e: unknown) => { setSaid(`Could not open ${manager ?? "the folder"}: ${e instanceof Error ? e.message : String(e)}.`); });
+          }}><Icon name="open" />{manager === null ? "Open folder" : `Show in ${manager}`}</button>
+        )}
+      </div>
+      {said === "" ? null : <p className="readout">{said}</p>}
+    </div>
+  );
+}
+
 function Result({ shot, stale }: { shot: Shot; stale: boolean }) {
   const { photo } = shot;
   const made = howMade(photo.engine);
   const full = useRef<HTMLDialogElement>(null);
-  const [saved, setSaved] = useState(false);
+  const { orca } = useHost();
+  // Where the photo went, once saved (kept per shot, so going back to it still says so); "saving" while
+  // OrcaSlicer writes it; an error as a sentence.
+  const [saved, setSaved] = useState<SaveState>(() => savedShots.get(shot) ?? null);
+  const save = () => {
+    setSaved("saving");
+    saveFile(orca, photo.fileName, photo.png).then(
+      (to) => { const done = { to }; savedShots.set(shot, done); setSaved(done); },
+      (e: unknown) => { setSaved({ error: e instanceof Error ? e.message : String(e) }); },
+    );
+  };
+  const done = saved !== null && typeof saved === "object" && "to" in saved;
   const [actual, setActual] = useState(false);
   const zoom = useRef<HTMLButtonElement>(null);
   return (
@@ -192,12 +263,13 @@ function Result({ shot, stale }: { shot: Shot; stale: boolean }) {
       {made.quick ? <p className="readout" data-engine="quick">{made.words.replace(/^./, (c) => c.toUpperCase())}.</p> : null}
       {stale ? <p className="readout" data-tone="accent">Settings changed since this photo. Take another to see them.</p> : null}
       <div className="actions photo-actions">
-        <button type="button" className="btn primary" data-focus="save" onClick={() => { downloadAs(photo.fileName, photo.png); setSaved(true); }}>
+        <button type="button" className="btn primary" data-focus="save" aria-disabled={saved === "saving"} onClick={() => { if (saved !== "saving") save(); }}>
           <Icon name="save" />Save
         </button>
-        <span className="readout" role="status">{saved ? `Saved to your downloads as ${photo.fileName}.` : ""}</span>
+        <span className="readout" role="status">{saved === "saving" ? "Saving…" : saved !== null && "error" in saved ? `Not saved: ${saved.error}.` : ""}</span>
       </div>
-      <p className="hint">{samplesText(photo)}{photo.denoising.kind === "denoised" ? ", denoised" : ""}{made.quick ? "" : `, ${made.words}`}.{saved ? "" : ` Saves as ${photo.fileName}.`}</p>
+      {done ? <SavedTo to={saved.to} inOrca={orca !== null} /> : null}
+      <p className="hint">{samplesText(photo)}{photo.denoising.kind === "denoised" ? ", denoised" : ""}{made.quick ? "" : `, ${made.words}`}.{done ? "" : ` Saves as ${photo.fileName}${orca === null ? "" : " in your Pictures folder"}.`}</p>
       <dialog ref={full} className="photo-full" aria-label="Photo at full size" data-actual={actual || undefined}
         onClose={() => { zoom.current?.focus(); }}
         onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>

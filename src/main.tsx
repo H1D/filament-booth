@@ -6,6 +6,8 @@ import { parsePairingHash } from "./agent/protocol";
 import App from "./App";
 import { Booth } from "./booth";
 import "./index.css";
+import { startOffline } from "./offline/register";
+import { OrcaLink, dropHostStyles, filamentEdit, findOrcaBridge } from "./orca/link";
 import { createBrowserPartCache } from "./part-cache";
 import type { RenderStats } from "./photo/cycles-worker";
 import { PrintPipeline } from "./print";
@@ -21,6 +23,9 @@ const root = document.getElementById("root");
 if (root === null) throw new Error("index.html has no #root");
 
 const ui = new Ui();
+// In OrcaSlicer's Photo tab the page has `window.orca`: the slices come from there.
+const orcaBridge = findOrcaBridge(window as unknown as { orca?: unknown; top?: unknown; self?: unknown });
+if (orcaBridge !== null) dropHostStyles(document);
 const canvas = document.createElement("canvas");
 
 const booth = new Booth({
@@ -33,7 +38,7 @@ const booth = new Booth({
 function showWelcome(): HTMLElement | null {
   let storage: Storage | null = null;
   try { storage = localStorage; } catch { /* blocked site data */ }
-  if (!shouldWelcome({ storage, search: location.search, automated: navigator.webdriver })) return null;
+  if (orcaBridge !== null || !shouldWelcome({ storage, search: location.search, automated: navigator.webdriver })) return null;
   const slot = document.createElement("div");
   document.body.append(slot);
   const welcomeRoot = createRoot(slot);
@@ -120,6 +125,16 @@ async function applyShareFromLocation(): Promise<void> {
 await applyShareFromLocation();
 window.addEventListener("hashchange", () => { void applyShareFromLocation(); });
 
+// Installable, and working offline after one visit; an installed booth opens the files it is handed.
+startOffline({ production: import.meta.env.PROD, navigator, window, open: (file) => { void booth.open(file); } });
+
+// In OrcaSlicer: every slice opens here, in the filament it prints with, and photos save through the plugin.
+const orca = orcaBridge === null ? null : new OrcaLink(orcaBridge, {
+  open: (file, options) => booth.open(file, options),
+  applyFilament: (filament) => { booth.update(filamentEdit(filament)); },
+});
+orca?.start();
+
 // Auto-dismiss the "please drop XXX.stl" popup as soon as the user opens a file.
 let lastPrint = booth.print;
 booth.subscribe(() => {
@@ -172,7 +187,7 @@ if (import.meta.env.DEV) window.boothDev = { booth, viewport, ui, photos, agent,
 
 createRoot(root).render(
   <StrictMode>
-    <App host={{ booth, ui, photos, agent }} canvas={canvas} />
+    <App host={{ booth, ui, photos, agent, orca }} canvas={canvas} />
   </StrictMode>,
 );
 

@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "Filament booth",
+  "short_name": "Booth",
+  "description": "Product photos of 3D-printed parts, path traced on your device. Works offline once installed.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0e1114",
+  "theme_color": "#0e1114",
+  "categories": ["graphics", "photo", "productivity"],
+  "icons": [
+    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "launch_handler": { "client_mode": ["navigate-existing", "auto"] },
+  "file_handlers": [
+    {
+      "action": "/",
+      "accept": {
+        "model/stl": [".stl"],
+        "model/3mf": [".3mf"],
+        "model/obj": [".obj"],
+        "text/x-gcode": [".gcode", ".gco", ".g"],
+        "application/x-bgcode": [".bgcode"]
+      }
+    }
+  ]
+}

@@ -26,6 +26,13 @@ for a hosted STL/G-code).
 
 ![The booth with a Benchy open: the live preview, the photo card and the controls](docs/media/app.png)
 
+## Works offline
+
+The booth is an installable web app. After one visit it works without a connection: a service
+worker keeps the app, the slicer engine, Cycles and the colour tables (about 36 MB), and fetches the
+rest the first time it is used. Install it from the browser's address bar and it opens `.stl`,
+`.3mf`, `.obj` and G-code files you double-click. Updates download only the files that changed.
+
 ## Let an agent take the photos
 
 The booth has an MCP server. A coding agent on your computer (Claude Code, Codex, Cursor) writes
@@ -86,6 +93,16 @@ attribute it lacks raises an error that names the booth's equivalent. Every fini
 job and rendered image also returns `scene_url` (and `bpy.booth.share_url()` or the `booth_share_url`
 MCP tool builds one directly) so you can click straight into the exact setup, tweak it, and press
 PHOTO yourself. Setup, flags and file access are in [docs/agent.md](docs/agent.md).
+
+## Photograph straight from OrcaSlicer
+
+The OrcaSlicer plugin, [`packages/orca-plugin/filament_booth_any.py`](packages/orca-plugin/filament_booth_any.py),
+adds a **Photo** tab to OrcaSlicer's window. Slice the plate and the booth opens its G-code there,
+in the filament it prints with; Save puts the photo in your Pictures folder. The plugin never slices
+and opens no network connection. It needs OrcaSlicer 2.5 or later.
+[Install and use](packages/orca-plugin/README.md).
+
+![The Photo tab in OrcaSlicer 2.5.3 with a sliced Benchy in the booth](packages/orca-plugin/media/orcaslicer-photo-tab.png)
 
 ## Run it yourself
 

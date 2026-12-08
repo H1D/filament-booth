@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { deg, m } from "../document";
 import { framePart } from "../scene";
-import { describeError, useDoc, useEdit, useHost, usePhotoSession, usePrint, useScene, useUi } from "./hooks";
+import { describeError, useDoc, useEdit, useHost, useOrca, usePhotoSession, usePrint, useScene, useUi } from "./hooks";
 import { Icon } from "./icons";
 import { sourceName, stageLabel } from "./model";
 import { SAMPLE, TURN_STEP, coarse, lastInput, turnedBy } from "./stage-actions";
 import { ACCEPTED_FILES } from "./TopBar";
+import type { OrcaPhase } from "../orca/link";
 
 const TOAST_MS = 10000;
 /**
@@ -17,6 +18,7 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
   const print = usePrint();
   const scene = useScene();
   const state = useUi();
+  const orca = useOrca();
   const slot = useRef<HTMLDivElement>(null);
 
   const edit = useEdit();
@@ -135,7 +137,8 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
           if (file !== undefined) void booth.open(file);
         }} />
 
-      {noPart ? (
+      {noPart && orca !== null ? <OrcaEmpty phase={orca.phase} message={orca.message} /> : null}
+      {noPart && orca === null ? (
         <div className="empty">
           <div className="empty-card">
             <span className="empty-mark"><Icon name="upload" /></span>
@@ -158,6 +161,7 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
       ) : null}
 
       <div className="overlays">
+        {orca !== null && !noPart ? <OrcaBanner phase={orca.phase} name={orca.name} message={orca.message} /> : null}
         {loading !== null ? (
           <div className="pill" role="status">
             <span className="busy-bar" aria-hidden="true" />
@@ -242,6 +246,53 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
       ) : null}
     </main>
   );
+}
+
+/** In OrcaSlicer, before a slice is open: what to do there, or what is on its way. */
+function OrcaEmpty({ phase, message }: { phase: OrcaPhase; message: string | null }) {
+  const busy = phase === "connecting" || phase === "slicing" || phase === "receiving";
+  return (
+    <div className="empty orca-empty">
+      <div className="empty-card" role="status">
+        <span className="empty-mark"><Icon name={busy ? "sample" : "camera"} /></span>
+        {busy ? <>
+          <h2>{phase === "slicing" ? "OrcaSlicer is slicing the plate" : phase === "receiving" ? "Opening the slice" : "Connecting to OrcaSlicer"}</h2>
+          <p><span className="busy-bar" aria-hidden="true" /> The plate opens here when it is sliced, in your filament's colour.</p>
+        </> : <>
+          <h2>Slice the plate to photograph it</h2>
+          {phase === "failed" && message !== null ? <p>The last slice could not be opened: {sentence(message)}</p> : null}
+          <p>Press <b>Slice plate</b> on the <b>Prepare</b> tab (Ctrl+R). The sliced plate opens here, in your filament's colour and finish, ready for a photo of every layer line.</p>
+        </>}
+      </div>
+    </div>
+  );
+}
+
+/** In OrcaSlicer, over a slice on show: a new one coming, or the plate changed since. */
+function OrcaBanner({ phase, name, message }: { phase: OrcaPhase; name: string | null; message: string | null }) {
+  if (phase === "slicing" || phase === "receiving") {
+    return (
+      <div className="pill" role="status">
+        <span className="busy-bar" aria-hidden="true" />
+        <span>{phase === "slicing" ? "OrcaSlicer is slicing" : `Opening the new slice${name === null ? "" : ` of ${name}`}`}</span>
+      </div>
+    );
+  }
+  if (phase === "stale") {
+    return (
+      <div className="banner notice orca-stale" role="status">
+        <p><b>The plate changed after this slice.</b> Slice it again in OrcaSlicer to photograph the change.</p>
+      </div>
+    );
+  }
+  if (phase === "failed") {
+    return (
+      <div className="banner" role="alert">
+        <p><b>The new slice could not be opened.</b> {message === null ? "" : sentence(message)} The last slice is still on show.</p>
+      </div>
+    );
+  }
+  return null;
 }
 
 /** A file error as one sentence: "notes.txt: drop an .stl file" ends with a full stop. */

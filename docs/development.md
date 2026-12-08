@@ -39,7 +39,41 @@ The design note is `docs/design.md`. Read it before changing a module boundary.
   10-million-triangle render and cancelling. See `cycles/README.md` for the numbers.
 - `tools/viewport/drive.mjs` and `tools/print/drive.mjs` drive the viewport and print pipeline
   dev pages on their own.
+- `bun run offline:check` (after `bun run build`) serves the build, lets the service worker install,
+  cuts the network and slices the sample part in Chromium: the booth must still be cross-origin
+  isolated and slice offline. `tests/offline.test.ts` covers the worker itself.
+- `tests/orca-plugin.test.ts` runs the OrcaSlicer plugin (`packages/orca-plugin`) with `python3`
+  under a stand-in `orca` module; `tests/orca-link.test.ts` runs the booth's side of its messages
+  (`src/orca/link.ts`).
 - `tools/check-clean-checkout.sh` builds and tests a fresh checkout of HEAD.
+
+### Checking the OrcaSlicer plugin in OrcaSlicer
+
+The plugin's screenshots come from OrcaSlicer 2.5.3 itself, run on a headless gamescope display so
+nothing opens on the desktop. On this CachyOS machine that took:
+
+- The Linux AppImage from the v2.5.3 release, extracted with `--appimage-extract` (no FUSE).
+- WebKitGTK 4.1, which the AppImage expects from the system: `pacman -Sp webkit2gtk-4.1 harfbuzz-icu
+  hyphen libmanette woff2` gives the package URLs without root; their `usr/lib` goes into
+  `squashfs-root/lib`, which switches the launcher to its bundled-WebKit mode. WebKit spawns its
+  helpers from the hard-coded `/usr/lib/webkit2gtk-4.1`, so OrcaSlicer runs under
+  `bwrap --dev-bind / / --overlay-src /usr/lib --tmp-overlay /usr/lib --bind <pkg>/usr/lib/webkit2gtk-4.1 /usr/lib/webkit2gtk-4.1`,
+  with `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`, `XDG_DATA_DIRS=/usr/local/share:/usr/share`
+  (bundled mode otherwise hides the MIME database and GTK cannot load a PNG), `SSL_CERT_FILE`, and
+  `HOME`/`XDG_*` pointing at a scratch folder.
+- `gamescope --backend headless -W 1600 -H 1000` for the display. Screens are captured per window
+  with `ffmpeg -f x11grab -window_id <id>` (the root window is black under gamescope); `xdotool`
+  clicks reach WebKit pages that are not modal, and keys reach GTK dialogs.
+- No setup wizard: an `OrcaSlicer.conf` with `models` (`{"vendor":"BBL","model":"Bambu Lab A1
+  mini","nozzle_diameter":"0.4"}`), `filaments` and `presets` (`machine`, `process`, `filaments`).
+- The plugin in its own folder, `orca_plugins/filament_booth/filament_booth_any.py`, with an
+  `.install_state.json` that enables it and grants `fs_read: ["/tmp/orcaslicer_<uid>/orcaslicer_model/*"]`,
+  `fs_readwrite: ["<HOME>/Pictures/*"]` and `threading: true`, which is what answering the install
+  prompt writes.
+- `FILAMENT_BOOTH_URL=http://127.0.0.1:4391/` in OrcaSlicer's environment points the Photo tab at a
+  local `bun run build && bunx vite preview --port 4391` (or `bun run dev`'s 5173) instead of
+  booth.artems.net. Slice with **Slice plate**, then open the **Photo** tab: the booth's own log is not
+  visible there, so anything the page must report goes to the plugin over `window.orca`.
 - `bun tools/ui/welcome-audit.ts [label]` builds the app and measures the welcome splash at eleven
   viewports in headless Chromium: text and button contrast against the pixels behind them, an
   Itti-Koch saliency map with predicted fixations, axe-core, focus and keyboard behaviour, layout,

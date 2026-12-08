@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { downloadAs } from "./download";
+import { saveFile } from "./download";
 import { describeError, useHost, usePhotoSession, usePrint, useScenes } from "./hooks";
 import { Icon } from "./icons";
 import { uniqueNames, zipStored } from "./zip";
@@ -11,7 +11,7 @@ import { uniqueNames, zipStored } from "./zip";
  * each in one ZIP.
  */
 export function ScenesPanel() {
-  const { booth, photos, ui } = useHost();
+  const { booth, photos, ui, orca } = useHost();
   const { scenes, activeId } = useScenes();
   const { run, byScene, queued, sceneId: rendering, batchSize } = usePhotoSession();
   const print = usePrint();
@@ -54,7 +54,8 @@ export function ScenesPanel() {
       const shots = photographed.flatMap((s) => { const p = byScene.get(s.id); return p === undefined ? [] : [p]; });
       const names = uniqueNames(shots.map((p) => p.fileName));
       const zip = await zipStored(shots.map((p, i) => ({ name: names[i], data: p.png })));
-      downloadAs(`${booth.partName ?? "photos"} scenes.zip`, zip);
+      const to = await saveFile(orca, `${booth.partName ?? "photos"} scenes.zip`, zip);
+      ui.toast(`Saved the photos to ${to}.`);
     } catch (e) {
       ui.setNotice(`Could not save the photos. ${describeError(e)}`);
     } finally {

@@ -82,6 +82,10 @@ describe("slicing vocabulary", () => {
     expect(() => parseDocument({ ...defaultDocument(), slicing: { ...DEFAULT_SLICE, topSurfacePattern: "hilbertcurve" } })).toThrow(/topSurfacePattern/);
   });
 
+  test("reads OrcaSlicer 2.5's rectilinear top pattern as zig-zag, its old name", () => {
+    expect(settingsFromOrca((k) => ({ top_surface_pattern: "rectilinear" })[k], DEFAULT_SLICE).settings.topSurfacePattern).toBe("zigzag");
+  });
+
   test("keeps the default for a key the file lacks, and names a value it cannot express", () => {
     const read = settingsFromOrca((k) => ({ top_surface_pattern: "adaptive-cubic", seam_position: "aligned_back" })[k], DEFAULT_SLICE);
     expect(read.settings).toEqual(DEFAULT_SLICE);
