@@ -1,7 +1,7 @@
 /**
  * Parity and 1600x1600 real-part comparison runner for WebGPU vs Cycles Wasm and Native Blender 5.2.3.
  *
- *   bun tools/webgpu/compare.ts --parity [--fixtures a b c d p] [--samples 128] [--width 640] [--height 400] [--force-blender]
+ *   bun tools/webgpu/compare.ts --parity [--fixtures a b c d p wall] [--samples 128] [--width 640] [--height 400] [--force-blender]
  *   bun tools/webgpu/compare.ts --realism [--samples 512] [--width 640] [--height 400] [--force-blender]
  *   bun tools/webgpu/compare.ts --compare-1600 [--gcode path] [--looks e f] [--force-blender]
  */
@@ -197,16 +197,34 @@ function smooth5(img: Rgba8): Rgba8 {
   return { width: img.width, height: img.height, data: out };
 }
 
+/** Splitting a straight extrusion changes triangle aspect ratios but must not change its lighting. */
+async function wallBrightness(page: Page, segments: number): Promise<number> {
+  const moves = Array.from({ length: segments }, (_, i) => {
+    const t = (i + 1) / segments;
+    return `G1 X${96 * (1 - t)} Y${48 * t} E${3.2 / segments}`;
+  }).join("\n");
+  const wall = Array.from({ length: 480 }, (_, i) =>
+    `; CHANGE_LAYER\nG0 Z${(i + 1) / 5}\n; FEATURE: Outer wall\nG0 X96 Y0\n${moves}\nG1 Y144 E3\nG1 X96 E3\nG1 Y0 E4.5`,
+  ).join("\n");
+  const gcodeUrl = "data:text/plain," + encodeURIComponent(`M83\n; LINE_WIDTH: 0.42\nG1 F3000\n${wall}`);
+  const { rgba } = await runOnPage(page, { fixture: "e", engine: "webgpu", width: 128, height: 128, samples: 32, gcodeUrl });
+  // Linear green channel in the middle of the front wall, before denoising or tone mapping.
+  let sum = 0;
+  for (let y = 52; y < 76; y++) for (let x = 52; x < 76; x++) sum += rgba[(128 * y + x) * 4 + 1];
+  return sum / (24 * 24);
+}
+
 async function runParity(): Promise<boolean> {
   mkdirSync(PARITY_OUT, { recursive: true });
   const fixturesIdx = argv.indexOf("--fixtures");
-  const list: FixtureName[] = [];
+  const list: (FixtureName | "wall")[] = [];
   if (fixturesIdx >= 0) {
     for (let i = fixturesIdx + 1; i < argv.length && !argv[i].startsWith("--"); i++) {
-      if (isFixtureName(argv[i])) list.push(argv[i] as FixtureName);
+      const name = argv[i];
+      if (name === "wall" || isFixtureName(name)) list.push(name);
     }
   }
-  if (list.length === 0) list.push("a", "b", "c", "d", "p");
+  if (list.length === 0) list.push("a", "b", "c", "d", "p", "wall");
   const width = Number(opt("--width", "640"));
   const height = Number(opt("--height", "400"));
   const samples = Number(opt("--samples", "512"));
@@ -227,6 +245,14 @@ async function runParity(): Promise<boolean> {
     await page.waitForFunction(() => Boolean((window as unknown as { __webgpuBenchRun?: unknown }).__webgpuBenchRun));
 
     for (const name of list) {
+      if (name === "wall") {
+        const long = await wallBrightness(page, 1), split = await wallBrightness(page, 32);
+        const pass = Math.abs(long / split - 1) < 0.02;
+        results.wall = { long, split, pass };
+        say(`wall brightness: one move ${fmt(long, 5)}, split ${fmt(split, 5)} -> ${pass ? "PASS" : "FAIL"}`);
+        allPass &&= pass;
+        continue;
+      }
       say(`=== parity fixture ${name} (${width}x${height}, gpu ${samples} spp vs blender ${refSamples} spp, cycles ${cyclesSamples} spp) ===`);
       const blenderPng = join(PARITY_OUT, `${name}-blender-${refSamples}.png`);
       let blenderMs = 0;
