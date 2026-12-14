@@ -1951,7 +1951,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
       // ---- Surface intersection ----
       t_min = 0.0;
-      p_world = ro + rd * hit.t;
       wi = -rd;
       entry_hit_t = hit.t;
       var T_world = vec3<f32>(0.0);
@@ -1971,6 +1970,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let v2 = load_part_pos(i2);
         let w0 = 1.0 - hit.u - hit.v;
         let p_local = w0 * v0 + hit.u * v1 + hit.v * v2;
+        // On long, thin bead triangles the f32 error in hit.t can exceed the
+        // ray offset. Start shadow and bounce rays on the triangle itself.
+        p_world = (params.partToWorld * vec4<f32>(p_local, 1.0)).xyz;
 
         var Ng_local = normalize(cross(v1 - v0, v2 - v0));
         let Ng_w_raw = normal_p2w(Ng_local);
@@ -2050,6 +2052,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
       } else {
         // HIT_STUDIO
+        p_world = ro + rd * hit.t;
         let tri = studioBuf[params.studioOff.x + hit.prim];
         let pos_off = params.studioOff.y;
         let norm_off = params.studioOff.z;
