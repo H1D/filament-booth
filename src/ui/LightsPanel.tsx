@@ -7,6 +7,7 @@ import { ColorField, Feedback, Fold, NumberField, Scope, Segmented, Select, Slid
 import { useFeedback, type SetFeedback } from "./feedback";
 import { linear } from "./mappings";
 import { useDoc, useEdit, useHost } from "./hooks";
+import { Hint } from "./Hint";
 import { Icon } from "./icons";
 import { lookLight } from "./model";
 import { Disclosure } from "./disclosure";
@@ -52,11 +53,11 @@ export function LightsPanel() {
           </li>
         ))}
       </ul>
-      <p className="hint" id={`${addHint}-kinds`}>Switch a light on or off, or type its brightness: watts for a softbox, a number for a scrim (a glowing diffuser).</p>
       <Fold title="Add a light">
         <div className="actions">
           <button type="button" className="btn lights-add" aria-describedby={`${addHint}-kinds`} onClick={() => { add("area"); }}><Icon name="plus" />Add softbox</button>
           <button type="button" className="btn" aria-describedby={`${addHint}-kinds`} onClick={() => { add("scrim"); }}><Icon name="plus" />Add scrim</button>
+          <Hint id={`${addHint}-kinds`} label="Light types" text="Set a softbox’s brightness in watts. For a scrim (a glowing diffuser), set the brightness of its top and bottom edges." />
         </div>
       </Fold>
     </>

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { saveFile } from "./download";
 import { describeError, useHost, usePhotoSession, usePrint, useScenes } from "./hooks";
+import { Hint } from "./Hint";
 import { Icon } from "./icons";
 import { uniqueNames, zipStored } from "./zip";
 
@@ -64,6 +65,8 @@ export function ScenesPanel() {
   };
 
   const many = scenes.length > 1;
+  const waiting = hasPart ? "" : orca === null ? " Your settings carry over when you open a part."
+    : " Your settings carry over when the plate opens.";
 
   return (
     <section className="scene-strip" aria-label="Scenes">
@@ -100,6 +103,9 @@ export function ScenesPanel() {
           }}>
           <Icon name="plus" />Add scene
         </button>
+        <Hint id="scene-hint" label="Scenes" text={(many
+          ? "Each scene keeps its own look, camera and photo settings. Download all saves each scene's newest photo in one ZIP."
+          : "A scene is a copy of this setup to try another look on.") + waiting} />
       </div>
 
       {many && active !== undefined ? (
@@ -146,10 +152,7 @@ export function ScenesPanel() {
       ) : null}
       {batchSize > 0 && running
         ? <p className="hint" role="status">Rendering scene {queuePosition} of {batchSize}. Cancel in the photo card stops the rest.</p>
-        : <p className="hint" id="scene-hint">{many
-          ? "Each scene keeps its own look, camera and photo settings. Download all saves each scene's newest photo in one ZIP."
-          : "A scene is a copy of this setup to try another look on."}</p>}
-      {hasPart ? null : <p className="hint rail-waiting">Open a part to see these settings on it. Anything set now is kept for it.</p>}
+        : null}
     </section>
   );
 }

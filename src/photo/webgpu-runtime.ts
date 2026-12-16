@@ -12,6 +12,8 @@
  * tests/webgpu-runtime.test.ts drives the lifecycle with fakes.
  */
 
+import { duringSetup } from "./setup";
+
 /** What the keeper needs of an adapter: its limits (for the early BVH and fit checks). */
 export interface AdapterLike {
   readonly limits: { readonly maxStorageBufferBindingSize: number; readonly maxBufferSize: number };
@@ -69,7 +71,7 @@ export class GpuKeeper<A extends AdapterLike, D extends DeviceLike, R extends { 
   /** The adapter, for its limits. The next runtime asks for a fresh one. */
   adapter(): Promise<A> {
     if (this.#adapter !== null) return this.#adapter;
-    const asked: Promise<A> = this.#deps.requestAdapter().then((a) => {
+    const asked: Promise<A> = duringSetup("WebGPU adapter request", () => this.#deps.requestAdapter()).then((a) => {
       if (a === null) throw new Error("no WebGPU adapter");
       return a;
     }).catch((error: unknown) => {
@@ -89,13 +91,11 @@ export class GpuKeeper<A extends AdapterLike, D extends DeviceLike, R extends { 
     let attempt: Promise<R> | null = null;
     attempt = (async () => {
       this.#used = false;
-      // A fresh adapter for every runtime: one asked for earlier may be stale by now. Once used it is
-      // let go, unless someone has asked for a newer one meanwhile.
+      // A fresh adapter for every device. Keep its limits for subsequent checks, so another
+      // photo on a working device never has to wait on a second adapter request.
       this.#adapter = null;
-      const asked = this.adapter();
-      const adapter = await asked;
-      if (this.#adapter === asked) this.#adapter = null;
-      const device = await this.#deps.requestDevice(adapter);
+      const adapter = await this.adapter();
+      const device = await duringSetup("WebGPU device request", () => this.#deps.requestDevice(adapter), undefined, (d) => d.destroy());
       made = device;
       // A runtime dropped while it was being made is not the current one: its device must not be taken for it.
       if (this.#runtime === attempt) this.#device = device;
@@ -103,12 +103,16 @@ export class GpuKeeper<A extends AdapterLike, D extends DeviceLike, R extends { 
         // Only this runtime's own device: a dropped one's event must not clear a newer runtime.
         if (this.#device !== device) return;
         this.#device = null;
+        this.#adapter = null;
         this.#runtime = null;
         this.#deps.onLost();
       });
-      return this.#deps.build(device, adapter);
+      return duringSetup("WebGPU pipeline compilation", () => this.#deps.build(device, adapter));
     })().catch((error: unknown) => {
-      if (this.#runtime === attempt) this.#runtime = null;
+      if (this.#runtime === attempt) {
+        this.#runtime = null;
+        this.#adapter = null;
+      }
       // Any failure starts the back-off (a device lost while its pipelines compiled included) but a dropped attempt's.
       if (attempt === null || !this.#dropped.has(attempt)) this.#failedAt = this.#deps.now();
       // A device whose pipelines failed is of no use; let it go now.
@@ -147,6 +151,7 @@ export class GpuKeeper<A extends AdapterLike, D extends DeviceLike, R extends { 
     if (this.#used || this.#runtime === null || busy || this.#holding > 0) return;
     const dropped = this.#runtime;
     this.#dropped.add(dropped);
+    this.#adapter = null;
     this.#runtime = null;
     this.#device = null;
     void dropped.then((rt) => { rt.device.destroy(); }, () => {});

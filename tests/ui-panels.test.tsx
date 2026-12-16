@@ -2,6 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test } from "vitest";
+import { OrcaLink } from "../src/orca/link";
 import type { Booth } from "../src/booth";
 import { FilamentPanel } from "../src/ui/FilamentPanel";
 import { LightsPanel } from "../src/ui/LightsPanel";
@@ -32,13 +33,13 @@ afterEach(() => {
   host = null;
 });
 
-function mount(booth: Booth, node: ReactNode): { container: HTMLElement; ui: Ui } {
+function mount(booth: Booth, node: ReactNode, orca: OrcaLink | null = null): { container: HTMLElement; ui: Ui } {
   const ui = new Ui();
   const photos = new PhotoSession(() => booth.takePhoto());
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  act(() => { root?.render(<HostProvider host={{ booth, ui, photos, agent: agentWith().agent, orca: null }}>{node}</HostProvider>); });
+  act(() => { root?.render(<HostProvider host={{ booth, ui, photos, agent: agentWith().agent, orca }}>{node}</HostProvider>); });
   return { container: host, ui };
 }
 
@@ -299,6 +300,37 @@ describe("the top pattern select", () => {
       "Monotonic", "Monotonic line", "Concentric", "Zigzag", "Aligned rectilinear", "Hilbert curve", "Archimedean chords", "Octagram spiral",
     ]);
   });
+});
+
+test("Orca keeps one loading card through transfer, building the mesh and the first draw", async () => {
+  const part = partOfHeight(0.05);
+  let finish!: () => void;
+  const pending = new Promise<typeof part>((resolve) => { finish = () => { resolve(part); }; });
+  const { booth } = boothWith({ print: {
+    open: (_src, _settings, stage) => { stage("sweeping"); return pending; },
+    reslice: () => Promise.reject(new Error("no")), dispose: () => {},
+  } });
+  const orca = new OrcaLink({ onMessage() {}, postMessage() {} }, {
+    open: (file) => booth.open(file), applyFilament() {},
+  });
+  const { container, ui } = mount(booth, <Stage canvas={document.createElement("canvas")} />, orca);
+  const title = () => container.querySelector(".orca-empty h2")?.textContent;
+  expect(title()).toBe("Connecting to OrcaSlicer");
+  act(() => { orca.status.set({ phase: "receiving", name: "Vase", message: null }); });
+  expect(title()).toBe("Receiving G-code");
+  let opening: Promise<void>;
+  act(() => { opening = booth.openSample("/vase.bin"); });
+  expect(title()).toBe("Building the beads");
+  expect(container.querySelector(".stage .pill")).toBeNull();
+  await act(async () => {
+    finish();
+    await opening;
+    orca.status.set({ phase: "ready", name: "Vase", message: null });
+    ui.setPreviewPending(true);
+  });
+  expect(title()).toBe("Drawing the preview");
+  act(() => { ui.setPreviewPending(false); });
+  expect(title()).toBeUndefined();
 });
 
 describe("missing shared file popup", () => {

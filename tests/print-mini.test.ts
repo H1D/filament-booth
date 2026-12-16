@@ -104,6 +104,23 @@ describe("the synthetic print", () => {
     expect(mesh.tangent.length).toBe(3 * vertices(mesh));
   });
 
+  test("a large moving mesh simplifies repeated curves while keeping every extrusion", () => {
+    const repeat = (count: number): Centreline => {
+      const n = centreline.n * count;
+      const tile = <T extends Float32Array | Uint16Array | Uint8Array>(out: T, source: T): T => {
+        for (let i = 0; i < count; i++) out.set(source, i * source.length);
+        return out;
+      };
+      return { n, h: centreline.h, p: tile(new Float32Array(2 * n), centreline.p),
+        zq: tile(new Uint16Array(n), centreline.zq), wq: tile(new Uint8Array(n), centreline.wq),
+        fl: tile(new Uint8Array(n), centreline.fl), vq: tile(new Uint8Array(n), centreline.vq) };
+    };
+    const count = Math.ceil(500_000 / centreline.n);
+    const lite = thin(repeat(count));
+    expect(lite.n).toBeLessThan(count * thin(centreline).n);
+    expect(lite.fl.reduce((sum, f) => sum + (f & 1), 0)).toBe(count * starts.length);
+  });
+
   test("the lite mesh is the same print with fewer triangles", () => {
     const lite = sweep(thin(centreline), true);
     expect(lite.layerCount).toBe(3);

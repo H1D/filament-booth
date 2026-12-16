@@ -83,6 +83,31 @@ page.setDefaultTimeout(10_000);
 try {
   await openPanels(session, { fresh: true });
 
+  await check("section icons and on-demand control help", async () => {
+    const titles = page.locator(".section-title");
+    expect(await titles.locator("svg[aria-hidden=true]").count() === await titles.count(), "a section is missing its icon");
+    const backdrop = page.locator('fieldset[aria-label="Backdrop"]');
+    const help = backdrop.getByRole("button", { name: "Help for Backdrop" });
+    const tip = backdrop.locator('[role="tooltip"]');
+    expect(!await tip.isVisible(), "the description starts open");
+    await help.hover();
+    expect(await tip.isVisible() && (await tip.innerText()).includes("paper behind"), "hover did not reveal the description");
+    expect(await tip.getAttribute("id") === await backdrop.getAttribute("aria-describedby"), "description disconnected");
+    await page.mouse.move(10, 10);
+    expect(!await tip.isVisible(), "description stuck open after hover");
+    await help.click();
+    await page.mouse.move(10, 10);
+    expect(await tip.isVisible(), "click did not keep help open");
+    await page.keyboard.press("Escape");
+    expect(!await tip.isVisible(), "Escape did not dismiss help");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    expect(await tip.isVisible(), "keyboard focus did not show help");
+    await page.keyboard.press("Tab");
+    expect(!await tip.isVisible(), "leaving the help button did not dismiss it");
+    return "icons present, Backdrop help works with hover, click, Tab and Escape";
+  });
+
   await check("drop a file to the ready state", async () => {
     const empty = await text(page, ".empty-card");
     expect(/\.stl/.test(empty) && /\.3mf/.test(empty) && /G-code/.test(empty), `empty state does not name the file types: ${empty.replace(/\n/g, " ")}`);
@@ -175,7 +200,9 @@ try {
     await until("the G-code ready", async () => ((await page.locator(".statusline").innerText()).includes("benchy.gcode ready") ? true : null));
     const part = section(page, "part");
     const sliders = await part.locator('input[type="range"]').count();
-    const note = await part.locator(".note").innerText();
+    await part.getByRole("button", { name: "Help for Slicing" }).click();
+    const note = await part.getByRole("tooltip").innerText();
+    await page.keyboard.press("Escape");
     const facts = await part.locator('dl[aria-label="Slicing settings from the file"]').innerText();
     expect(sliders === 0, `${sliders} sliders are still in the slicing section`);
     expect(/from the G-code file/i.test(note), `no read-only note: ${note}`);

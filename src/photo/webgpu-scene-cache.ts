@@ -116,7 +116,11 @@ export interface CacheDeps {
 
 /** `work`, or a rejection with the abort reason as soon as `signal` is cancelled. "finish" does not cancel. */
 export function untilCancelled<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted && signal.reason !== "finish") return Promise.reject(signal.reason);
+  if (signal.aborted && signal.reason !== "finish") {
+    // The operation has already begun and may still reject when its buffers are destroyed.
+    void work.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => { if (signal.reason !== "finish") reject(signal.reason); };
     signal.addEventListener("abort", onAbort);

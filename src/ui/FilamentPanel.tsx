@@ -89,8 +89,7 @@ export function FilamentPanel() {
         </Group>
 
         <Scope name="Roughness">
-          <Group title="Roughness by feature">
-            <p className="hint">How blurred reflections are on each kind of surface: 0 is a mirror, 1 is chalk.</p>
+          <Group title="Roughness by feature" hint="How blurred reflections are on each kind of surface. At 0 it looks like a mirror, at 1 like chalk.">
             {FEATURES.map(({ code, label, hint }) => (
               <Slider key={code} label={label} mapping={ROUGHNESS} value={f.recipe.roughness[code]} defaultValue={preset?.roughness[code]}
                 hint={hint}

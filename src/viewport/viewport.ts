@@ -34,6 +34,7 @@ export const PREVIEW_APPROXIMATIONS = [
   "the part sees the props in its bake lit like the sweep, without shadows; props cast and receive only the key's shadow",
   "a spread under 180 degrees boosts baked radiance by 1 / sin^2(spread / 2); RectAreaLights ignore the cone",
   "the live key is a spot light at the card's centre: intensity P / (pi sin^2(spread / 2)), a smoothstep cone of half the spread",
+  "under load, moving frames can skip GTAO and temporal AA and use the lite mesh",
   "GTAO at radius 0.03 m stands in for contact shadowing and bounce light",
   "BAKE_GAIN scales the baked emitters to match the Cycles reference stills",
   "a scrim lights the backdrop as a RectAreaLight of its mean radiance, and an ellipse as a rectangle of equal area",
@@ -48,6 +49,7 @@ export interface ViewportEvents {
   onCameraEdited(camera: Pick<CameraSetup, "azimuth" | "elevation" | "distance" | "target">): void;
   /** A click with the focus tool: a part-local point. */
   onFocusPicked(partPoint: readonly [number, number, number]): void;
+  onPreviewPending?(pending: boolean): void;
   /** Frame rate, quality level, refining. Display only. */
   onStatus(text: string): void;
 }
@@ -82,6 +84,7 @@ class FrameState {
   tLast = 0;
   frames = 0;
   fps = 0;
+  reportedAt = performance.now();
   dirty(): void { this.still = 0; }
   get settled(): boolean { return this.still >= TRAA_FRAMES + SAMPLES; }
 }
@@ -118,6 +121,7 @@ export class Viewport {
   #crop: Crop = { x: 0, y: 0, width: 1, height: 1 };
   #baseRatio = 1;
   #qualityKey = "";
+  #previewPending = false;
   readonly #focus: FocusTool;
   #lease: Lease | null = null;
 
@@ -164,6 +168,12 @@ export class Viewport {
    * without echoing the same numbers back as an edit.
    */
   show(scene: Scene): void {
+    if (this.#live?.part?.mesh !== scene.part?.mesh) {
+      this.#frame.gap = true;
+      this.#quality.startPart(scene.part?.mesh.tris ?? 0);
+      this.#previewPending = scene.part !== null;
+      this.#events.onPreviewPending?.(this.#previewPending);
+    }
     this.#live = scene;
     if (this.#lease === null) this.#apply(scene, false);
   }
@@ -307,6 +317,10 @@ export class Viewport {
     this.#focus.place(this.#applied);
     if (f.still < TRAA_FRAMES) this.#movingFrame();
     else this.#stillSample(f.still - TRAA_FRAMES);
+    if (this.#previewPending && this.#canvas.isConnected) {
+      this.#previewPending = false;
+      this.#events.onPreviewPending?.(false);
+    }
     f.still++;
     f.frames++;
     this.#timeGpu();
@@ -317,10 +331,11 @@ export class Viewport {
     const t = performance.now(); // not rAF's timestamp: that can stay put while WebGL blocks on the GPU
     if (!f.gap) q.adapt(t - f.tLast);
     f.tLast = t;
-    f.gap = this.#applyQuality(q.setting(true)); // a resize or a first-drawn mesh makes this frame slow: don't measure it
+    const setting = q.setting(true);
+    f.gap = this.#applyQuality(setting); // a resize or a first-drawn mesh makes this frame slow: don't measure it
     this.#stage.shading.motionAA.value = 1;
     const size = this.#renderer.getDrawingBufferSize(new Vector2());
-    this.#pipes.moving(size.x, size.y);
+    this.#pipes.moving(size.x, size.y, setting.aoScale === 0);
     this.#stage.useLite(false); // nothing else sees the lite mesh
   }
 
@@ -343,10 +358,12 @@ export class Viewport {
     const r = this.#renderer;
     const ratio = this.#baseRatio * q.renderScale;
     if (r.getPixelRatio() !== ratio) r.setPixelRatio(ratio);
-    this.#pipes.ao.resolutionScale = q.aoScale;
-    const lite = this.#stage.useLite(q.lite);
+    if (q.aoScale > 0) this.#pipes.ao.resolutionScale = q.aoScale;
+    // The full geometry is restored after every draw. Only a change from
+    // the previous *drawn* mesh invalidates our next frame-time sample.
+    this.#stage.useLite(q.lite);
     const key = `${ratio} ${q.aoScale} ${q.lite && this.#stage.liteAvailable} ${this.#canvas.clientWidth}x${this.#canvas.clientHeight}`;
-    const changed = key !== this.#qualityKey || lite;
+    const changed = key !== this.#qualityKey;
     this.#qualityKey = key;
     return changed;
   }
@@ -374,7 +391,9 @@ export class Viewport {
 
   #reportStatus(): void {
     const f = this.#frame;
-    f.fps = f.frames * 2;
+    const now = performance.now();
+    f.fps = Math.round(f.frames * 1000 / (now - f.reportedAt));
+    f.reportedAt = now;
     f.frames = 0;
     const lease = this.#lease;
     const refining = !f.settled && f.still >= TRAA_FRAMES ? ` · refining ${f.still - TRAA_FRAMES}/${SAMPLES}` : "";

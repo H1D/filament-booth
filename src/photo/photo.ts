@@ -14,6 +14,7 @@ import { loadAgx, quickLook, type AgxData, type RadianceFrame } from "../film";
 import type { FilmSection, Scene } from "../scene";
 import { setTimer, type Schedule } from "../schedule";
 import { denoise, prepareDenoiser } from "./denoise";
+import { duringSetup, SETUP_TIMEOUT_MS, SetupTimeout } from "./setup";
 import { measureStage } from "../timing";
 
 /** What ended sampling. A photo that ran to its target says so too. */
@@ -54,7 +55,7 @@ export type PhotoProgress =
    * share restarts from 0 if the desk falls back to another engine. The time
    * share does not, because the limit is for the whole photo.
    */
-  | { readonly state: "rendering"; readonly fraction: number; readonly image: ImageBitmap | null; readonly etaS: number | null }
+  | { readonly state: "rendering"; readonly fallback?: string; readonly fraction: number; readonly image: ImageBitmap | null; readonly etaS: number | null }
   | { readonly state: "developing" }
   | { readonly state: "done"; readonly photo: Photo }
   | { readonly state: "cancelled" }
@@ -76,7 +77,7 @@ export interface PhotoEngine {
   readonly id: "webgpu" | "cycles" | "raster";
   /** Can this engine render this scene here? The machine check is cached; Cycles also waits for
    *  the part's hidden faces when a load has only just sent the mesh (about 2 s). */
-  fits(scene: Scene): Promise<true | { reason: string }>;
+  fits(scene: Scene, signal?: AbortSignal): Promise<true | { reason: string }>;
   /**
    * Progressive. `onPass` buffers are reused between calls. Aborting with
    * reason "finish" resolves with the frame so far. Any other abort rejects.
@@ -117,15 +118,20 @@ export interface PhotoTools {
 }
 
 const BROWSER_TOOLS: PhotoTools = {
-  loadAgx: (look) => loadAgx(look), quickLook, denoise: async (frame) => (await denoise(frame)).frame, develop, now: Date.now, schedule: setTimer,
+  loadAgx: (look) => loadAgx(look), quickLook, develop, now: Date.now, schedule: setTimer,
+  denoise: async (frame) => {
+    // Cycles can finish when WebGPU never came up. Don't lose that photo to the same stalled GPU request.
+    await duringSetup("Denoiser setup", prepareDenoiser);
+    return (await denoise(frame)).frame;
+  },
   prepare: (film) => {
-    loadAgx(film.look).catch(() => {});
     if (film.denoise) prepareDenoiser().catch(() => {});
     startDevelopWorkers(film.width * film.height);
   },
   release: closeDevelopWorkers,
 };
 
+const ENGINE_NAMES = { webgpu: "WebGPU", cycles: "Cycles", raster: "the preview renderer" };
 const QUICK_LOOK_INTERVAL_MS = 500;
 const QUICK_LOOK_EDGE_PX = 512;
 
@@ -149,7 +155,7 @@ export class PhotoDesk {
   take(scene: Scene, partName: string): PhotoRun {
     const previous = this.#current;
     previous?.cancel();
-    const run = new Run(this.#engines, this.#tools, scene, partName, previous?.finished ?? Promise.resolve());
+    const run = new Run(this.#engines, this.#tools, scene, partName, this.#busy && previous ? previous.finished : null);
     this.#current = run;
     this.#busy = true;
     void run.finished.then(() => { if (this.#current === run) this.#busy = false; });
@@ -218,7 +224,7 @@ class Run implements PhotoRun {
   readonly #takenAt: Date;
   readonly #abort = new AbortController();
   readonly #listeners = new Set<(p: PhotoProgress) => void>();
-  #latest: PhotoProgress = { state: "preparing", message: "Getting ready" };
+  #latest: PhotoProgress = { state: "preparing", message: "Starting photo" };
   #settled = false;
   #finishing = false;
   #hasPass = false;
@@ -236,7 +242,7 @@ class Run implements PhotoRun {
   #resolve: (photo: Photo) => void = () => {};
   #reject: (error: Error) => void = () => {};
 
-  constructor(engines: readonly PhotoEngine[], tools: PhotoTools, scene: Scene, partName: string, previous: Promise<void>) {
+  constructor(engines: readonly PhotoEngine[], tools: PhotoTools, scene: Scene, partName: string, previous: Promise<void> | null) {
     this.#engines = engines;
     this.#tools = tools;
     this.#scene = scene;
@@ -305,9 +311,15 @@ class Run implements PhotoRun {
     return { fraction: Math.min(1, usedMs / limitMs), leftS: Math.max(0, limitMs - usedMs) / 1000 };
   }
 
-  async #pipeline(previous: Promise<void>): Promise<void> {
+  async #pipeline(previous: Promise<void> | null): Promise<void> {
     try {
+      // Report a stuck renderer, but keep the lock until it really exits. Two renders must never share it.
+      if (previous) this.#publish({ state: "preparing", message: "Waiting for the previous photo to stop" });
+      const stop = previous && setTimer(() => {
+        this.#end({ state: "failed", message: "The previous renderer did not stop. Save your photos and reopen the booth." });
+      }, SETUP_TIMEOUT_MS);
       await previous;
+      stop?.();
       if (this.#settled) return;
       // Weights, tables and workers load while the engine samples, not after it.
       try {
@@ -317,22 +329,30 @@ class Run implements PhotoRun {
       }
       let lut: AgxData;
       try {
-        lut = await this.#tools.loadAgx(this.#scene.film.look);
+        this.#publish({ state: "preparing", message: "Loading the photo colour tables" });
+        lut = await duringSetup("Colour table download", () => this.#tools.loadAgx(this.#scene.film.look), this.#abort.signal);
       } catch (error) {
         this.#end({ state: "failed", message: `Could not load the tone map: ${errorText(error)}` });
         return;
       }
       const tried: string[] = [];
+      let timeout: string | undefined;
       for (const engine of this.#engines) {
         if (this.#settled) return;
-        const fit = await engine.fits(this.#scene).catch((error: unknown) => ({ reason: errorText(error) }));
+        const name = ENGINE_NAMES[engine.id];
+        this.#publish({ state: "preparing", message: `Checking ${name} for this scene` });
+        const fit = await duringSetup(`${name} setup`, (signal) => engine.fits(this.#scene, signal), this.#abort.signal)
+          .catch((error: unknown) => {
+            if (error instanceof SetupTimeout) timeout = error.message;
+            return { reason: errorText(error) };
+          });
         if (this.#settled) return;
         if (fit !== true) {
           tried.push(`${engine.id} does not fit (${fit.reason})`);
           this.#publish({ state: "preparing", message: `Skipped ${engine.id}: ${fit.reason}` });
           continue;
         }
-        const attempt = await this.#render(engine, lut);
+        const attempt = await this.#render(engine, lut, timeout && `${timeout}. Using ${name}.`);
         if (this.#settled) return;
         if ("frame" in attempt) {
           await this.#develop(engine, attempt.frame);
@@ -349,14 +369,14 @@ class Run implements PhotoRun {
     }
   }
 
-  async #render(engine: PhotoEngine, lut: AgxData): Promise<Attempt> {
+  async #render(engine: PhotoEngine, lut: AgxData, fallback?: string): Promise<Attempt> {
     let live = true;
     let first: { readonly at: number; readonly fraction: number } | null = null;
     let lastLookAt = -Infinity;
     this.#hasPass = false;
     this.#startClock();
     const share = this.#limitShare();
-    this.#publish({ state: "rendering", fraction: share?.fraction ?? 0, image: null, etaS: share?.leftS ?? null });
+    this.#publish({ state: "rendering", fallback, fraction: share?.fraction ?? 0, image: null, etaS: share?.leftS ?? null });
 
     const onPass = (frame: RadianceFrame, fraction: number) => {
       if (!live || this.#settled) return;
@@ -380,7 +400,7 @@ class Run implements PhotoRun {
           : null;
       const share = this.#limitShare();
       this.#publish({
-        state: "rendering",
+        state: "rendering", fallback,
         fraction: share === null ? fraction : Math.max(fraction, share.fraction),
         image,
         etaS: share === null ? sampleEtaS : Math.min(sampleEtaS ?? Infinity, share.leftS),

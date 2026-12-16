@@ -102,9 +102,11 @@ export function PhotoPanel() {
   const { shots } = usePhotoSession();
   const last = shots.length === 0 ? null : shots[shots.length - 1];
   const quality = QUALITY_LEVELS.find((q) => Number(q.value) === output.samples) ?? null;
+  const timing = qualityHint(output.samples, quality?.label ?? null, last, film.width * film.height, output.timeLimitS,
+    output.timeLimitS === 0 ? "No time limit." : `A photo stops at the ${formatDuration(output.timeLimitS, true)} limit.`);
+  const estimated = last !== null && last.photo.samples > 0;
   const square = output.aspect.w === output.aspect.h;
   const portrait = output.aspect.h > output.aspect.w;
-  const limit = output.timeLimitS === 0 ? "No time limit." : `A photo stops at the ${formatDuration(output.timeLimitS, true)} limit.`;
   // Each chip reads as the frame it gives now: in a portrait frame 3:2 is 2:3.
   const shapes: Option<string>[] = ASPECT_PRESETS.map((p) => {
     if (square || p.w === p.h) return { value: p.label, label: p.label };
@@ -127,9 +129,10 @@ export function PhotoPanel() {
       </div>
 
       <Segmented label="Quality" value={quality?.value ?? null} options={QUALITY_LEVELS}
-        hint={qualityHint(output.samples, quality?.label ?? null, last, film.width * film.height, output.timeLimitS, limit)}
+        hint={estimated ? undefined : timing}
         onChange={(v) => { edit((d) => { d.output.samples = Number(v); }); }} />
 
+      {estimated ? <p className="readout">{timing}</p> : null}
       <Slider label="Long edge" unit="px" mapping={LONG_EDGE} value={output.longEdgePx} defaultValue={DEFAULTS.output.longEdgePx}
         hint={output.longEdgePx > 4000
           ? "The photo's longer side. This large takes much longer."

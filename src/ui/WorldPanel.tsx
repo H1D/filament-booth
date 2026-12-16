@@ -25,8 +25,7 @@ export function WorldPanel() {
   return (
     <>
       <Scope name="Backdrop">
-        <Group title="Backdrop paper">
-          <p className="hint">Its colour is picked under Look.</p>
+        <Group title="Backdrop paper" hint="Its colour is picked under Look.">
           <Slider label="Roughness" mapping={ROUGHNESS} value={backdrop.roughness} defaultValue={look?.backdrop.roughness}
             hint="0 is a glossy sheet that mirrors the part, 1 is matte paper."
             onChange={(v) => { setStudio((s) => { s.backdrop.roughness = v; }); }} />

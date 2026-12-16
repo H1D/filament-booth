@@ -168,8 +168,9 @@ ul { list-style: none; }
 [data-open] > .disclosure-head .disclosure-toggle > .icon { rotate: 90deg; }
 
 .section { border-top: 1px solid var(--line-soft); }
-.section-title { flex: 1; font-size: 11.5px; font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-dim); }
+.section-title { display: flex; align-items: center; gap: 0.5rem; flex: 1; font-size: 11.5px; font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-dim); }
 .section[data-open] .section-title { color: var(--text); }
+.section[data-open] .section-title .icon { color: var(--accent); }
 .section > .disclosure-head > .reset { margin-right: 0.75rem; flex: none; }
 .mod { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
 .reset { min-height: 1.5rem; padding: 0 0.5rem; font-size: 12px; color: var(--text-dim); }
@@ -178,13 +179,26 @@ ul { list-style: none; }
 .swatch[data-none] { background: repeating-conic-gradient(var(--raised-hi) 0 25%, var(--panel) 0 50%) 0 0 / 6px 6px; }
 /* Custom before a colour is picked: a colour wheel, so it does not read as the see-through checkerboard. */
 .swatch[data-any] { background: conic-gradient(#e53935, #fdd835, #43a047, #1e88e5, #8e24aa, #e53935); }
-.slider > .hint, .slider > .field-feedback { grid-column: 1 / -1; margin-top: -0.3rem; }
-.row > .hint, .row > .field-feedback { grid-column: 2; margin-top: -0.2rem; }
+.slider > .field-feedback { grid-column: 1 / -1; margin-top: -0.3rem; }
+.row > .field-feedback { grid-column: 2; margin-top: -0.2rem; }
 .field-feedback { color: var(--warn); font-size: 11.5px; line-height: 1.35; }
 input[aria-invalid="true"] { color: var(--warn); }
 .color:has(input[aria-invalid="true"]) .hex { border-color: var(--warn); }
-.segmented > .hint { margin-top: 0.1rem; }
-.switch-row { display: grid; gap: 0.15rem; }
+.switch-row, .control-label { display: flex; align-items: center; min-width: 0; }
+.control-label > label { white-space: normal; overflow-wrap: anywhere; }
+.help { display: inline-flex; vertical-align: middle; flex: none; }
+.help-button {
+  display: grid; place-items: center; width: 1.5rem; height: 1.5rem; padding: 0;
+  border: 0; border-radius: 50%; background: none; cursor: pointer; color: var(--text-faint);
+}
+.help-button:is(:hover, :focus-visible), .help:has(:popover-open) .help-button { color: var(--accent); }
+.help-tip {
+  position: fixed; inset: auto; margin: 0; padding: 0.55rem 0.7rem; width: max-content;
+  max-width: min(18rem, 100vw - 1rem); max-height: calc(100vh - 1rem); overflow-wrap: anywhere;
+  color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 4px 16px #0006; white-space: normal; font-weight: 400; text-align: left;
+}
+@media (pointer: coarse) { .help-button { width: 2rem; height: 2rem; } }
 .reset:hover { color: var(--text); }
 .section-body { display: grid; gap: 0.5rem; padding: 0.25rem 0.75rem 1rem; }
 .section-body[hidden], .light-body-wrap[hidden] { display: none; }
@@ -292,6 +306,8 @@ input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
 input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 
 .segmented { border: 0; margin: 0; padding: 0; display: grid; gap: 0.25rem; min-width: 0; }
+.segmented:has(> .help) { display: flex; align-items: center; }
+.segmented:has(> .help) .chip > span { padding-inline: 0.5rem; }
 .segmented > legend:not(.sr-only) { padding: 0; float: left; width: 100%; margin-bottom: 0.25rem; }
 .chips { display: flex; flex-wrap: wrap; gap: 0.25rem; clear: both; }
 .chip { position: relative; display: inline-flex; }
@@ -365,10 +381,11 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 /* In OrcaSlicer nothing is dropped here: no drop outline, and a card that reads over the studio's paper. */
 .orca-empty::before { display: none; }
 .orca-empty .empty-card {
+  overflow-wrap: anywhere; max-width: min(26rem, 95%);
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
   box-shadow: 0 8px 28px oklch(0 0 0 / 0.35);
 }
-.orca-empty .busy-bar { display: inline-block; vertical-align: middle; margin-right: 0.4rem; }
+.orca-empty .busy-bar { width: 9rem; }
 
 .overlays {
   position: absolute; top: 0.75rem; left: 0.75rem; right: 0.75rem;
@@ -609,8 +626,7 @@ progress:indeterminate::-webkit-progress-bar {
 
 /* ---- scenes: a strip at the top of the rail, one line until there is a second scene ---- */
 .scene-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; padding: 0.5rem 0.75rem; }
-.scene-strip > .hint { flex: 1 1 12rem; }
-.scene-strip > .scene-tools, .scene-strip:has(.scene-tools) > .hint { flex-basis: 100%; }
+.scene-strip > .scene-tools, .scene-strip > .hint { flex-basis: 100%; }
 .scene-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
 .scenes { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .scenes .scene { gap: 0.4rem; max-width: 12rem; }

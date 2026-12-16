@@ -13,7 +13,7 @@ export function StatusLine() {
     switch (print.status) {
       case "empty": return "No part open";
       case "loading": return `${stageLabel(print.stage)}, ${sourceName(print.source)}`;
-      case "ready": return `${sourceName(print.loaded.source)} ready`;
+      case "ready": return state.previewPending ? "Drawing the preview" : `${sourceName(print.loaded.source)} ready`;
       case "error": return showError ? print.message : print.loaded === null ? "No part open" : `${sourceName(print.loaded.source)} ready`;
     }
   })();
@@ -22,7 +22,7 @@ export function StatusLine() {
     <footer className="statusline">
       <span className="status-main" data-tone={showError ? "warn" : undefined}>{what}</span>
       <span className="spacer" />
-      {state.viewportStatus === "" ? null : <span className="status-viewport">{state.viewportStatus}</span>}
+      {state.viewportStatus === "" ? null : <span className="status-viewport">Preview {state.viewportStatus}</span>}
       <span className="status-film">{scene.film.width} by {scene.film.height} px, {scene.film.samples} samples</span>
     </footer>
   );

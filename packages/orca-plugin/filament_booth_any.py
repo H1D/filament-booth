@@ -5,7 +5,7 @@
 # name = "Filament booth"
 # description = "Pro photos of your print before you print it. Adds a Photo tab to OrcaSlicer: slice the plate and the Filament booth (booth.artems.net) opens the G-code there, every layer line in your filament's colour. Photos save to your Pictures folder. Nothing is uploaded."
 # author = "Filament booth"
-# version = "1.1.0"
+# version = "1.1.1"
 # ///
 """Filament booth for OrcaSlicer 2.5.
 
@@ -392,12 +392,18 @@ def app_url() -> str:
 
 
 def loader_page(url: str) -> str:
-    """The tab's first page: it goes on to the booth at once. OrcaSlicer's bridge comes along."""
+    """Paint the local loader before navigating. A hidden tab may get no animation frames."""
     target = json.dumps(url + ("&" if "?" in url else "?") + "orca=1")
     return f"""<!doctype html><meta charset="utf-8">
-<style>html,body{{height:100%}}body{{display:grid;place-items:center;margin:0}}p{{opacity:.7}}</style>
-<p>Opening the Filament booth&hellip;</p>
-<script>location.replace({target});</script>"""
+<style>html,body{{height:100%}}body{{display:grid;place-items:center;margin:0;background:#0e1114;color:#e5e9ec;font:15px system-ui}}
+p{{padding:14px 0;border-bottom:3px solid #ffb452}}</style>
+<p role="status">Opening Filament booth&hellip;</p>
+<script>
+new Promise(resolve => {{
+  requestAnimationFrame(() => requestAnimationFrame(resolve));
+  setTimeout(resolve, 120);
+}}).then(() => location.replace({target}));
+</script>"""
 
 
 # ---- OrcaSlicer ---------------------------------------------------------------------------------

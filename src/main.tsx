@@ -67,13 +67,11 @@ async function startViewport(): Promise<Viewport | null> {
   }
 }
 
-// The splash covers the preview on a first visit, so the preview's start (which holds the main thread while
-// the GPU device and shaders come up) waits for the splash photo to decode and paint (the second frame
-// callback runs after the first frame is drawn), 400 ms at most. A
-// background tab draws no frames, so the timer bounds that too.
+// GPU startup can block the main thread. Let the welcome photo or Orca's
+// inline loader paint first. Bound the wait because hidden tabs get no frames.
 const welcomeSlot = showWelcome();
-if (welcomeSlot !== null) {
-  const photo = welcomeSlot.querySelector("img");
+if (welcomeSlot !== null || orcaBridge !== null) {
+  const photo = welcomeSlot?.querySelector("img");
   const painted = (photo?.decode() ?? Promise.resolve()).then(() => new Promise((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(resolve); }); }));
   await Promise.race([painted.catch(() => {}), new Promise((resolve) => { setTimeout(resolve, 400); })]);
 }

@@ -1,7 +1,7 @@
 import {
   BOUNDS, DEFAULT_SLICE, SEAM_POSITIONS, TOP_SURFACE_PATTERNS, mm, type SliceSettings,
 } from "../document";
-import { Group, Note, Select, Slider, type Option } from "./controls";
+import { Group, Select, Slider, type Option } from "./controls";
 import { linear } from "./mappings";
 import { useDoc, useEdit, usePrint, useScene } from "./hooks";
 import { printSource, slicingEditable, sourceName, stageLabel, titleCase } from "./model";
@@ -87,8 +87,7 @@ function SlicingControls() {
 function FileSettings({ sliced }: { sliced: SlicedPrint | null }) {
   const s = sliced?.settings ?? null;
   return (
-    <Group title="Slicing">
-      <Note>These come from the G-code file. Change them in your slicer and open the file again.</Note>
+    <Group title="Slicing" hint="These settings come from the G-code file. Change them in your slicer and slice again.">
       {s === null ? null : (
         <dl className="facts" aria-label="Slicing settings from the file">
           <dt>Layer height</dt><dd>{s.layerHeight} mm</dd>

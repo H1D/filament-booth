@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { defaultDocument } from "../src/document";
 import { parseManifest, type AgxData, type RadianceFrame } from "../src/film";
 import { PhotoCancelled, PhotoDesk, photoFileName, type PhotoEngine, type PhotoProgress, type PhotoRun, type PhotoTools } from "../src/photo/photo";
+import { PhotoSession } from "../src/ui/photo-session";
 import { compileScene, type FilmSection, type Scene } from "../src/scene";
 
 const manifest = parseManifest(JSON.parse(readFileSync(new URL("../public/lut/manifest.json", import.meta.url), "utf8")));
@@ -324,6 +325,82 @@ describe("a photo that goes well", () => {
     await expect(run.result).rejects.toThrow("canvas lost");
     expect(states(seen).at(-1)).toBe("failed");
     expect(raster.renders).toBe(0);
+  });
+});
+
+describe("stalled photo preparation", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  test("a silent GPU check falls back and the next scene can use the GPU again", async () => {
+    vi.useFakeTimers();
+    const { engines: [gpu, cycles], desk } = setup(["webgpu", "cycles"]);
+    const blocked = deferred<true>();
+    vi.spyOn(gpu, "fits").mockReturnValueOnce(blocked.promise);
+    const session = new PhotoSession((id) => desk.take(scene, id!));
+    session.takeAll(["one", "two", "three"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(session.state.get().run).toMatchObject({ progress: { state: "preparing", message: expect.stringContaining("WebGPU") } });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(cycles.active).toBe(1);
+    expect(session.state.get().run).toMatchObject({ progress: { fallback: "WebGPU setup timed out after 30 seconds. Using Cycles." } });
+    expect(gpu.renders).toBe(0);
+    blocked.resolve(true);
+    cycles.complete(32);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.state.get().sceneId).toBe("two");
+    gpu.complete(32);
+    await vi.advanceTimersByTimeAsync(0);
+    gpu.complete(32);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.state.get().shots.map(s => s.photo.engine)).toEqual(["cycles", "webgpu", "webgpu"]);
+    expect(session.state.get().batchSize).toBe(0);
+    session.dispose();
+  });
+
+  test.each(["tone map", "engine"])("cancelling a stuck %s check frees the next photo immediately", async (step) => {
+    const { desk, bench, engines: [gpu] } = setup(["webgpu"]);
+    if (step === "tone map") bench.loadGate = deferred<void>();
+    else vi.spyOn(gpu, "fits").mockReturnValueOnce(deferred<true>().promise);
+    const first = desk.take(scene, "one");
+    await tick();
+    first.cancel();
+    bench.loadGate = null;
+    const second = desk.take(scene, "two");
+    await tick();
+    expect(gpu.active).toBe(1);
+    gpu.complete(32);
+    await expect(second.result).resolves.toMatchObject({ engine: "webgpu" });
+  });
+
+  test("reports a renderer that will not stop and never runs two engines together", async () => {
+    vi.useFakeTimers();
+    const { desk, engines: [gpu] } = setup(["webgpu"]);
+    gpu.holdAbort = true;
+    const first = desk.take(scene, "one");
+    await vi.advanceTimersByTimeAsync(0);
+    first.cancel();
+    const blocked = desk.take(scene, "two");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(blocked.result).rejects.toThrow("previous renderer did not stop");
+    const retry = desk.take(scene, "three");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gpu.renders).toBe(1);
+    gpu.release();
+    await vi.advanceTimersByTimeAsync(0);
+    gpu.complete(32);
+    await expect(retry.result).resolves.toMatchObject({ engine: "webgpu" });
+    expect(gpu.maxActive).toBe(1);
+  });
+
+  test("a missing colour table gives an actionable failure before rendering", async () => {
+    vi.useFakeTimers();
+    const { desk, bench, engines: [gpu] } = setup(["webgpu"]);
+    bench.loadGate = deferred<void>();
+    const run = desk.take(scene, "one");
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(gpu.renders).toBe(0);
+    await expect(run.result).rejects.toThrow(/tone map.*timed out/i);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

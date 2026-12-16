@@ -53,10 +53,44 @@ describe("jitter", () => {
 });
 
 describe("quality ladder", () => {
-  test("a slow frame drops as many levels as its overrun needs, at 0.7x a level", () => {
+  test("above 15 fps the ladder drops as many levels as the overrun needs, at 0.7x a level", () => {
     const q = new QualityState(false);
-    for (let i = 0; i < 4; i++) q.adapt(BUDGET_MS * 2);
-    expect(q.level).toBe(Math.ceil(Math.log(2) / Math.log(1 / 0.7)));
+    for (let i = 0; i < 4; i++) q.adapt(BUDGET_MS * 1.5);
+    expect(q.level).toBe(Math.ceil(Math.log(1.5) / Math.log(1 / 0.7)));
+  });
+
+  test("two recent misses of 15 fps bypass fast history, then cut passes and recover", () => {
+    const q = new QualityState(false);
+    for (let i = 0; i < 20; i++) q.adapt(16);
+    q.adapt(70);
+    expect(q.level).toBe(0);
+    q.adapt(70);
+    expect(q.setting(true)).toEqual({ renderScale: 0.5, aoScale: 0.5, lite: true });
+    q.adapt(80);
+    q.adapt(16);
+    q.adapt(80);
+    expect(q.setting(true)).toEqual({ renderScale: 0.35, aoScale: 0, lite: true });
+    const full = { renderScale: 1, aoScale: 1, lite: false };
+    expect(q.setting(false)).toEqual(full);
+    for (let i = 0; i < 300; i++) q.adapt(16);
+    expect(q.setting(true)).toEqual(full);
+  });
+
+  test("a big print starts on the lighter path without penalizing the next small part", () => {
+    const q = new QualityState(false);
+    q.startPart(11_000_000);
+    expect(q.setting(true)).toEqual({ renderScale: 0.5, aoScale: 0.5, lite: true });
+    q.adapt(90);
+    q.startPart(1000);
+    q.adapt(90);
+    expect(q.setting(true)).toEqual({ renderScale: 1, aoScale: 1, lite: false });
+  });
+
+  test("a slow device already on the lite mesh can still reduce the cost of each frame", () => {
+    const q = new QualityState(true);
+    for (let i = 0; i < 10; i++) q.adapt(100);
+    expect(q.setting(true)).toEqual({ renderScale: 0.3, aoScale: 0, lite: true });
+    expect(q.setting(false)).toEqual({ renderScale: 1, aoScale: 1, lite: false });
   });
 
   test("a hitch is not a trend: the slowest eighth is left out", () => {

@@ -164,6 +164,7 @@ export function viewportEvents(booth: Booth, ui: Ui): ViewportEvents {
       booth.update(focusAt([m(point[0]), m(point[1]), m(point[2])]));
       ui.setFocusTool(false);
     },
+    onPreviewPending: (pending) => { ui.setPreviewPending(pending); },
     onStatus: (text) => { ui.setViewportStatus(text); },
   };
 }

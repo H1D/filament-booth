@@ -16,6 +16,7 @@ import { BVH_NODE_WORDS, buildBvhSync } from "./webgpu-bvh";
 import { buildBvhParallel } from "./webgpu-bvh-parallel";
 import { PATH_TRACE_WGSL, RESOLVE_WGSL } from "./webgpu-shader";
 import { measureStage } from "../timing";
+import { SetupTimeout } from "./setup";
 import { GpuKeeper } from "./webgpu-runtime";
 import { SceneCache, untilCancelled, type WorldData } from "./webgpu-scene-cache";
 import { buildBlackmanHarrisCdf, buildHdrCdf, GGX_TABLE_FLOATS, packGgxTables, type HdrImportanceData } from "./webgpu-tables";
@@ -464,23 +465,24 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
 
   return {
     id: "webgpu",
-    fits: async (scene) => {
+    fits: async (scene, signal) => {
       if (switchedOff()) return { reason: "switched off by ?no-webgpu" };
       if (typeof navigator === "undefined" || !("gpu" in navigator)) {
         return { reason: "no WebGPU in this browser" };
       }
       const hold = keeper.take();
+      const wait = <T>(work: Promise<T>) => signal ? untilCancelled(work, signal) : work;
       try {
         // The BVH needs only the CPU and the hidden faces: it starts now, while the device and pipelines come up,
         // unless the adapter's limits already say the scene cannot fit (the device gets those limits in full).
-        const adapter = await getAdapter();
+        const adapter = await wait(getAdapter());
         const allTris = scene.part ? scene.part.mesh.index.length / 3 : 0;
         if (scene.part && !tooBig(scene, allTris, adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize)) void cache.startEarly(scene.part.mesh, maxLeafOf(adapter));
         const tFits = performance.now();
-        const [rt] = await Promise.all([
+        const [rt] = await wait(Promise.all([
           getRuntime().finally(() => { measureStage("fits-device", tFits); }),
           scene.part ? hiddenFacesSettled(scene.part.mesh).finally(() => { measureStage("fits-hidden", tFits); }) : null,
-        ]);
+        ]));
         if (tooBig(scene, scene.part ? visibleTriangles(scene.part.mesh) : 0, rt.maxBindingBytes, rt.maxBufferBytes)) {
           return { reason: `scene exceeds GPU buffer limit (${(rt.maxBindingBytes / 1048576).toFixed(0)} MiB)` };
         }
@@ -488,6 +490,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       } catch (error) {
         // No device here: the BVH begun for it would only take the CPU from the fallback engine.
         if (cache.rendering === 0) cache.stopEarly(undefined);
+        if (error instanceof SetupTimeout) throw error;
         return { reason: error instanceof Error ? error.message : String(error) };
       } finally {
         // What fits started (the early BVH, the device) goes on the clock now: the desk may never call the render,
@@ -527,8 +530,8 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       const hold = keeper.take();
       let rt: GpuRuntime;
       try {
-        rt = await getRuntime();
-        if (scene.part) await hiddenFacesSettled(scene.part.mesh);
+        rt = await untilCancelled(getRuntime(), signal);
+        if (scene.part) await untilCancelled(hiddenFacesSettled(scene.part.mesh), signal);
         measureStage("gpu-ready", tStart);
         if (signal.aborted && signal.reason !== "finish") throw signal.reason;
         // Another part's head start stops; this part's goes on, and nothing is evicted under the render.
@@ -857,7 +860,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
             if (signal.aborted && signal.reason === "finish") break;
           }
           // The final resolve below reuses the readback buffer, so a refining pass still in flight lands first.
-          await (preview ?? Promise.resolve());
+          if (preview) await untilCancelled(preview, signal);
         } finally {
           previewClosed = true;
         }
@@ -865,12 +868,12 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         const samplingMs = performance.now() - tSample0;
         measureStage("sampling", tSample0);
         const tRead0 = performance.now();
-        const guides = await resolveAndRead(Math.max(1, doneSamples), true);
+        const guides = await untilCancelled(resolveAndRead(Math.max(1, doneSamples), true), signal);
         const readbackMs = performance.now() - tRead0;
         measureStage("readback", tRead0);
 
         scopesOpen = false;
-        const [validation, oom] = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
+        const [validation, oom] = await untilCancelled(Promise.all([device.popErrorScope(), device.popErrorScope()]), signal);
         const gpuErr = validation ?? oom;
         if (gpuErr) throw new Error(`WebGPU error: ${gpuErr.message}`);
 
@@ -887,7 +890,10 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
       } catch (error) {
         if (scopesOpen) {
           scopesOpen = false;
-          await Promise.all([device.popErrorScope().catch(() => null), device.popErrorScope().catch(() => null)]);
+          // Both pops close their scopes now. A failed or cancelled render must not hold
+          // the next photo hostage waiting for diagnostics from an unresponsive device.
+          void device.popErrorScope().catch(() => null);
+          void device.popErrorScope().catch(() => null);
         }
         throw error;
       } finally {

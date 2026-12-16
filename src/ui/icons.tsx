@@ -5,6 +5,23 @@
 import type { ReactNode } from "react";
 
 const PATHS = {
+  info: (
+    <>
+      <circle cx="8" cy="8" r="6.35" strokeWidth="1.3" />
+      <circle cx="8" cy="5" r="1" stroke="none" fill="currentColor" />
+      <path d="M8 7.7V11" strokeWidth="1.6" />
+    </>
+  ),
+  look: <><path d="M8 1.6a6.4 6.4 0 1 0 0 12.8c1.8 0 2.2-1.3 1.5-2.4s0-2.2 1.1-2.2h1.1c4.7 0 3-8.2-3.7-8.2Z" />
+    <path strokeWidth="2" d="M4.6 8.6h.01M6 5.4h.01M9.6 4.9h.01M12 7h.01" /></>,
+  photo: <><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" /><circle cx="5.5" cy="6" r="1.1" /><path d="m3 13 3.1-3.1 1.7 1.5 3.4-4L14.5 11" /></>,
+  filament: <><circle cx="7.5" cy="7.5" r="5.8" /><circle cx="7.5" cy="7.5" r="2" /><path d="M7.5 13.3h7M4 7.5A3.5 3.5 0 0 1 7.5 4" /></>,
+  lights: <><circle cx="8" cy="8" r="3" /><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1m8 8 1 1M3 13l1-1m8-8 1-1" /></>,
+  world: <><circle cx="8" cy="8" r="6.3" /><ellipse cx="8" cy="8" rx="2.7" ry="6.3" /><path d="M2 8h12" /></>,
+  props: <><path d="m8 1.5 6 3.3v6.4l-6 3.3-6-3.3V4.8Z" /><path d="m2 4.8 6 3.4 6-3.4M8 8.2v6" /></>,
+  part: <path d="m8 1.5 6.5 3.3L8 8 1.5 4.8ZM1.5 8 8 11.3 14.5 8m-13 3.2L8 14.5l6.5-3.3" />,
+  setup: <path d="M2 4h3m3 0h6M2 8h7m3 0h2M2 12h1m3 0h8M6.5 2.5v3M10.5 6.5v3M4.5 10.5v3" />,
+  agent: <><rect x="2" y="4.5" width="12" height="9" rx="2.5" /><path d="M8 4.5v-3M5.5 8v1.5m5-1.5v1.5M1 8v2m14-2v2" /></>,
   chevron: <path d="M6 3.5 10.5 8 6 12.5" />,
   back: <path d="M10 3.5 5.5 8l4.5 4.5" />,
   check: <path d="M3 8.5 6.5 12 13 4.5" />,

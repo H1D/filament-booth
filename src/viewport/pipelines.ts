@@ -28,6 +28,8 @@ export class Pipelines {
   readonly ao: GTAONode;
   readonly #renderer: WebGPURenderer;
   readonly #moving: RenderPipeline;
+  readonly #scene: Scene;
+  readonly #camera: PerspectiveCamera;
   readonly #sample: RenderPipeline;
   readonly #show: RenderPipeline;
   /** Moving frames: one TRAA frame at the quality level's size, linear-filtered when shown larger. */
@@ -35,6 +37,8 @@ export class Pipelines {
 
   constructor(renderer: WebGPURenderer, scene: Scene, camera: PerspectiveCamera) {
     this.#renderer = renderer;
+    this.#scene = scene;
+    this.#camera = camera;
     const prePass = pass(scene, camera);
     prePass.transparent = false;
     prePass.setMRT(mrt({ output: packNormalToRGB(normalView), velocity }));
@@ -57,12 +61,13 @@ export class Pipelines {
     this.#show.outputColorTransform = false;
   }
 
-  /** One TRAA frame, shown. */
-  moving(width: number, height: number): void {
+  /** Under load, skip the prepass and postprocessing but keep the same lighting, crop and film. */
+  moving(width: number, height: number, singlePass: boolean): void {
     const r = this.#renderer;
     this.#movingTarget.setSize(width, height);
     r.setRenderTarget(this.#movingTarget);
-    this.#moving.render();
+    if (singlePass) r.render(this.#scene, this.#camera);
+    else this.#moving.render();
     r.setRenderTarget(null);
     this.display.show(this.#movingTarget.texture, 1, width, height);
     this.#show.render();

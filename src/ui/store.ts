@@ -38,6 +38,8 @@ export interface UiState {
   readonly focusTool: boolean;
   /** Frame rate, quality level and refining, as the viewport reports it. */
   readonly viewportStatus: string;
+  /** A new mesh is loaded but the preview has yet to draw it. */
+  readonly previewPending: boolean;
   /** The last edit the document refused, or a failure outside the document. Cleared by the next edit that lands. */
   readonly notice: string | null;
   /** The error state the user dismissed, compared by identity so the next error shows again. */
@@ -67,7 +69,7 @@ export interface Toast {
 
 export class Ui {
   readonly state = new Store<UiState>({
-    focusTool: false, viewportStatus: "", notice: null, dismissedPrint: null, showAgent: false, missingPart: null, toast: null,
+    focusTool: false, viewportStatus: "", previewPending: false, notice: null, dismissedPrint: null, showAgent: false, missingPart: null, toast: null,
   });
   #toasts = 0;
 
@@ -76,6 +78,7 @@ export class Ui {
   }
 
   setFocusTool(active: boolean): void { this.#patch({ focusTool: active }); }
+  setPreviewPending(pending: boolean): void { this.#patch({ previewPending: pending }); }
   setViewportStatus(text: string): void { this.#patch({ viewportStatus: text }); }
   setNotice(text: string | null): void { this.#patch({ notice: text }); }
   dismissPrintError(print: PrintState): void { this.#patch({ dismissedPrint: print }); }

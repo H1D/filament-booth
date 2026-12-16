@@ -94,18 +94,22 @@ export function fromBin(buf: ArrayBuffer): BinPrint {
 }
 
 /**
- * Lite mesh input: drops the points (mostly fine arc steps) where the path
- * bends under 15 degrees, strays under 20 um from the chord and the width
- * changes by at most 20 um. Keeps every run end, so about half the points stay.
+ * Moving preview only. Thin fine arcs more on large prints: even a lite
+ * ring costs 12 triangles per step before corners and end caps. Starting
+ * around 1.5M such triangles, relax the 20 µm chord tolerance up to 100 µm
+ * and the turn limit from 15° to 30°. Keep run ends, corners and width changes.
  */
 export function thin(cl: Centreline): Centreline {
   const { n, p, wq, fl } = cl, idx: number[] = [];
+  const scale = Math.min(5, Math.max(1, n / 125_000));
+  const chord = 20e-6 * scale;
+  const maxTurn = Math.min(30, 15 * Math.sqrt(scale)) * Math.PI / 180;
   for (let i = 0, turn = 0, len = 0, last = 0; i < n; i++) {
     if (i > 0 && i < n - 1 && !(fl[i] & 1) && !(fl[i + 1] & 1)) {
       const ax = p[2 * i] - p[2 * i - 2], ay = p[2 * i + 1] - p[2 * i - 1], bx = p[2 * i + 2] - p[2 * i], by = p[2 * i + 3] - p[2 * i + 1];
       len += Math.hypot(ax, ay);
       turn += Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by));
-      if (turn < 15 * Math.PI / 180 && turn * (len + Math.hypot(bx, by)) / 8 < 20e-6 && Math.abs(wq[i] - wq[last]) <= 4) continue;
+      if (turn < maxTurn && turn * (len + Math.hypot(bx, by)) / 8 < chord && Math.abs(wq[i] - wq[last]) <= 4) continue;
     }
     idx.push(i); turn = len = 0; last = i;
   }

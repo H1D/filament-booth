@@ -118,6 +118,8 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
     }, 600);
   };
   const noPart = print.status === "empty" || (print.status === "error" && print.loaded === null);
+  const opening = orca !== null && !hasPart && loading !== null;
+  const drawing = orca !== null && state.previewPending && loading === null;
   const reopenLast = () => { if (lastPart !== null) void booth.open(lastPart); };
 
   return (
@@ -137,7 +139,10 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
           if (file !== undefined) void booth.open(file);
         }} />
 
-      {noPart && orca !== null ? <OrcaEmpty phase={orca.phase} message={orca.message} /> : null}
+      {orca !== null && (noPart || opening || drawing) ? (
+        <OrcaEmpty phase={orca.phase} message={orca.message} name={orca.name}
+          stage={opening ? stageLabel(loading.stage) : drawing ? "Drawing the preview" : null} />
+      ) : null}
       {noPart && orca === null ? (
         <div className="empty">
           <div className="empty-card">
@@ -161,8 +166,8 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
       ) : null}
 
       <div className="overlays">
-        {orca !== null && !noPart ? <OrcaBanner phase={orca.phase} name={orca.name} message={orca.message} /> : null}
-        {loading !== null ? (
+        {orca !== null && hasPart && !drawing && loading === null ? <OrcaBanner phase={orca.phase} name={orca.name} message={orca.message} /> : null}
+        {loading !== null && !opening ? (
           <div className="pill" role="status">
             <span className="busy-bar" aria-hidden="true" />
             <span>{sourceName(loading.source)}: {scene.part !== null && loading.stage === "slicing" ? "re-slicing" : stageLabel(loading.stage).toLowerCase()}</span>
@@ -249,15 +254,20 @@ export function Stage({ canvas }: { canvas: HTMLCanvasElement }) {
 }
 
 /** In OrcaSlicer, before a slice is open: what to do there, or what is on its way. */
-function OrcaEmpty({ phase, message }: { phase: OrcaPhase; message: string | null }) {
-  const busy = phase === "connecting" || phase === "slicing" || phase === "receiving";
+function OrcaEmpty({ phase, message, name, stage }: {
+  phase: OrcaPhase; message: string | null; name: string | null; stage: string | null;
+}) {
+  const title = stage ?? (phase === "connecting" ? "Connecting to OrcaSlicer"
+    : phase === "slicing" ? "OrcaSlicer is slicing the plate" : phase === "receiving" ? "Receiving G-code" : null);
+  const busy = title !== null;
   return (
     <div className="empty orca-empty">
       <div className="empty-card" role="status">
         <span className="empty-mark"><Icon name={busy ? "sample" : "camera"} /></span>
         {busy ? <>
-          <h2>{phase === "slicing" ? "OrcaSlicer is slicing the plate" : phase === "receiving" ? "Opening the slice" : "Connecting to OrcaSlicer"}</h2>
-          <p><span className="busy-bar" aria-hidden="true" /> The plate opens here when it is sliced, in your filament's colour.</p>
+          <h2>{title}</h2>
+          {name === null ? null : <p>{name}</p>}
+          <span className="busy-bar" aria-hidden="true" />
         </> : <>
           <h2>Slice the plate to photograph it</h2>
           {phase === "failed" && message !== null ? <p>The last slice could not be opened: {sentence(message)}</p> : null}

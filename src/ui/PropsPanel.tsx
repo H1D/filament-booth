@@ -4,6 +4,7 @@ import { PROP_DEFAULTS, addProp, patchProp, removeProp } from "../edits";
 import { hexToLinear, linearToHex } from "./color";
 import { ColorField, Fold, Group, Note, Scope, Slider, Switch } from "./controls";
 import { describeError, useDoc, useEdit, useHost } from "./hooks";
+import { Hint } from "./Hint";
 import { Icon } from "./icons";
 import { linear, type Mapping } from "./mappings";
 import { Disclosure } from "./disclosure";
@@ -99,9 +100,7 @@ export function PropsPanel() {
 
   return (
     <>
-      {doc.props.length === 0 ? (
-        <p className="note">Nothing stands beside the part. Add a wall, a box or a stand-in to see how the part sits next to it.</p>
-      ) : (
+      {doc.props.length === 0 ? null : (
         <ul className="lights" aria-label="Props">
           {doc.props.map((prop) => (
             <li key={prop.id}>
@@ -114,6 +113,7 @@ export function PropsPanel() {
         <button type="button" className="btn add-prop" popoverTarget={menuId} popoverTargetAction="toggle">
           <Icon name="plus" />Add prop
         </button>
+        <Hint label="Props" text="Add a wall, a box or a stand-in to see how the part sits next to it." />
         <input ref={picker} type="file" accept=".stl" hidden aria-label="Choose an STL for a prop"
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -244,6 +244,6 @@ function Axes<T extends number>({ title, bare, scope, values, mapping, unit, res
         onChange(next);
       }} />
   ));
-  const scoped = <Scope name={`${scope}: ${title}`}>{sliders}{hint === undefined ? null : <p className="hint">{hint}</p>}</Scope>;
-  return bare ? scoped : <Group title={title}>{scoped}</Group>;
+  const scoped = <Scope name={`${scope}: ${title}`}>{sliders}</Scope>;
+  return bare ? scoped : <Group title={title} hint={hint}>{scoped}</Group>;
 }

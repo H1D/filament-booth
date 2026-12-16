@@ -10,12 +10,11 @@
  * the scope it sits in (a light's name), so five lights do not all announce
  * "Elevation".
  *
- * A hint is a line of text under the control, never a hover tooltip: a touch
- * screen has no hover and a keyboard user never sees one. It is the control's
- * accessible description too.
+ * Hints stay linked to the controls as accessible descriptions.
  */
 import { createContext, use, useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { HostContext, SceneKeyContext } from "./hooks";
+import { Hint } from "./Hint";
 import { Icon } from "./icons";
 import { colourHex } from "./color";
 import { useFeedback, type SetFeedback } from "./feedback";
@@ -41,13 +40,6 @@ function useName(label: string): string {
 function useContinuous(): (run: () => void) => void {
   const host = use(HostContext);
   return host === null ? (run) => { run(); } : (run) => { host.booth.continuous(run); };
-}
-
-// ---- hint ---------------------------------------------------------------------
-
-/** The hint under a control, or nothing. Its id goes on the control's aria-describedby. */
-function Hint({ id, text }: { id: string; text: string | undefined }) {
-  return text === undefined ? null : <p className="hint" id={id}>{text}</p>;
 }
 
 /** An alert is announced when it appears, so it is rendered only while there is something to say. */
@@ -178,7 +170,10 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
 
   return (
     <div className="slider" data-changed={changed || undefined}>
-      <label className="slider-label" htmlFor={id}>{label}</label>
+      <span className="control-label">
+        <label className="slider-label" htmlFor={id}>{label}</label>
+        <Hint id={`${id}-hint`} label={name} text={hint} />
+      </span>
       <input
         id={id} type="range" className="range" aria-label={name} aria-valuetext={spoken} aria-describedby={described} disabled={disabled}
         min={range.min} max={range.max} step={range.step} value={pos}
@@ -209,7 +204,6 @@ export function Slider({ label, value, onChange, mapping, unit, prefix, defaultV
           <Icon name="reset" />
         </button>
       ) : <span className="slider-reset" aria-hidden="true" />}
-      <Hint id={hintId} text={hint} />
       <Feedback id={feedbackId} text={feedback} />
     </div>
   );
@@ -236,7 +230,7 @@ export function Switch({ label, checked, onChange, hint, disabled, bare, states 
       {bare ? null : <span className="switch-label" aria-hidden={states === undefined ? undefined : true}>{states === undefined ? label : checked ? states[0] : states[1]}</span>}
     </label>
   );
-  return hint === undefined ? control : <div className="switch-row">{control}<Hint id={hintId} text={hint} /></div>;
+  return hint === undefined ? control : <div className="switch-row">{control}<Hint id={hintId} label={name} text={hint} /></div>;
 }
 
 /** A choice: its value, its words, and optionally what a chip shows for it (a swatch and the words). */
@@ -249,7 +243,10 @@ export function Select<T extends string>({ label, value, options, onChange, hint
   const name = useName(label);
   return (
     <div className="row">
-      <label className="row-label" htmlFor={id}>{label}</label>
+      <span className="control-label">
+        <label className="row-label" htmlFor={id}>{label}</label>
+        <Hint id={`${id}-hint`} label={name} text={hint} />
+      </span>
       <select id={id} aria-label={name} value={value} disabled={disabled} aria-describedby={hint === undefined ? undefined : `${id}-hint`}
         onChange={(e) => {
           const picked = options.find((o) => o.value === e.target.value);
@@ -258,7 +255,6 @@ export function Select<T extends string>({ label, value, options, onChange, hint
         {value === "" ? <option value="" disabled>Custom</option> : null}
         {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
-      <Hint id={`${id}-hint`} text={hint} />
     </div>
   );
 }
@@ -273,7 +269,9 @@ export function Segmented<T extends string>({ label, value, options, onChange, m
   const name = useName(label);
   return (
     <fieldset className="segmented" aria-label={name} aria-describedby={hint === undefined ? undefined : `${group}-hint`}>
-      <legend className={hideLabel ? "sr-only" : "row-label"}>{label}</legend>
+      <legend className={hideLabel ? "sr-only" : "row-label"}>
+        {label}{hideLabel ? null : <Hint id={`${group}-hint`} label={name} text={hint} />}
+      </legend>
       <div className="chips">
         {options.map((o) => (
           <label key={o.value} className="chip" data-marked={marked === o.value || undefined}>
@@ -282,7 +280,7 @@ export function Segmented<T extends string>({ label, value, options, onChange, m
           </label>
         ))}
       </div>
-      <Hint id={`${group}-hint`} text={hint} />
+      {hideLabel ? <Hint id={`${group}-hint`} label={name} text={hint} /> : null}
     </fieldset>
   );
 }
@@ -321,7 +319,10 @@ export function ColorField({ label, value, onChange, hint }: {
   const described = [hint === undefined ? null : `${id}-hint`, feedback === null ? null : `${id}-feedback`].filter(Boolean).join(" ") || undefined;
   return (
     <div className="row">
-      <label className="row-label" htmlFor={id}>{label}</label>
+      <span className="control-label">
+        <label className="row-label" htmlFor={id}>{label}</label>
+        <Hint id={`${id}-hint`} label={name} text={hint} />
+      </span>
       <span className="color">
         <input id={id} type="color" aria-label={name} aria-describedby={described} value={value}
           onChange={(e) => {
@@ -342,7 +343,6 @@ export function ColorField({ label, value, onChange, hint }: {
             else if (e.key === "Escape") { if (draft !== null) e.preventDefault(); setDraft(null); setFeedback(null); }
           }} />
       </span>
-      <Hint id={`${id}-hint`} text={hint} />
       <Feedback id={`${id}-feedback`} text={feedback} />
     </div>
   );
@@ -351,10 +351,10 @@ export function ColorField({ label, value, onChange, hint }: {
 // ---- layout ---------------------------------------------------------------------
 
 /** A group of related controls under a small heading. */
-export function Group({ title, children }: { title?: string; children: ReactNode }) {
+export function Group({ title, children, hint }: { title?: string; hint?: string; children: ReactNode }) {
   return (
     <div className="group" role="group" aria-label={title}>
-      {title === undefined ? null : <h3 className="subhead">{title}</h3>}
+      {title === undefined ? null : <h3 className="subhead">{title}<Hint label={title} text={hint} /></h3>}
       {children}
     </div>
   );

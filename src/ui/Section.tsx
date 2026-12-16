@@ -27,7 +27,7 @@ export function Section({ id, open, children }: { id: SectionId; open?: boolean;
     <Disclosure className="section" open={open} heading="h2" bodyClassName="section-body"
       attrs={{ "data-section": id, "data-modified": modified || undefined }}
       head={<>
-        <span className="section-title">{title}</span>
+        <span className="section-title"><Icon name={id} />{title}</span>
         {modified ? <span className="mod"><span className="sr-only">changed</span></span> : null}
       </>}
       tools={modified && reset !== null ? (

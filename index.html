@@ -10,7 +10,25 @@
     <title>Filament booth</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Orca's webview can spend seconds loading the bundle and starting the GPU. React replaces this on commit. -->
+    <style>
+      #orca-start:not([hidden]) {
+        position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px;
+        background: #0e1114; color: #e5e9ec; font: 15px system-ui;
+      }
+      #orca-start::before {
+        content: ""; width: 30px; height: 30px; border: 3px solid #373b40; border-top-color: #ffb452;
+        border-radius: 50%; animation: boot-spin 0.9s linear infinite;
+      }
+      @keyframes boot-spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { #orca-start::before { animation: none; } }
+    </style>
+    <div id="root"><div id="orca-start" role="status" hidden>Opening Filament booth…</div></div>
+    <script>
+      if (new URLSearchParams(location.search).get("orca") === "1" || window.orca) {
+        document.getElementById("orca-start").hidden = false;
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

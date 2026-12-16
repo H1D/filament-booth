@@ -147,11 +147,9 @@ export class Stage {
   }
 
   /** The lite mesh for this frame only; the caller puts the full one back with `useLite(false)`. */
-  useLite(on: boolean): boolean {
+  useLite(on: boolean): void {
     const g = on && this.#lite ? this.#lite.geometry : this.#full?.geometry;
-    if (!g || g === this.#part.geometry) return false;
-    this.#part.geometry = g;
-    return true;
+    if (g) this.#part.geometry = g;
   }
 
   get liteAvailable(): boolean {

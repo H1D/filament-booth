@@ -181,7 +181,8 @@ const grids = new Map<string, Promise<Uint8Array>>();
 function once<T>(cache: Map<string, Promise<T>>, url: string, read: (response: Response) => Promise<T>): Promise<T> {
   const known = cache.get(url);
   if (known) return known;
-  const pending = fetch(url)
+  // A stalled response must leave the cache too, so another press can fetch a fresh copy.
+  const pending = fetch(url, { signal: AbortSignal.timeout(30_000) })
     .then((response) => {
       if (!response.ok) throw new Error(`${url}: ${response.status}`);
       return read(response);

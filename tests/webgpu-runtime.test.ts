@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { GpuKeeper, type AdapterLike, type DeviceLike } from "../src/photo/webgpu-runtime";
 
 interface FakeAdapter extends AdapterLike { readonly id: number }
@@ -7,7 +7,7 @@ interface FakeRuntime { readonly device: FakeDevice }
 
 const tick = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
-function setup(options: { failBuild?: () => boolean; adapterWait?: (n: number) => Promise<void>; buildGate?: () => Promise<void> } = {}) {
+function setup(options: { failBuild?: () => boolean; deviceWait?: () => Promise<void>; adapterWait?: (n: number) => Promise<void>; buildGate?: () => Promise<void> } = {}) {
   let clock = 1_000;
   let adapters = 0, devices = 0;
   const made: FakeDevice[] = [];
@@ -24,6 +24,7 @@ function setup(options: { failBuild?: () => boolean; adapterWait?: (n: number) =
       // As a real device does, a destroyed one reports lost.
       const d: FakeDevice = { id: ++devices, destroyed: false, lost: lostPromise, destroy() { d.destroyed = true; lose(); }, lose };
       made.push(d);
+      if (options.deviceWait) await options.deviceWait();
       return d;
     },
     build: async (device) => {
@@ -39,6 +40,48 @@ function setup(options: { failBuild?: () => boolean; adapterWait?: (n: number) =
 }
 
 describe("GpuKeeper", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  test("a stalled pipeline frees the device and the next press gets a fresh runtime", async () => {
+    vi.useFakeTimers();
+    let stuck = true;
+    const { keeper, made } = setup({ buildGate: () => stuck ? new Promise(() => {}) : Promise.resolve() });
+    const check = expect(keeper.runtime()).rejects.toThrow(/pipeline compilation timed out/);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await check;
+    expect(made[0].destroyed).toBe(true);
+    expect(keeper.started).toBe(false);
+    stuck = false;
+    expect((await keeper.runtime()).device).toBe(made[1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("a device arriving after timeout is destroyed without losing its replacement", async () => {
+    vi.useFakeTimers();
+    let release = () => {};
+    const late = new Promise<void>((resolve) => { release = resolve; });
+    let requests = 0;
+    const { keeper, made } = setup({ deviceWait: () => ++requests === 1 ? late : Promise.resolve() });
+    const check = expect(keeper.runtime()).rejects.toThrow(/device request timed out/);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await check;
+    const replacement = await keeper.runtime();
+    release();
+    await tick();
+    expect(made[0].destroyed).toBe(true);
+    expect(replacement.device.destroyed).toBe(false);
+    expect(await keeper.runtime()).toBe(replacement);
+  });
+
+  test("an adapter that never answered is forgotten on timeout", async () => {
+    vi.useFakeTimers();
+    const { keeper } = setup({ adapterWait: (n) => n === 1 ? new Promise(() => {}) : Promise.resolve() });
+    const check = expect(keeper.adapter()).rejects.toThrow(/adapter request timed out/);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await check;
+    expect((await keeper.adapter()).id).toBe(2);
+  });
+
   test("one runtime at a time, each from a fresh adapter", async () => {
     const { keeper, made, adapterCount } = setup();
     await keeper.adapter();
@@ -47,6 +90,7 @@ describe("GpuKeeper", () => {
     expect(a).toBe(b);
     expect(made.length).toBe(1);
     // The adapter asked for before the runtime is not the one the runtime used.
+    expect((await keeper.adapter()).id).toBe(2);
     expect(adapterCount()).toBe(2);
   });
 

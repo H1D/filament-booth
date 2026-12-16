@@ -112,6 +112,7 @@ export function PhotoCard() {
       ) : progress !== null ? (
         <div className="photo-body">
           <Refining image={progress.state === "rendering" ? progress.image : null} />
+          {progress.state === "rendering" && progress.fallback ? <p className="readout" role="status">{progress.fallback}</p> : null}
           <progress aria-label="Photo progress" max={1} value={fraction ?? undefined} />
           <p className="readout">
             {progress.state === "preparing" ? progress.message

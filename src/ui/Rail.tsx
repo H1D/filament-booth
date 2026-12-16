@@ -53,7 +53,7 @@ const ORCA_JUMPS = JUMPS.filter((id) => id !== "setup" && id !== "agent");
 function firstControl(id: SectionId): HTMLElement | null {
   const section = document.querySelector(`[data-section="${id}"]`);
   const body = section?.querySelector<HTMLElement>(".section-body");
-  const first = body?.querySelector<HTMLElement>("input:not([type=hidden]):not(:disabled), select:not(:disabled), button:not(:disabled), summary, textarea") ?? null;
+  const first = body?.querySelector<HTMLElement>("input:not([type=hidden]):not(:disabled), select:not(:disabled), button:not(:disabled):not(.help-button), summary, textarea") ?? null;
   // A row of choices is entered at the one chosen, as Tab enters it.
   const inBody = first instanceof HTMLInputElement && first.type === "radio"
     ? body?.querySelector<HTMLElement>(`input[type=radio][name="${CSS.escape(first.name)}"]:checked`) ?? first

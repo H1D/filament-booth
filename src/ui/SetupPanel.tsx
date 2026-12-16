@@ -4,6 +4,7 @@ import { framePart } from "../scene";
 import { downloadAs } from "./download";
 import { restoreOf } from "./model";
 import { describeError, useEdit, useHost } from "./hooks";
+import { Hint } from "./Hint";
 import { Icon } from "./icons";
 
 const SETUP_FILE = "booth-setup.json";
@@ -56,8 +57,8 @@ export function SetupPanel() {
             e.target.value = "";
             if (file !== undefined) void importFile(file);
           }} />
+        <Hint label="Setup" text="Settings save in this browser as you go. Copy link shares every setting. On another machine, open the same model file to use them." />
       </div>
-      <p className="hint">Settings save in this browser as you go. Copy link, in the top bar, copies a link with every setting; whoever opens it on another machine drops the same model file in.</p>
       <div className="actions">
         <button type="button" className="btn danger reset-all" aria-haspopup="dialog"
           onClick={() => { confirm.current?.showModal(); keep.current?.focus(); }}>

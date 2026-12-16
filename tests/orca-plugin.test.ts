@@ -36,6 +36,7 @@ describe.skipIf(!python)("Filament booth plugin in OrcaSlicer", () => {
   test("is a Photo tab with an icon, which opens the booth (or a local one, never another scheme)", () => {
     expect(run.name).toBe("Photo");
     expect(run.icon).toEqual({ in_storage: true, svg: true });
+    expect(run.ui).toContain('role="status">Opening Filament booth');
     expect(run.ui).toContain('location.replace("https://booth.artems.net/?orca=1")');
     expect(run.ui_dev).toContain('location.replace("http://127.0.0.1:5173/?orca=1")');
     expect(run.ui_bad).toContain('location.replace("https://booth.artems.net/?orca=1")');
