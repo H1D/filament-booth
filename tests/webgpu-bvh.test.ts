@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { buildBvhSync, buildSubtree, buildSubtreeFrom, fillTriBoundsRange, intersectBvhCpu, stitchedCount, stitchSubtree, type BvhData } from "../src/photo/webgpu-bvh";
+import { binPlan, buildBvhSync, buildSubtree, buildSubtreeFrom, chooseSplit, fillTriBoundsRange, intersectBvhCpu, mergeBins, mergeBounds, stitchedCount, stitchSubtree, type Bins, type BvhData, type SubtreePiece } from "../src/photo/webgpu-bvh";
 import { buildBvhParallel, buildBvhSplitSync } from "../src/photo/webgpu-bvh-parallel";
+import { createWasmBvhRunner, planWasmLayout, supportsBvhWasm, WASM_MAX_PAGES, workerRegion } from "../src/photo/webgpu-bvh-wasm";
 import { referenceBvhParallel, referenceBvhSync } from "./support/bvh-reference";
 import { primitiveGeometry } from "../src/scene";
 import { beadMesh } from "../tools/parity/fixtures";
@@ -271,4 +274,237 @@ describe("the parallel build's workers", () => {
       vi.unstubAllGlobals();
     }
   }, 20_000);
+});
+
+describe("webgpu-bvh WASM SIMD128 kernel", () => {
+  const wasmPath = resolve(import.meta.dirname, "../public/bvh/bvh-simd.wasm");
+  const wasmModule = new WebAssembly.Module(readFileSync(wasmPath));
+
+  test("supportsBvhWasm detects SIMD128 and planWasmLayout enforces the 2 GiB ceiling", () => {
+    expect(supportsBvhWasm()).toBe(true);
+    const ok = planWasmLayout(100_000 * 12, 200_000 * 12, 200_000, 8, 16_384);
+    expect(ok).not.toBeNull();
+    expect(ok!.pages).toBeLessThanOrEqual(WASM_MAX_PAGES);
+    // 50M triangles clearly exceeds 2 GiB linear memory -> clean null fallback.
+    expect(planWasmLayout(50_000_000 * 12, 50_000_000 * 12, 50_000_000, 15, 500_000)).toBeNull();
+  });
+
+  const bead = beadMesh({
+    layers: 10, perimeters: 3, segments: 64, ringVerts: 8,
+    halfSizeM: [0.012, 0.008], layerHeightM: 0.0002, beadWidthM: 0.00045,
+  });
+  const meshes = [
+    ["cube", primitiveGeometry("cube", 1).positions, primitiveGeometry("cube", 1).index],
+    ["sphere", primitiveGeometry("sphere", 24).positions, primitiveGeometry("sphere", 24).index],
+    ["bead", bead.position, bead.index],
+    ["soup", awkwardSoup(20_000, 3).positions, awkwardSoup(20_000, 3).indices],
+  ] as const;
+
+  test.each(meshes)("matches referenceBvhSync byte for byte via WASM runner: %s", (_name, positions, indices) => {
+    const ntris = indices.length / 3;
+    const layout = planWasmLayout(positions.byteLength, indices.byteLength, ntris, 2, Math.max(ntris + 16, 16_384))!;
+    const memory = new WebAssembly.Memory({ initial: layout.pages, maximum: layout.pages, shared: true });
+    new Float32Array(memory.buffer, layout.posOff, positions.length).set(positions);
+    new Uint32Array(memory.buffer, layout.idxOff, indices.length).set(indices);
+
+    // Two distinct worker instances sharing one WebAssembly.Memory, with distinct stacks.
+    const r0 = workerRegion(layout, 0);
+    const r1 = workerRegion(layout, 1);
+    const mk = (r: ReturnType<typeof workerRegion>) => createWasmBvhRunner({
+      type: "wasm-init", module: wasmModule, memory,
+      stackTop: r.stackTop, scratchOff: r.scratchOff, holesOff: r.holesOff, holesCap: layout.holesCap,
+      nodesOff: r.nodesOff, nodesCap: layout.nodesCap,
+      posOff: layout.posOff, idxOff: layout.idxOff, sortedOff: layout.sortedOff, orderOff: layout.orderOff, outOff: layout.outOff, ntris,
+    });
+    const run0 = mk(r0);
+    const run1 = mk(r1);
+
+    const midFill = ntris >>> 1;
+    run0({ type: "wasm-fill", start: 0, end: midFill });
+    run1({ type: "wasm-fill", start: midFill, end: ntris });
+
+    const b0 = run0({ type: "wasm-bounds", start: 0, end: midFill }).result as number[];
+    const b1 = run1({ type: "wasm-bounds", start: midFill, end: ntris }).result as number[];
+    mergeBounds(b0, b1);
+
+    // Exercise centroid + bins + partition/split kernels too, then build whole tree with holes on worker 0 and fill holes on worker 1.
+    const c0 = run0({ type: "wasm-centroid", start: 0, end: midFill }).result as number[];
+    const c1 = run1({ type: "wasm-centroid", start: midFill, end: ntris }).result as number[];
+    mergeBounds(c0, c1);
+    const plan = binPlan(c0);
+    const bins0 = run0({ type: "wasm-bins", start: 0, end: midFill, plan }).result as Bins;
+    const bins1 = run1({ type: "wasm-bins", start: midFill, end: ntris, plan }).result as Bins;
+    mergeBins(bins0, bins1);
+    expect(chooseSplit(c0, bins0)).toBeDefined();
+
+    const holeBelow = ntris > 500 ? 300 : 0;
+    const piece = run0({ type: "wasm-piece", start: 0, end: ntris, maxLeaf: 4, depth: 1, holeBelow }).result as SubtreePiece;
+    const filled = piece.holes.map((h) =>
+      run1({ type: "wasm-piece", start: h.start, end: h.end, maxLeaf: 4, depth: h.depth, holeBelow: 0 }).result as SubtreePiece,
+    );
+    const nodeCount = stitchedCount(piece, filled);
+    const nodes = new Uint32Array(nodeCount * 16);
+    stitchSubtree(piece, filled, nodes, 0);
+
+    const got: BvhData = {
+      nodes,
+      nodeCount,
+      rootMin: [b0[0], b0[1], b0[2]],
+      rootMax: [b0[3], b0[4], b0[5]],
+      triOrder: new Uint32Array(memory.buffer, layout.orderOff, ntris).slice(),
+      reorderedIndices: new Uint32Array(memory.buffer, layout.outOff, indices.length).slice(),
+    };
+    const want = referenceBvhSync(positions, indices, { maxLeaf: 4 });
+    expectSameBvh(got, want);
+  });
+
+  test("wasm-partition and wasm-split match JS on awkwardSoup with signed zeros", () => {
+    const { positions, indices } = awkwardSoup(12_000, 17);
+    const ntris = indices.length / 3;
+    const layout = planWasmLayout(positions.byteLength, indices.byteLength, ntris, 1, 16_384)!;
+    const memory = new WebAssembly.Memory({ initial: layout.pages, maximum: layout.pages, shared: true });
+    new Float32Array(memory.buffer, layout.posOff, positions.length).set(positions);
+    new Uint32Array(memory.buffer, layout.idxOff, indices.length).set(indices);
+    const r0 = workerRegion(layout, 0);
+    const run = createWasmBvhRunner({
+      type: "wasm-init", module: wasmModule, memory,
+      stackTop: r0.stackTop, scratchOff: r0.scratchOff, holesOff: r0.holesOff, holesCap: layout.holesCap,
+      nodesOff: r0.nodesOff, nodesCap: layout.nodesCap,
+      posOff: layout.posOff, idxOff: layout.idxOff, sortedOff: layout.sortedOff, orderOff: layout.orderOff, outOff: layout.outOff, ntris,
+    });
+    run({ type: "wasm-fill", start: 0, end: ntris });
+    const split = run({ type: "wasm-split", start: 0, end: ntris }).result as { mid: number; bounds: number[] };
+    expect(split.mid).toBeGreaterThan(0);
+    expect(split.mid).toBeLessThan(ntris);
+    // Partition left child explicitly via wasm-centroid -> wasm-bins -> wasm-partition
+    const c = run({ type: "wasm-centroid", start: 0, end: split.mid }).result as number[];
+    const bins = run({ type: "wasm-bins", start: 0, end: split.mid, plan: binPlan(c) }).result as Bins;
+    const { axis, split: plane } = chooseSplit(c, bins);
+    expect(axis).toBeGreaterThanOrEqual(0);
+    const parted = run({ type: "wasm-partition", start: 0, end: split.mid, axis, split: plane }).result as { mid: number; bounds: number[] };
+    expect(parted.mid).toBeGreaterThan(0);
+    expect(parted.mid).toBeLessThan(split.mid);
+    run({ type: "wasm-reorder", start: 0, end: ntris });
+    const out = new Uint32Array(memory.buffer, layout.outOff, indices.length);
+    const ord = new Uint32Array(memory.buffer, layout.orderOff, ntris);
+    for (let i = 0; i < 64; i++) {
+      expect(out[i * 3]).toBe(indices[ord[i] * 3]);
+    }
+  });
+
+  test("nodesCap and holesCap overflow resume in JS with byte-identical output", () => {
+    const cases: { name: string; positions: Float32Array; indices: Uint32Array; holeBelow: number; nodesCap: number; holesCap: number }[] = [];
+    const soup = awkwardSoup(2_000, 3);
+    for (const nodesCap of [0, 1, 2, 5, 50]) cases.push({ name: `soup nodesCap=${nodesCap}`, ...soup, holeBelow: 0, nodesCap, holesCap: 64 });
+    for (const holesCap of [0, 1, 2, 5]) cases.push({ name: `soup holesCap=${holesCap}`, ...soup, holeBelow: 64, nodesCap: 4096, holesCap });
+    // Signed-zero degenerate mesh that diverged when fallback ran over mutated arrays.
+    const szPos = new Float32Array(20 * 9);
+    const szIdx = new Uint32Array(20 * 3);
+    for (let t = 0; t < 20; t++) {
+      const x = t < 10 ? 0 : -0;
+      const z = t % 2;
+      for (let v = 0; v < 3; v++) {
+        szPos.set([x, 0, z], t * 9 + v * 3);
+        szIdx[t * 3 + v] = t * 3 + v;
+      }
+    }
+    for (const nodesCap of [0, 1, 2, 3, 5]) cases.push({ name: `signedZero nodesCap=${nodesCap}`, positions: szPos, indices: szIdx, holeBelow: 0, nodesCap, holesCap: 16 });
+
+    for (const tc of cases) {
+      const ntris = tc.indices.length / 3;
+      const layout = planWasmLayout(tc.positions.byteLength, tc.indices.byteLength, ntris, 1, Math.max(ntris + 16, 1024))!;
+      const memory = new WebAssembly.Memory({ initial: layout.pages, maximum: layout.pages, shared: true });
+      new Float32Array(memory.buffer, layout.posOff, tc.positions.length).set(tc.positions);
+      new Uint32Array(memory.buffer, layout.idxOff, tc.indices.length).set(tc.indices);
+      const r0 = workerRegion(layout, 0);
+      const run = createWasmBvhRunner({
+        type: "wasm-init", module: wasmModule, memory,
+        stackTop: r0.stackTop, scratchOff: r0.scratchOff, holesOff: r0.holesOff, holesCap: tc.holesCap,
+        nodesOff: r0.nodesOff, nodesCap: tc.nodesCap,
+        posOff: layout.posOff, idxOff: layout.idxOff, sortedOff: layout.sortedOff, orderOff: layout.orderOff, outOff: layout.outOff, ntris,
+      });
+      run({ type: "wasm-fill", start: 0, end: ntris });
+      const b = run({ type: "wasm-bounds", start: 0, end: ntris }).result as number[];
+      const piece = run({ type: "wasm-piece", start: 0, end: ntris, maxLeaf: 4, depth: 1, holeBelow: tc.holeBelow }).result as SubtreePiece;
+      const filled = piece.holes.map((h) =>
+        run({ type: "wasm-piece", start: h.start, end: h.end, maxLeaf: 4, depth: h.depth, holeBelow: 0 }).result as SubtreePiece,
+      );
+      const nodeCount = stitchedCount(piece, filled);
+      const nodes = new Uint32Array(nodeCount * 16);
+      stitchSubtree(piece, filled, nodes, 0);
+      expectSameBvh(
+        {
+          nodes, nodeCount,
+          rootMin: [b[0], b[1], b[2]], rootMax: [b[3], b[4], b[5]],
+          triOrder: new Uint32Array(memory.buffer, layout.orderOff, ntris).slice(),
+          reorderedIndices: new Uint32Array(memory.buffer, layout.outOff, tc.indices.length).slice(),
+        },
+        referenceBvhSync(tc.positions, tc.indices, { maxLeaf: 4 }),
+      );
+    }
+  });
+
+  test("edge cases: NaN vertices, signed-zero Z centroids, >=1e30 bounds, and empty/inverted ranges", () => {
+    // 1. Mixed NaN vertex on right side of partition must not poison right-child AABBs.
+    const nanPos = new Float32Array(100 * 9);
+    const nanIdx = new Uint32Array(100 * 3);
+    for (let t = 0; t < 100; t++) {
+      for (let v = 0; v < 3; v++) {
+        const o = t * 9 + v * 3;
+        if (t % 2 === 0 && v === 2) nanPos.set([NaN, NaN, NaN], o);
+        else nanPos.set([t * 0.1 + v * 0.01, t * 0.1 + v * 0.01 + 1, t * 0.1 + v * 0.01 + 2], o);
+        nanIdx[t * 3 + v] = t * 3 + v;
+      }
+    }
+    const nanLayout = planWasmLayout(nanPos.byteLength, nanIdx.byteLength, 100, 1, 1024)!;
+    const nanMem = new WebAssembly.Memory({ initial: nanLayout.pages, maximum: nanLayout.pages, shared: true });
+    new Float32Array(nanMem.buffer, nanLayout.posOff, nanPos.length).set(nanPos);
+    new Uint32Array(nanMem.buffer, nanLayout.idxOff, nanIdx.length).set(nanIdx);
+    const nr0 = workerRegion(nanLayout, 0);
+    const nanRun = createWasmBvhRunner({
+      type: "wasm-init", module: wasmModule, memory: nanMem,
+      stackTop: nr0.stackTop, scratchOff: nr0.scratchOff, holesOff: nr0.holesOff, holesCap: nanLayout.holesCap,
+      nodesOff: nr0.nodesOff, nodesCap: nanLayout.nodesCap,
+      posOff: nanLayout.posOff, idxOff: nanLayout.idxOff, sortedOff: nanLayout.sortedOff, orderOff: nanLayout.orderOff, outOff: nanLayout.outOff, ntris: 100,
+    });
+    nanRun({ type: "wasm-fill", start: 0, end: 100 });
+    const nanB = nanRun({ type: "wasm-bounds", start: 0, end: 100 }).result as number[];
+    const nanP = nanRun({ type: "wasm-piece", start: 0, end: 100, maxLeaf: 4, depth: 1, holeBelow: 0 }).result as SubtreePiece;
+    expectSameBvh(
+      {
+        nodes: nanP.nodes, nodeCount: nanP.nodeCount,
+        rootMin: [nanB[0], nanB[1], nanB[2]], rootMax: [nanB[3], nanB[4], nanB[5]],
+        triOrder: new Uint32Array(nanMem.buffer, nanLayout.orderOff, 100).slice(),
+        reorderedIndices: new Uint32Array(nanMem.buffer, nanLayout.outOff, nanIdx.length).slice(),
+      },
+      referenceBvhSync(nanPos, nanIdx, { maxLeaf: 4 }),
+    );
+
+    // 2. Z-lane signed-zero tie-breaking in wasm-centroid ([+1, -0, +0, +1] and [-1, +0, -0, -1]).
+    const zSorted = new Float32Array(nanMem.buffer, nanLayout.sortedOff, 24);
+    const zVals = [1, -0, 0, 1];
+    for (let i = 0; i < 4; i++) zSorted.set([0, 0, zVals[i], 0, 0, zVals[i]], i * 6);
+    const cMinZ = (nanRun({ type: "wasm-centroid", start: 0, end: 4 }).result as number[])[2];
+    expect(Object.is(cMinZ, -0)).toBe(true);
+    const zVals2 = [-1, 0, -0, -1];
+    for (let i = 0; i < 4; i++) zSorted.set([0, 0, zVals2[i], 0, 0, zVals2[i]], i * 6);
+    const cMaxZ = (nanRun({ type: "wasm-centroid", start: 0, end: 4 }).result as number[])[5];
+    expect(Object.is(cMaxZ, 0)).toBe(true);
+
+    // 3. >= 1e30 coordinate in wasm-partition clamps INF32 back to exact f64 1e30.
+    zSorted.set([1e31, 0, 0, 1e31, 0, 0], 0);
+    const bigPart = nanRun({ type: "wasm-partition", start: 0, end: 1, axis: 0, split: 1e32 }).result as { mid: number; bounds: number[] };
+    expect(bigPart.mid).toBe(1);
+    expect(bigPart.bounds[0]).toBe(1e30);
+
+    // 4. Empty and inverted ranges (start >= end, end == 0) never trap or corrupt.
+    const emptyPart = nanRun({ type: "wasm-partition", start: 0, end: 0, axis: 0, split: 0 }).result as { mid: number; bounds: number[] };
+    expect(emptyPart.mid).toBe(0);
+    expect(emptyPart.bounds[0]).toBe(1e30);
+    const invPart = nanRun({ type: "wasm-partition", start: 3, end: 2, axis: 0, split: 0 }).result as { mid: number; bounds: number[] };
+    expect(invPart.mid).toBe(3);
+    const invPiece = nanRun({ type: "wasm-piece", start: 3, end: 2, maxLeaf: 4, depth: 1, holeBelow: 0 }).result as SubtreePiece;
+    expect(invPiece.nodeCount).toBe(1);
+    expect(invPiece.holes).toHaveLength(0);
+  });
 });

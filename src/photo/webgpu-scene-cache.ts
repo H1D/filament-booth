@@ -421,6 +421,7 @@ export class SceneCache {
         bvhMs = performance.now() - pending.startedAt;
         d.measure("bvh", pending.startedAt);
         if (bvh.nodes.byteLength > rt.maxBindingBytes) {
+          if (this.#earlyBvh?.mesh === part.mesh) this.#earlyBvh = null;
           throw new Error(`part BVH (${(bvh.nodes.byteLength / 1048576).toFixed(0)} MiB) exceeds GPU storage binding limit`);
         }
         const made: GPUBuffer[] = [];
@@ -428,6 +429,7 @@ export class SceneCache {
           for (const data of [pending.vis.position, bvh.reorderedIndices, bvh.nodes]) made.push(await d.upload(device, data, pause));
         } catch (error) {
           for (const b of made) b.destroy();
+          if (!cancelled(signal) && this.#earlyBvh?.mesh === part.mesh) this.#earlyBvh = null;
           throw error;
         }
         const [posBuf, trisBuf, nodesBuf] = made;
