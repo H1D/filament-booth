@@ -14,6 +14,7 @@ import { decodeRgbe, partNormals, partRoughness, pathTangents, plateMask, visibl
 import type { PhotoEngine } from "./photo";
 import { BVH_NODE_WORDS, buildBvhSync } from "./webgpu-bvh";
 import { buildBvhParallel } from "./webgpu-bvh-parallel";
+import { warmBvhWasm } from "./webgpu-bvh-wasm";
 import { PATH_TRACE_WGSL, RESOLVE_WGSL } from "./webgpu-shader";
 import { measureStage } from "../timing";
 import { SetupTimeout } from "./setup";
@@ -484,6 +485,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
           scene.part ? hiddenFacesSettled(scene.part.mesh).finally(() => { measureStage("fits-hidden", tFits); }) : null,
         ]));
         if (tooBig(scene, scene.part ? visibleTriangles(scene.part.mesh) : 0, rt.maxBindingBytes, rt.maxBufferBytes)) {
+          if (cache.rendering === 0) cache.stopEarly(undefined);
           return { reason: `scene exceeds GPU buffer limit (${(rt.maxBindingBytes / 1048576).toFixed(0)} MiB)` };
         }
         return true;
@@ -501,6 +503,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
     },
     warm: () => {
       if (switchedOff()) return;
+      warmBvhWasm();
       if (keeper.started || typeof navigator === "undefined" || !("gpu" in navigator) || keeper.failedRecently) return;
       // A hidden tab would let the device go as soon as it was up.
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;

@@ -10,6 +10,14 @@
  */
 import { measureStage } from "../timing";
 import {
+  loadBvhWasm,
+  planWasmLayout,
+  workerRegion,
+  type BvhWasmInit,
+  type BvhWasmLayout,
+  type BvhWasmTask,
+} from "./webgpu-bvh-wasm";
+import {
   BVH_NODE_WORDS,
   DEFAULT_MAX_LEAF,
   MAX_BVH_DEPTH,
@@ -313,6 +321,17 @@ const URGENT_TOP = 3, URGENT_FIRST_PIECE = 2, URGENT_HOLE = 1;
 /** Workers kept free for the top levels' passes while they run: a subtree piece cannot be stopped. */
 const KEPT_FOR_TOP = 4;
 
+/** Resolves with `work` or rejects immediately if `signal` aborts, without cancelling `work`. */
+function raceAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => { reject(signal.reason); };
+    signal.addEventListener("abort", onAbort);
+    work.then(resolve, reject).finally(() => { signal.removeEventListener("abort", onAbort); });
+  });
+}
+
 /**
  * Parallel SAH BVH2 build across Web Workers using SharedArrayBuffer when available and
  * `ntris >= PARALLEL_THRESHOLD_TRIS`, falling back cleanly to buildBvhSync otherwise.
@@ -338,23 +357,56 @@ export async function buildBvhParallel(
   // Subtrees are cut into about 8 holes per thread, so the last ones to finish are short.
   const holeBelow = Math.max(PARALLEL_THRESHOLD_TRIS / 4, Math.ceil(ntris / (poolSize * 8)));
 
-  const shared = <T extends Float32Array | Uint32Array>(make: (sab: SharedArrayBuffer) => T, bytes: number): T => make(new SharedArrayBuffer(bytes));
-  const sharedPositions = shared((b) => new Float32Array(b), positions.byteLength);
-  const sharedIndices = shared((b) => new Uint32Array(b), indices.byteLength);
-  const sorted = shared((b) => new Float32Array(b), ntris * 6 * 4);
-  const order = shared((b) => new Uint32Array(b), ntris * 4);
-  const out = shared((b) => new Uint32Array(b), indices.byteLength);
+  // Prefer the SIMD128 WASM path over one shared WebAssembly.Memory when available and within 2 GiB.
+  const wasmMod = await raceAbort(loadBvhWasm(), signal);
+  if (signal?.aborted) throw signal.reason;
+  let wasm: { readonly module: WebAssembly.Module; readonly memory: WebAssembly.Memory; readonly layout: BvhWasmLayout } | null = null;
+  if (wasmMod !== null) {
+    const layout = planWasmLayout(positions.byteLength, indices.byteLength, ntris, poolSize, holeBelow);
+    if (layout !== null) {
+      try {
+        // Reserve only the exact pages needed (never grows), avoiding 2 GiB VA pressure per build.
+        const memory = new WebAssembly.Memory({ initial: layout.pages, maximum: layout.pages, shared: true });
+        wasm = { module: wasmMod, memory, layout };
+      } catch {
+        wasm = null;
+      }
+    }
+  }
+
+  let sharedPositions: Float32Array;
+  let sharedIndices: Uint32Array;
+  let sorted: Float32Array;
+  let order: Uint32Array;
+  let out: Uint32Array;
+  if (wasm !== null) {
+    const buf = wasm.memory.buffer;
+    sharedPositions = new Float32Array(buf, wasm.layout.posOff, positions.length);
+    sharedIndices = new Uint32Array(buf, wasm.layout.idxOff, indices.length);
+    sorted = new Float32Array(buf, wasm.layout.sortedOff, ntris * 6);
+    order = new Uint32Array(buf, wasm.layout.orderOff, ntris);
+    out = new Uint32Array(buf, wasm.layout.outOff, indices.length);
+  } else {
+    const shared = <T extends Float32Array | Uint32Array>(make: (sab: SharedArrayBuffer) => T, bytes: number): T => make(new SharedArrayBuffer(bytes));
+    sharedPositions = shared((b) => new Float32Array(b), positions.byteLength);
+    sharedIndices = shared((b) => new Uint32Array(b), indices.byteLength);
+    sorted = shared((b) => new Float32Array(b), ntris * 6 * 4);
+    order = shared((b) => new Uint32Array(b), ntris * 4);
+    out = shared((b) => new Uint32Array(b), indices.byteLength);
+  }
   const COPY_SLICE = 1 << 22;
   const copyIn = async (dst: Float32Array | Uint32Array, src: Float32Array | Uint32Array) => {
     for (let a = 0; a < src.length; a += COPY_SLICE) {
+      if (signal?.aborted) throw signal.reason;
       dst.set(src.subarray(a, Math.min(src.length, a + COPY_SLICE)), a);
       if (options.pause && a + COPY_SLICE < src.length) await options.pause();
     }
   };
 
+  type PoolTask = BvhTask | BvhWasmTask;
   const workers: Worker[] = [];
   /** Tasks waiting for a worker; a free worker takes the most urgent, then the largest. */
-  const waiting: { task: BvhTask; urgency: number; size: number; resolve: (result: unknown) => void; reject: (reason: unknown) => void }[] = [];
+  const waiting: { task: PoolTask; urgency: number; size: number; resolve: (result: unknown) => void; reject: (reason: unknown) => void }[] = [];
   const idle: Worker[] = [];
   const running = new Set<(reason: unknown) => void>();
   const failAll = (reason: unknown) => {
@@ -397,10 +449,22 @@ export async function buildBvhParallel(
       let settled = false;
       const settle = () => { settled = true; running.delete(job.reject); };
       running.add(job.reject);
-      worker.onmessage = (e: MessageEvent<{ readonly result: unknown } | { readonly error: string }>) => {
+      worker.onmessage = (e: MessageEvent<{ readonly result: unknown } | { readonly error: string } | { readonly initError: string }>) => {
         if (settled) return;
-        settle();
         const msg = e.data;
+        if ("initError" in msg) {
+          // A pipelined wasm-init failed: retire this worker and re-queue the unrun job onto a healthy one.
+          settle();
+          const error = new Error(msg.initError);
+          dropWorker(worker, error);
+          if (workers.length === 0) job.reject(error);
+          else {
+            waiting.push(job);
+            dispatch();
+          }
+          return;
+        }
+        settle();
         idle.push(worker);
         if ("error" in msg) job.reject(new Error(msg.error));
         else job.resolve(msg.result);
@@ -419,7 +483,7 @@ export async function buildBvhParallel(
     }
   };
   /** Runs `task` on the next free worker it is due to. */
-  const submit = <T>(task: BvhTask, urgency: number, size = 0): Promise<T> => {
+  const submit = <T>(task: PoolTask, urgency: number, size = 0): Promise<T> => {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (workers.length === 0) return Promise.reject(failure ?? new Error("BVH build stopped"));
     return new Promise<T>((resolve, reject) => {
@@ -428,16 +492,41 @@ export async function buildBvhParallel(
     });
   };
   /** Runs tasks across the workers; results keep task order. */
-  const runOnWorkers = <T>(tasks: readonly BvhTask[], urgency = URGENT_TOP): Promise<T[]> => Promise.all(tasks.map((task) => submit<T>(task, urgency)));
+  const runOnWorkers = <T>(tasks: readonly PoolTask[], urgency = URGENT_TOP): Promise<T[]> => Promise.all(tasks.map((task) => submit<T>(task, urgency)));
   // A pass is cut for the workers free to take it (the bounds and bins it merges are the same however it is cut).
   const chunks = (start: number, end: number) => chunkRanges(start, end, topRunning ? Math.max(KEPT_FOR_TOP, idle.length) : workers.length);
 
   try {
-    // The workers load their script while the mesh is copied into shared memory. One that fails to load
-    // (before it has a task, so no task's handler hears it) leaves the pool; with none left the build fails.
+    // The workers load their script (and instantiate WASM when enabled) while the mesh is copied
+    // into shared memory. One that fails to load leaves the pool; with none left the build fails.
     for (let i = 0; i < poolSize; i++) {
       const worker = new Worker(new URL("./webgpu-bvh-worker.ts", import.meta.url), { type: "module", name: `bvh-${i}` });
       worker.onerror = (e) => { dropWorker(worker, workerError(e)); };
+      if (wasm !== null) {
+        worker.onmessage = (e: MessageEvent<{ readonly initError?: string; readonly error?: string }>) => {
+          const msg = e.data?.initError ?? e.data?.error;
+          if (msg) dropWorker(worker, new Error(msg));
+        };
+        const r = workerRegion(wasm.layout, i);
+        const init: BvhWasmInit = {
+          type: "wasm-init",
+          module: wasm.module,
+          memory: wasm.memory,
+          stackTop: r.stackTop,
+          scratchOff: r.scratchOff,
+          holesOff: r.holesOff,
+          holesCap: wasm.layout.holesCap,
+          nodesOff: r.nodesOff,
+          nodesCap: wasm.layout.nodesCap,
+          posOff: wasm.layout.posOff,
+          idxOff: wasm.layout.idxOff,
+          sortedOff: wasm.layout.sortedOff,
+          orderOff: wasm.layout.orderOff,
+          outOff: wasm.layout.outOff,
+          ntris,
+        };
+        worker.postMessage(init);
+      }
       workers.push(worker);
       idle.push(worker);
     }
@@ -445,34 +534,68 @@ export async function buildBvhParallel(
     await copyIn(sharedIndices, indices);
     if (signal?.aborted) throw signal.reason;
     const tFill = performance.now();
-    await runOnWorkers(chunks(0, ntris).map(([start, end]) => ({ type: "fill", positions: sharedPositions, indices: sharedIndices, sorted, order, start, end })));
+    await runOnWorkers(
+      chunks(0, ntris).map(([start, end]): PoolTask =>
+        wasm !== null
+          ? { type: "wasm-fill", start, end }
+          : { type: "fill", positions: sharedPositions, indices: sharedIndices, sorted, order, start, end }),
+    );
     measureStage("bvh-bounds", tFill);
 
     const tTop = performance.now();
     let tSub = tTop;
     const runner: SplitRunner = {
       bounds: async (start, end) => {
-        const parts = await runOnWorkers<number[]>(chunks(start, end).map(([s, e]) => ({ type: "bounds", sorted, start: s, end: e })));
+        const parts = await runOnWorkers<number[]>(
+          chunks(start, end).map(([s, e]): PoolTask =>
+            wasm !== null ? { type: "wasm-bounds", start: s, end: e } : { type: "bounds", sorted, start: s, end: e }),
+        );
         for (let i = 1; i < parts.length; i++) mergeBounds(parts[0], parts[i]);
         return parts[0];
       },
       split: async (start, end) => {
-        if (end - start < SHARED_SPLIT_MIN_TRIS) return (await runOnWorkers<Split>([{ type: "split", sorted, order, start, end }]))[0];
-        const c = await runOnWorkers<number[]>(chunks(start, end).map(([s, e]) => ({ type: "centroid", sorted, start: s, end: e })));
+        if (end - start < SHARED_SPLIT_MIN_TRIS) {
+          const task: PoolTask = wasm !== null
+            ? { type: "wasm-split", start, end }
+            : { type: "split", sorted, order, start, end };
+          return (await runOnWorkers<Split>([task]))[0];
+        }
+        const c = await runOnWorkers<number[]>(
+          chunks(start, end).map(([s, e]): PoolTask =>
+            wasm !== null ? { type: "wasm-centroid", start: s, end: e } : { type: "centroid", sorted, start: s, end: e }),
+        );
         for (let i = 1; i < c.length; i++) mergeBounds(c[0], c[i]);
         const plan = binPlan(c[0]);
-        const bins = await runOnWorkers<Bins>(chunks(start, end).map(([s, e]) => ({ type: "bins", sorted, start: s, end: e, plan })));
+        const bins = await runOnWorkers<Bins>(
+          chunks(start, end).map(([s, e]): PoolTask =>
+            wasm !== null ? { type: "wasm-bins", start: s, end: e, plan } : { type: "bins", sorted, start: s, end: e, plan }),
+        );
         for (let i = 1; i < bins.length; i++) mergeBins(bins[0], bins[i]);
         const { axis, split } = chooseSplit(c[0], bins[0]);
-        const parted = axis >= 0 ? (await runOnWorkers<{ mid: number; bounds: number[] }>([{ type: "partition", sorted, order, start, end, axis, split }]))[0] : null;
+        const parted = axis >= 0
+          ? (await runOnWorkers<{ mid: number; bounds: number[] }>([
+            wasm !== null
+              ? { type: "wasm-partition", start, end, axis, split }
+              : { type: "partition", sorted, order, start, end, axis, split },
+          ]))[0]
+          : null;
         if (parted !== null && parted.mid > start && parted.mid < end) return parted;
         const mid = (start + end) >>> 1;
         return { mid, bounds: [...await runner.bounds(start, mid), ...await runner.bounds(mid, end)] };
       },
       subtree: async (start, end) => {
-        const piece = await submit<SubtreePiece>({ type: "piece", indices: sharedIndices, out, sorted, order, start, end, maxLeaf, depth: 1, holeBelow }, URGENT_FIRST_PIECE, end - start);
+        const firstTask: PoolTask = wasm !== null
+          ? { type: "wasm-piece", start, end, maxLeaf, depth: 1, holeBelow }
+          : { type: "piece", indices: sharedIndices, out, sorted, order, start, end, maxLeaf, depth: 1, holeBelow };
+        const piece = await submit<SubtreePiece>(firstTask, URGENT_FIRST_PIECE, end - start);
         const filled = await Promise.all(piece.holes.map((h) =>
-          submit<SubtreePiece>({ type: "piece", indices: sharedIndices, out, sorted, order, start: h.start, end: h.end, maxLeaf, depth: h.depth, holeBelow: 0 }, URGENT_HOLE, h.end - h.start)));
+          submit<SubtreePiece>(
+            wasm !== null
+              ? { type: "wasm-piece", start: h.start, end: h.end, maxLeaf, depth: h.depth, holeBelow: 0 }
+              : { type: "piece", indices: sharedIndices, out, sorted, order, start: h.start, end: h.end, maxLeaf, depth: h.depth, holeBelow: 0 },
+            URGENT_HOLE,
+            h.end - h.start,
+          )));
         return { piece, filled };
       },
     };
@@ -488,11 +611,17 @@ export async function buildBvhParallel(
     // Triangles the top levels left as leaves are in no subtree; reorder their indices too.
     const tCompact = performance.now();
     if (leaves.length > 0) {
-      await runOnWorkers(leaves.map(([start, end]) => ({ type: "reorder", indices: sharedIndices, out, order, start, end })));
+      await runOnWorkers(
+        leaves.map(([start, end]): PoolTask =>
+          wasm !== null ? { type: "wasm-reorder", start, end } : { type: "reorder", indices: sharedIndices, out, order, start, end }),
+      );
     }
+    // Detach triOrder from the large shared WebAssembly.Memory so PartBlasGpu doesn't retain it;
+    // reorderedIndices is uploaded to the GPU and discarded right after buildBvhParallel returns.
+    const triOrder = wasm !== null ? order.slice() : order;
     measureStage("bvh-compact", tCompact);
     // The shared arrays are handed over as they are: the workers are gone, so no one else writes them.
-    return { nodes, nodeCount, rootMin, rootMax, reorderedIndices: out, triOrder: order };
+    return { nodes, nodeCount, rootMin, rootMax, reorderedIndices: out, triOrder };
   } finally {
     signal?.removeEventListener("abort", terminateAll);
     terminateAll();
