@@ -5,12 +5,11 @@
  * files are served from this origin, from public/slicer/engine.
  */
 import { EngineConnection, workerTransport } from "@muon3d/slicer-engine-protocol";
-import type { Config } from "@muon3d/slicer-engine-protocol";
 import type { SliceSettings } from "../document";
 import type { FilamentSlot } from "../print";
 import presets from "./a1mini-0.4.json";
 import { orcaOverrides } from "./orca";
-import { placeOnBed, triangleSoup } from "./stl";
+import { triangleSoup } from "./stl";
 import { isZip, projectFrom3mf } from "./threemf";
 import type { ProjectMesh } from "./threemf";
 
@@ -25,18 +24,36 @@ function hostFileOf(manifest: unknown): string {
   throw new Error("the slicer engine manifest names no host file");
 }
 
-/** Centre of the printable area, e.g. ["0x0", "180x0", "180x180", "0x180"]. */
-function bedCentre(machine: Config): [number, number] {
-  const area = machine.printable_area;
-  if (!Array.isArray(area)) throw new Error("the slicer machine preset has no printable_area");
-  const pts = area.map((p) => p.split("x").map(Number));
-  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-  return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
-}
+// Bound the virtual extension to twice the larger plate so a unit mismatch cannot request an enormous slice.
+const LARGE_PLATE_MM = 256;
+const MAX_SPAN_MM = 2 * LARGE_PLATE_MM;
 
+/** Grow only the virtual volume. Keep the preset's placement for parts that already fit. */
 export function placeForSlice(soup: Float32Array) {
-  const [cx, cy] = bedCentre(presets.machine);
-  return { machine: presets.machine, positions: placeOnBed(soup, cx, cy) };
+  let minx = Infinity, miny = Infinity, minz = Infinity, maxx = -Infinity, maxy = -Infinity, maxz = -Infinity;
+  for (let i = 0; i < soup.length; i += 3) {
+    minx = Math.min(minx, soup[i]); maxx = Math.max(maxx, soup[i]);
+    miny = Math.min(miny, soup[i + 1]); maxy = Math.max(maxy, soup[i + 1]);
+    minz = Math.min(minz, soup[i + 2]); maxz = Math.max(maxz, soup[i + 2]);
+  }
+  const span = Math.max(maxx - minx, maxy - miny), height = maxz - minz;
+  if (!Number.isFinite(span + height) || Math.max(span, height) > MAX_SPAN_MM) {
+    throw new Error(`Invalid model dimensions. Use a model up to ${MAX_SPAN_MM} mm per axis.`);
+  }
+
+  const machine = { ...presets.machine };
+  // The preset is a square with its origin at the lower left. Leave 10 mm per side for the automatic brim.
+  let side = Math.max(...machine.printable_area.map((point) => Number(point.split("x")[0])));
+  if (span > side) {
+    side = Math.max(LARGE_PLATE_MM, Math.ceil(span) + 20);
+    machine.printable_area = ["0x0", `${side}x0`, `${side}x${side}`, `0x${side}`];
+  }
+  if (height > Number(machine.printable_height)) machine.printable_height = String(Math.ceil(height) + 1);
+
+  const dx = side / 2 - (minx + maxx) / 2, dy = side / 2 - (miny + maxy) / 2, dz = -minz;
+  const out = new Float32Array(soup.length);
+  for (let i = 0; i < soup.length; i += 3) { out[i] = soup[i] + dx; out[i + 1] = soup[i + 1] + dy; out[i + 2] = soup[i + 2] + dz; }
+  return { positions: out, machine };
 }
 
 /**
