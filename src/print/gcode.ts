@@ -136,7 +136,7 @@ export function parse(text: string, H: number = H0): Toolpath {
       else if (text.startsWith("; estimated printing time (normal mode) =", pos)) total = seconds(text.slice(pos + 41, eol)); // PrusaSlicer
     } else if (c0 === 84 || c0 === 32 || c0 === 9) {
       // The A1's start script indents Tn. T255 (unload) and T1000 (AMS check) aren't slots.
-      const selected = /^\s*T(\d+)\s*(?:;|$)/.exec(text.slice(pos, eol));
+      const selected = /^\s*T(\d+)(?=\s|;|$)/.exec(text.slice(pos, eol));
       if (selected && +selected[1] <= BOUNDS.tool.max && +selected[1] !== tool) { tool = +selected[1]; cur = null; }
     } else if (c0 === 77) { // M
       const line = text.slice(pos, eol);

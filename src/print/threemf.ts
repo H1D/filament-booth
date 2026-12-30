@@ -4,8 +4,8 @@
  * like an STL.
  */
 import type { FilamentSlot } from "../print";
-import { applyPlatePalette, assignmentsFromXml, attrsOf, projectPalette, ProjectPainter } from "./project-paint";
-import type { PartAssignments, ProjectPaint } from "./project-paint";
+import { applyPlatePalette, assignmentsFromXml, attrsOf, projectPalette, ProjectPainter, slotsForInstance } from "./project-paint";
+import type { ProjectPaint } from "./project-paint";
 import { stlOfSoup } from "./stl";
 
 export interface UnzippedGcode {
@@ -147,11 +147,11 @@ export async function projectFrom3mf(buf: ArrayBuffer): Promise<ProjectMesh> {
   const assignments = assignmentsFromXml(settings ? await entryText(buf, settings) : "");
   const painter = new ProjectPainter();
   const soup: number[] = [];
-  const add = async (path: string, id: string, m: Affine, depth: number, assignment?: PartAssignments): Promise<void> => {
+  const add = async (path: string, id: string, m: Affine, depth: number, slotFor?: (id: string) => number): Promise<void> => {
     if (depth > 16) throw new Error("this .3mf nests its components too deep");
     const { unit, objects } = await part(path), o = objects.get(id);
     if (!o) return;
-    const slot = assignment?.parts.get(id) ?? assignment?.slot ?? 1;
+    const slot = o.triangles.length && slotFor ? slotFor(id) : 1;
     if (!slot) return;
     const mirrored = mirrors(m);
     const t = o.triangles, v = o.vertices, order = mirrored ? [0, 2, 1] : [0, 1, 2];
@@ -162,11 +162,14 @@ export async function projectFrom3mf(buf: ArrayBuffer): Promise<ProjectMesh> {
         soup.push(x * m[0] + y * m[3] + z * m[6] + m[9], x * m[1] + y * m[4] + z * m[7] + m[10], x * m[2] + y * m[5] + z * m[8] + m[11]);
       }
     }
-    for (const c of o.components) await add(c.path ?? path, c.id, then(c.m, m), depth + 1, assignment);
+    for (const c of o.components) await add(c.path ?? path, c.id, then(c.m, m), depth + 1, slotFor);
   };
   if (!byName.has(root.toLowerCase())) throw new Error("no .gcode or 3D model inside this .3mf");
   const model = await part(root);
-  for (const item of model.items) await add(item.path ?? root, item.id, item.m, 0, assignments.get(item.id));
+  for (const item of model.items) {
+    const assignment = assignments.get(item.id);
+    await add(item.path ?? root, item.id, item.m, 0, assignment && slotsForInstance(assignment));
+  }
   if (!soup.length || soup.some((n) => !Number.isFinite(n))) throw new Error("no printable mesh found in this .3mf");
   const project = byName.get("metadata/project_settings.config");
   const paint = painter.finish(project ? await entryText(buf, project) : undefined);

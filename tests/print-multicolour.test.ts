@@ -112,3 +112,18 @@ test("eight visible colours fit in an exact float32 word and the ninth is report
   expect(slotsOf((await open(8)).mesh)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   await expect(open(9)).rejects.toThrow(/9 visible filaments.*up to 8/);
 });
+
+test("tool changes with parameters select the extruder without accepting lookalike commands", async () => {
+  const text = `${START}
+  T1 S1 L0 D0
+G1 X15 E1
+T0 P0 ; return to the first head
+T2bad
+G1 X20 E1
+T1 S1 L0 D0
+T255 S1
+G1 X25 E1`;
+  const { mesh, sliced } = await new PrintSession().open(gcodeSource(text), DEFAULT_SLICE, recordingJob());
+  expect(sliced.palette?.map((s) => s.tool)).toEqual([0, 1]);
+  expect(slotsOf(mesh)).toEqual([1, 0]);
+});

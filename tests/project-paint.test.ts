@@ -87,3 +87,26 @@ test("a sliced 3MF supplements the project palette using only the selected plate
   expect(palette[4].type).toBe("PETG");
   expect(palette.map((s) => s.colorHex)).toEqual(["#990000", "#ffff00", "#000077", undefined, "#1288ff"]);
 });
+
+test("shared meshes keep their own filaments and modifier flags for each assembly instance", async () => {
+  const component = (x: number) => `<component p:path="/3D/Objects/shared.model" objectid="1"
+    transform="1 0 0 0 1 0 0 0 1 ${x} 0 0"/>`;
+  const source = zip([
+    entry("3D/3dmodel.model", `<model><resources><object id="1"><components>
+      ${component(0)}${component(10)}${component(20)}
+      </components></object></resources><build><item objectid="1"/>
+      <item objectid="1" transform="1 0 0 0 1 0 0 0 1 50 0 0"/></build></model>`),
+    entry("3D/Objects/shared.model", `<model><resources><object id="1"><mesh><vertices>
+      <vertex x="0" y="0" z="0"/><vertex x="8" y="0" z="0"/><vertex x="0" y="8" z="0"/>
+      </vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources></model>`),
+    entry("Metadata/model_settings.config", `<config><object id="1">
+      <part id="1" subtype="normal_part"><metadata key="extruder" value="1"/></part>
+      <part id="1" subtype="normal_part"><metadata key="extruder" value="2"/></part>
+      <part id="1" subtype="modifier_part"></part>
+      </object></config>`),
+    project,
+  ]);
+  const { positions, paint } = await projectFrom3mf(source);
+  expect([...positions.filter((_, i) => i % 9 === 0)]).toEqual([0, 10, 50, 60]);
+  expect(paint?.filaments).toEqual({ triangles: Uint32Array.of(1, 3), codes: "88", ends: Uint32Array.of(1, 2) });
+});

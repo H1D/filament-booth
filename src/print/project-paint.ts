@@ -5,7 +5,7 @@ import { filamentColour } from "./header";
 
 export interface PartAssignments {
   slot: number;
-  parts: Map<string, number>;
+  parts: Map<string, number[]>;
 }
 
 export function attrsOf(s: string): Map<string, string> {
@@ -59,16 +59,33 @@ function slotOf(xml: string, inherited: number): number {
 export function assignmentsFromXml(xml: string): Map<string, PartAssignments> {
   const assignments = new Map<string, PartAssignments>();
   for (const [, head, body] of xml.matchAll(/<object\b([^>]*)>([\s\S]*?)<\/object>/g)) {
-    const parts = new Map<string, number>();
+    const parts = new Map<string, number[]>();
     const slot = slotOf(body.split(/<part\b/, 1)[0], 1);
     for (const [, part, settings] of body.matchAll(/<part\b([^>]*)>([\s\S]*?)<\/part>/g)) {
       const attrs = attrsOf(part);
       const printable = (attrs.get("subtype") ?? "normal_part") === "normal_part";
-      parts.set(attrs.get("id") ?? "", printable ? slotOf(settings, slot) : 0);
+      const id = attrs.get("id") ?? "";
+      const slots = parts.get(id) ?? [];
+      slots.push(printable ? slotOf(settings, slot) : 0);
+      parts.set(id, slots);
     }
     assignments.set(attrsOf(head).get("id") ?? "", { slot, parts });
   }
   return assignments;
+}
+
+// Orca writes one part per component, in order, even when several share a mesh ID.
+// Each build item walks the same part list from the beginning.
+export function slotsForInstance(assignment: PartAssignments): (id: string) => number {
+  const seen = new Map<string, number>();
+  return (id) => {
+    const slots = assignment.parts.get(id);
+    if (!slots) return assignment.slot;
+    if (slots.length === 1) return slots[0];
+    const index = seen.get(id) ?? 0;
+    seen.set(id, index + 1);
+    return slots[index] ?? assignment.slot;
+  };
 }
 
 function slotCode(slot: number): string {

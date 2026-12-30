@@ -146,7 +146,7 @@ big = "G1 X10.123 Y20.456 E0.01234\n" * 90000  # about 2.4 MB: three messages
 first = write_gcode(
     ".4242.0.gcode",
     '; filament_colour = #FF0000;#D4AF37\n; filament_type = PLA;PLA\n; filament_settings_id = "Generic PLA";"Bambu PLA Silk+"\n',
-    "M620 S1A\nT1000\nT255\nT1\n" + big,
+    "M620 S1A\nT1000\nT255\n  T1 S1 L0 D0\n" + big,
 )
 slice_(first)
 out["after_slice"] = take()
