@@ -113,7 +113,7 @@ function build(files: Record<string, string>): string {
 }
 
 const V1 = {
-  "/index.html": "<app v1>", "/assets/index-a.js": "app()", "/cycles/cycles_booth.wasm": "cycles",
+  "/receive/index.html": "<receiver>", "/index.html": "<app v1>", "/assets/index-a.js": "app()", "/cycles/cycles_booth.wasm": "cycles",
   "/slicer/engine/engine-mt.wasm": "mt", "/slicer/engine/engine-st.wasm": "st", "/pyodide/pyodide.asm.wasm": "py",
   "/slicer/engine/LICENSE": "license", "/slicer/README.md": "readme", "/_headers": "/*", "/sw.js": "old worker",
 };
@@ -156,7 +156,9 @@ describe("offline booth", () => {
     expect(await sw.request("http://127.0.0.1:5173/part.gcode")).toBeUndefined();
     expect(await sw.request("https://example.com/x.js")).toBeUndefined();
     expect(await sw.request("/sw.js")).toBeUndefined();
-    expect(await sw.request("/receive/", { mode: "navigate" })).toBeUndefined();
+    for (const path of ["/receive/", "/receive", "/receive/index.html"]) {
+      expect(await sw.request(path, { mode: "navigate" })).toBeUndefined();
+    }
     expect(await sw.request("/assets/index-a.js", { method: "POST", body: "x" })).toBeUndefined();
     expect(await sw.request("/cycles/cycles_booth.wasm", { headers: { Range: "bytes=0-9" } })).toBeUndefined();
   });

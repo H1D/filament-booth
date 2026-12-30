@@ -290,6 +290,34 @@ describe("BrepDesk transfer", () => {
     }
   });
 
+  test.each(["current", "fit"])("%s shows the rear without looking through the studio wall", async mode => {
+    const cache = memoryPartCache();
+    const camera = { ...view.camera, azimuth: 155, distance: 9, focalMm: 800 };
+    const raw = await receivePart({ ...view, mode, camera }, cache);
+    const booth = new Booth({
+      storage: memoryStorage(), print: new InstantPrint(), partCache: cache,
+      takePhoto: () => { throw new Error("unused"); },
+    });
+    await openPart(booth, cache, raw);
+    expect(booth.scene.camera.position[1]).toBeLessThan(0);
+    expect(booth.doc.camera.azimuth - booth.doc.pose.turntableDeg).toBe(155);
+    if (mode === "current") expect(booth.doc.camera.target).toEqual([-0.01, -0.02, 0.03]);
+  });
+
+  test.each([[4, 0.2], [800, 90], [800, 1200]])("keeps the target plane framed at %d mm and %d m", async (focalMm, distance) => {
+    const cache = memoryPartCache();
+    const camera = { ...view.camera, focalMm, distance };
+    const raw = await receivePart({ ...view, mode: "current", camera }, cache);
+    const booth = new Booth({
+      storage: memoryStorage(), print: new InstantPrint(), partCache: cache,
+      takePhoto: () => { throw new Error("unused"); },
+    });
+    await openPart(booth, cache, raw);
+    expect(booth.doc.camera.focalMm).toBeGreaterThanOrEqual(8);
+    expect(booth.doc.camera.distance).toBeLessThan(60);
+    expect(booth.doc.camera.distance / booth.doc.camera.focalMm).toBeCloseTo(distance / focalMm);
+  });
+
   test("invalid framing, URL-only payloads and blocked storage do not open a model", async () => {
     const cache = memoryPartCache();
     await expect(receivePart({ ...view, mode: "fit", file: new File([], "empty.stl") }, cache)).rejects.toThrow(/empty/);

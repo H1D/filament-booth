@@ -14,7 +14,7 @@ import { join, relative, sep } from "node:path";
  * fetches: notices, the server's header rules, the worker itself.
  */
 const LATER = [/^\/pyodide\//, /^\/slicer\/engine\/engine-st\./, /^\/slicer\/engine\/engine-mt64\./];
-const NEVER = [/^\/sw\.js$/, /^\/_headers$/, /\.md$/i, /\/(LICENSE|NOTICE)[^/]*$/, /\.(br|gz)$/];
+const NEVER = [/^\/receive\/index\.html$/, /^\/sw\.js$/, /^\/_headers$/, /\.md$/i, /\/(LICENSE|NOTICE)[^/]*$/, /\.(br|gz)$/];
 
 export interface Precache {
   readonly version: string;
