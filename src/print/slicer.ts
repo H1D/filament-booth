@@ -34,6 +34,11 @@ function bedCentre(machine: Config): [number, number] {
   return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
 }
 
+export function placeForSlice(soup: Float32Array) {
+  const [cx, cy] = bedCentre(presets.machine);
+  return { machine: presets.machine, positions: placeOnBed(soup, cx, cy) };
+}
+
 /**
  * G-code and source filaments for an STL or project 3MF. Aborting `signal` ends the
  * engine worker at once and rejects the call.
@@ -54,13 +59,12 @@ export async function sliceModel(bytes: ArrayBuffer, settings: SliceSettings, si
     const { paint } = model;
     await conn.open({ name: "filament-booth", version: "0.0.0" }, { required: paint ? ["slice", "paint.v1"] : ["slice"] });
     await conn.request("load", { variant: "auto" });
-    const [cx, cy] = bedCentre(presets.machine);
-    const positions = placeOnBed(model.positions, cx, cy);
+    const { machine, positions } = placeForSlice(model.positions);
     const filaments = paint ? paint.palette.map(({ colorHex }) => ({ ...presets.filaments[0], filament_colour: [colorHex ?? ""] })) : presets.filaments;
     // The booth never prints or needs a purge tower. Orca's default tower sits outside this bed.
     const process = { ...presets.process, ...orcaOverrides(settings), ...(paint && { enable_prime_tower: "0" }) };
     const res = await conn.request("slice", {
-      configs: { machine: presets.machine, process, filaments },
+      configs: { machine, process, filaments },
       objects: [{ name: "part.stl", mesh: { positions }, paint: paint && { filaments: paint.filaments } }],
       output: { toolpaths: false, toolpathExtras: false },
     }, { transfer: "auto", signal });

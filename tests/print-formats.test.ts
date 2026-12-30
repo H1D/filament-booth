@@ -3,7 +3,8 @@ import { DEFAULT_SLICE, defaultDocument, mm, parseDocument } from "../src/docume
 import type { SliceSettings } from "../src/document";
 import { fromBin } from "../src/print/centreline";
 import { bedFromOrca, orcaOverrides, settingsFromOrca, TOP_PATTERNS, TOP_SURFACE_PATTERNS } from "../src/print/orca";
-import { binaryStl, placeOnBed, triangleSoup } from "../src/print/stl";
+import { placeForSlice } from "../src/print/slicer";
+import { binaryStl, triangleSoup } from "../src/print/stl";
 import { centrelineOfGcode } from "../src/print/toolpath";
 
 const CUBE_FACES: number[][][] = [
@@ -43,11 +44,39 @@ describe("STL input", () => {
   });
 
   test("centres the part on the bed centre and rests it on z = 0", () => {
-    const placed = placeOnBed(triangleSoup(toBuffer(asciiStl(20, 100))), 90, 90);
+    const { positions: placed, machine } = placeForSlice(triangleSoup(toBuffer(asciiStl(20, 100))));
+    expect(machine.printable_area).toEqual(["0x0", "180x0", "180x180", "0x180"]);
+    expect(machine.printable_height).toBe("180");
     const axis = (a: number): number[] => Array.from(placed).filter((_, i) => i % 3 === a);
     expect([Math.min(...axis(0)), Math.max(...axis(0))]).toEqual([80, 100]);
     expect([Math.min(...axis(1)), Math.max(...axis(1))]).toEqual([80, 100]);
     expect([Math.min(...axis(2)), Math.max(...axis(2))]).toEqual([0, 20]);
+  });
+
+  test.each([
+    [191.6, 117, 125],
+    [117, 191.6, 125],
+    [117, 125, 191.6],
+    [280, 100, 25],
+  ])("fits a %d × %d × %d mm model without scaling or turning it", (w, d, h) => {
+    const mesh = new Float32Array([-68, -58, 12, w - 68, -58, 12, -68, d - 58, 12 + h]);
+    const { positions, machine } = placeForSlice(mesh);
+    const [width, depth] = machine.printable_area[2].split("x").map(Number);
+    expect(width).toBeGreaterThan(w + 10);
+    expect(depth).toBeGreaterThan(d + 10);
+    expect(Number(machine.printable_height)).toBeGreaterThanOrEqual(h);
+    expect(positions[0]).toBeCloseTo((width - w) / 2);
+    expect(positions[1]).toBeCloseTo((depth - d) / 2);
+    expect(positions[2]).toBe(0);
+    expect(positions[3] - positions[0]).toBeCloseTo(w);
+    expect(positions[7] - positions[1]).toBeCloseTo(d);
+    expect(positions[8]).toBeCloseTo(h);
+  });
+
+  test("rejects malformed or oversized geometry before allocating a virtual plate", () => {
+    for (const x of [NaN, Infinity, 1e9]) {
+      expect(() => placeForSlice(new Float32Array([0, 0, 0, x, 20, 0, 0, 0, 20]))).toThrow(/dimensions/);
+    }
   });
 });
 
