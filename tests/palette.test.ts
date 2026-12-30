@@ -100,3 +100,19 @@ test("old documents have no overrides and invalid or repeated tools are rejected
   doc.filament.palette.slots = [{ ...slot, tool: 64 }];
   expect(() => parseDocument(doc)).toThrow(/tool/);
 });
+
+test("switching to a monochrome slice retires every scene's palette even when keeping the camera", async () => {
+  const { booth, paint } = setup();
+  const open = (text: string) => booth.open(new File([text], "box.gcode"), { fromOrca: true, keepCamera: true });
+  await open(GCODE);
+  paint();
+  const first = booth.scenes[0].id;
+  booth.addScene();
+  await open(GCODE.replace("T1", "T0"));
+  expect(booth.print.status).toBe("ready");
+  expect(JSON.parse(booth.exportJson()).filament.palette).toBeNull();
+  expect((await decodeShareHash(await encodeShareHash(booth.doc)))?.doc.filament.palette ?? null).toBeNull();
+  booth.switchScene(first);
+  expect(booth.doc.filament.palette).toBeNull();
+  booth.dispose();
+});

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { use, useState } from "react";
 import {
   BED_TYPES, BOUNDS, DEFAULT_GLOSS, DEFAULT_IMPERFECTIONS, FILAMENT_PRESET_IDS, OVERLAYS,
   type FeatureCode, type FilamentChoice, type FilamentFinish, type FilamentRecipe,
@@ -8,7 +8,7 @@ import { paletteSource, printPalette } from "../palette";
 import { FILAMENT_PRESETS } from "../presets";
 import { ColorField, Fold, Group, Scope, Segmented, Select, Slider, type Option } from "./controls";
 import { linear } from "./mappings";
-import { useDoc, useEdit, useHost, usePrint } from "./hooks";
+import { SceneKeyContext, useDoc, useEdit, useHost, usePrint } from "./hooks";
 import { isSame, loadedPrint, titleCase } from "./model";
 
 const GLOSS = linear(BOUNDS.gloss);
@@ -44,6 +44,8 @@ export function FilamentPanel() {
   const [tool, selectTool] = useState<number>();
   const active = palette?.slots.find((slot) => slot.tool === tool) ?? palette?.slots[0];
   const target = active && palette ? { ...active, source: palette.source } : null;
+  const scene = use(SceneKeyContext);
+  const fieldKey = active && palette ? `${scene}/${palette.source}/${active.tool}` : scene;
   const f = active?.finish ?? filament;
   const { booth, ui } = useHost();
   const edit = useEdit();
@@ -54,7 +56,7 @@ export function FilamentPanel() {
   const setImperfection = (change: (x: FilamentChoice["imperfections"]) => void) => { edit((d) => { change(d.filament.imperfections); }); };
 
   return (
-    <Scope name="Filament">
+    <SceneKeyContext value={fieldKey}><Scope name="Filament">
       {palette && active && (
         <Segmented label="Filament slot" value={String(active.tool)}
           hint="Pick a slot to edit its colour, material and gloss. The bed and print imperfections apply to every slot."
@@ -85,7 +87,7 @@ export function FilamentPanel() {
             });
           });
         }} />
-      <ColorField key={active?.tool} label="Colour" value={f.recipe.colorHex}
+      <ColorField label="Colour" value={f.recipe.colorHex}
         hint={active?.colorHex === null ? "The file has no colour for this slot. Pick one to replace the suggested colour." : undefined} onChange={(hex) => { setRecipe((r) => { r.colorHex = hex; }); }} />
       <Slider label="Gloss" mapping={GLOSS} value={f.gloss} defaultValue={DEFAULT_GLOSS}
         hint="Matte to shiny. The middle is the material as measured."
@@ -160,6 +162,6 @@ export function FilamentPanel() {
           </Group>
         </Scope>
       </Fold>
-    </Scope>
+    </Scope></SceneKeyContext>
   );
 }

@@ -115,8 +115,8 @@ export interface SectionState {
 const resetSlicing: Edit = (d) => { d.slicing = { ...DEFAULT_SLICE }; };
 
 const resetFilament = (multicolour: boolean): Edit => (d) => {
-  if (multicolour) d.filament.palette = null;
-  else applyFilamentPreset(d.filament.presetId ?? DEFAULTS.filament.presetId ?? "petg-basic")(d);
+  d.filament.palette = null;
+  if (!multicolour) applyFilamentPreset(d.filament.presetId ?? DEFAULTS.filament.presetId ?? "petg-basic")(d);
   d.filament.imperfections = { ...DEFAULT_IMPERFECTIONS };
   d.filament.bed = "auto";
 };

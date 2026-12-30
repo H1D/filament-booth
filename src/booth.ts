@@ -692,29 +692,29 @@ export class Booth {
     }
     if (job !== this.#job) return;
     try {
-      // The part and its framing land in one commit, so no subscriber sees the new part through the old camera.
-      // Shared links preserve the exact camera stored in the URL instead of re-framing.
-      const doc = keepCamera
-        ? this.#doc
-        : this.#revise((draft) => {
-          Object.assign(draft.camera, framePart(loaded.mesh, draft.camera, draft.output.aspect));
-          draft.camera.focusPartPoint = null;
-        });
-      // Every scene shows this part, so every scene is framed on it, each keeping its own angle and lens.
-      if (!keepCamera) {
-        for (const [id, stored] of this.#stored) {
-          const framed = structuredClone(stored);
-          Object.assign(framed.camera, framePart(loaded.mesh, framed.camera, framed.output.aspect));
-          framed.camera.focusPartPoint = null;
-          this.#stored.set(id, freezeDeep(framed));
+      const key = paletteSource(loaded);
+      const forPart = (current: BoothDocument): BoothDocument => {
+        const palette = current.filament.palette;
+        const clear = palette !== null && palette.source !== key;
+        if (keepCamera && !clear) return current;
+        const next = structuredClone(current);
+        if (clear) next.filament.palette = null;
+        if (!keepCamera) {
+          Object.assign(next.camera, framePart(loaded.mesh, next.camera, next.output.aspect));
+          next.camera.focusPartPoint = null;
         }
-        if (this.#stored.size > 0) {
-          this.#scenesDirty = true;
-          this.#scheduleSave();
-        }
+        return reuseUnchanged(current, parseDocument(next));
+      };
+      const doc = forPart(this.#doc);
+      for (const [id, stored] of this.#stored) {
+        const next = forPart(stored);
+        if (next === stored) continue;
+        this.#stored.set(id, next);
+        this.#scenesDirty = true;
+        this.#scheduleSave();
       }
       this.#stl = source.kind === "stl" ? source : null;
-      if (!keepCamera) this.#forget();
+      if (!keepCamera || key !== paletteSource(this.#shown)) this.#forget();
       this.#commit({ doc, shown: loaded, print: { status: "ready", loaded } });
     } catch (e) {
       this.#fail(e);

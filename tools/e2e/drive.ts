@@ -751,7 +751,14 @@ try {
         expect(red > n * 0.02 && selected > n * 0.02, `only ${red} red and ${selected} ${right} pixels of ${n}`);
       };
       check((await previewShot(`${id}-original`)).img, "green");
+      const gloss = panel.getByRole("textbox", { name: "Gloss value", exact: false }).first();
+      const originalGloss = await gloss.inputValue();
+      await gloss.fill("abc");
+      await gloss.press("Enter");
+      expect(await gloss.getAttribute("aria-invalid") === "true", "expected invalid gloss");
       await swatches.nth(1).check();
+      expect(await gloss.inputValue() === originalGloss && await gloss.getAttribute("aria-invalid") !== "true",
+        "invalid gloss followed the selected slot");
       await hex.fill("#0044ff");
       await hex.press("Enter");
       await panel.getByRole("combobox", { name: "Material" }).selectOption("pla-silk");
@@ -761,9 +768,25 @@ try {
       expect(shot.engine === engine, shot.readout);
       check(shot.img, "blue");
       await closeCard();
+      await gloss.fill("0");
+      await gloss.press("Enter");
+      const matte = await photo(`${id}-matte`);
+      expect(matte.engine === engine, matte.readout);
+      check(matte.img, "blue");
+      await closeCard();
+      const delta = [0, 0], pixels = [0, 0];
+      for (let i = 0; i < shot.img.width * shot.img.height; i++) {
+        const side = i % shot.img.width < shot.img.width / 2 ? 0 : 1;
+        const j = i * 4, rgb = shot.img.data;
+        if (rgb[j + side * 2] <= rgb[j + 1] + 35) continue;
+        pixels[side]++;
+        for (let c = 0; c < 3; c++) delta[side] += Math.abs(rgb[j + c] - matte.img.data[j + c]);
+      }
+      const [left, right] = delta.map((d, side) => d / (3 * pixels[side]));
+      expect(right > left + 1, `gloss change, left ${f1(left)}, right ${f1(right)}`);
       await panel.getByRole("button", { name: "Reset Filament", exact: true }).click();
       check((await previewShot(`${id}-restored`)).img, "green");
-      return `red and green in preview, red and blue in preview and ${engine} PNG, original colours after reset`;
+      return `red and green in preview, red and blue in preview and ${engine} PNG, gloss edit changed left by ${f1(left)} and right by ${f1(right)}, original colours after reset`;
     });
   }
 
