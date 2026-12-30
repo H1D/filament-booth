@@ -156,6 +156,7 @@ describe("offline booth", () => {
     expect(await sw.request("http://127.0.0.1:5173/part.gcode")).toBeUndefined();
     expect(await sw.request("https://example.com/x.js")).toBeUndefined();
     expect(await sw.request("/sw.js")).toBeUndefined();
+    expect(await sw.request("/receive/", { mode: "navigate" })).toBeUndefined();
     expect(await sw.request("/assets/index-a.js", { method: "POST", body: "x" })).toBeUndefined();
     expect(await sw.request("/cycles/cycles_booth.wasm", { headers: { Range: "bytes=0-9" } })).toBeUndefined();
   });

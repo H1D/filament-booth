@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { Booth } from "../src/booth";
+import { openPart, receivePart } from "../src/brep";
 import {
   DocumentError, deg, defaultDocument, kelvin, m, mm, watts,
   type BoothDocument,
@@ -258,5 +259,48 @@ describe("Booth.loadShared and PartCache", () => {
     } finally {
       fetchMock.mockRestore();
     }
+  });
+});
+
+describe("BrepDesk transfer", () => {
+  const view = {
+    file: binaryStl(), aspect: { w: 1.6, h: 1 },
+    camera: { azimuth: 42, elevation: 19, target: [0.01, 0.02, 0.03], distance: 0.09, focalMm: 50 },
+  };
+
+  test.each(["current", "fit"])("%s opens the local STL at the selected angle", async mode => {
+    const cache = memoryPartCache();
+    const raw = await receivePart({ ...view, mode }, cache);
+    const booth = new Booth({
+      storage: memoryStorage(), print: new InstantPrint(), partCache: cache,
+      takePhoto: () => { throw new Error("unused"); },
+    });
+    booth.update(applyLook("dark"));
+    booth.update(d => { d.pose.turntableDeg = deg(91); d.camera.fStop = 16; });
+    await openPart(booth, cache, raw);
+    expect(booth.partName).toBe("bracket");
+    expect(booth.doc.lookBase).toBe("dark");
+    expect(booth.doc.pose).toEqual({ restFace: "plate", turntableDeg: 0 });
+    expect(booth.doc.output.aspect).toEqual(view.aspect);
+    expect(booth.doc.camera).toMatchObject({ azimuth: 42, elevation: 19, focalMm: 50 });
+    if (mode === "current") expect(booth.doc.camera).toMatchObject({ ...view.camera, fStop: 16 });
+    else {
+      expect(booth.doc.camera.distance).toBeGreaterThan(0.09);
+      expect(booth.doc.camera.target.slice(0, 2)).toEqual([0, 0]);
+    }
+  });
+
+  test("invalid framing, URL-only payloads and blocked storage do not open a model", async () => {
+    const cache = memoryPartCache();
+    await expect(receivePart({ ...view, mode: "fit", file: new File([], "empty.stl") }, cache)).rejects.toThrow(/empty/);
+    await expect(receivePart({ ...view, mode: "bad" }, cache)).rejects.toThrow();
+    await expect(receivePart({ ...view, mode: "fit", file: "https://example.com/part.stl" }, cache)).rejects.toThrow();
+    await expect(receivePart({ ...view, mode: "fit", camera: { focalMm: -1 } }, cache)).rejects.toThrow(DocumentError);
+    const raw = await receivePart({ ...view, mode: "fit" }, cache);
+    const booth = new Booth({
+      storage: memoryStorage(), print: new InstantPrint(), takePhoto: () => { throw new Error("unused"); },
+    });
+    await expect(openPart(booth, memoryPartCache(), raw)).rejects.toThrow(/storage/);
+    expect(booth.partName).toBeNull();
   });
 });

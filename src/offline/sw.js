@@ -36,7 +36,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || request.headers.has("range")) return;
   const url = new URL(request.url);
   // Only the booth's own files. The OrcaSlicer plugin's server on 127.0.0.1, or any other origin, is the network's.
-  if (url.origin !== self.location.origin || url.pathname === "/sw.js") return;
+  if (url.origin !== self.location.origin || url.pathname === "/sw.js" || url.pathname === "/receive/") return;
   event.respondWith(request.mode === "navigate" ? page(request) : file(request));
 });
 

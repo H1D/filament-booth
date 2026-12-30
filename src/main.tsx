@@ -5,6 +5,7 @@ import type { AgentControl } from "./agent/agent";
 import { parsePairingHash } from "./agent/protocol";
 import App from "./App";
 import { Booth } from "./booth";
+import { BREP_KEY, openPart } from "./brep";
 import "./index.css";
 import { startOffline } from "./offline/register";
 import { OrcaLink, dropHostStyles, filamentEdit, findOrcaBridge } from "./orca/link";
@@ -28,9 +29,11 @@ const orcaBridge = findOrcaBridge(window as unknown as { orca?: unknown; top?: u
 if (orcaBridge !== null) dropHostStyles(document);
 const canvas = document.createElement("canvas");
 
+const fromBrep = location.hash === "#brepdesk";
+const partCache = createBrowserPartCache();
 const booth = new Booth({
   storage: localStorage,
-  partCache: createBrowserPartCache(),
+  partCache,
   print: new PrintPipeline(() => new Worker(new URL("./print/worker.ts", import.meta.url), { type: "module" })),
   takePhoto: (scene, partName) => desk.take(scene, partName),
 });
@@ -38,7 +41,7 @@ const booth = new Booth({
 function showWelcome(): HTMLElement | null {
   let storage: Storage | null = null;
   try { storage = localStorage; } catch { /* blocked site data */ }
-  if (orcaBridge !== null || !shouldWelcome({ storage, search: location.search, automated: navigator.webdriver })) return null;
+  if (fromBrep || orcaBridge !== null || !shouldWelcome({ storage, search: location.search, automated: navigator.webdriver })) return null;
   const slot = document.createElement("div");
   document.body.append(slot);
   const welcomeRoot = createRoot(slot);
@@ -188,6 +191,17 @@ createRoot(root).render(
     <App host={{ booth, ui, photos, agent, orca }} canvas={canvas} />
   </StrictMode>,
 );
+
+if (fromBrep) {
+  history.replaceState(null, "", "/");
+  try {
+    const transfer = sessionStorage.getItem(BREP_KEY);
+    sessionStorage.removeItem(BREP_KEY);
+    await openPart(booth, partCache, transfer);
+  } catch (e) {
+    ui.setNotice(e instanceof Error ? e.message : "Could not open the model from BrepDesk.");
+  }
+}
 
 // Saving is debounced, so a closing tab writes what is pending.
 document.addEventListener("visibilitychange", () => {
