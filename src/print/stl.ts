@@ -1,4 +1,4 @@
-/** STL bytes to the triangle soup the slicer engine takes, placed on a bed. */
+/** STL bytes to the triangle soup the slicer engine takes. */
 
 /** The engine takes binary STL: an ASCII one is rewritten. */
 export function binaryStl(buf: ArrayBuffer): ArrayBuffer {
@@ -41,19 +41,5 @@ export function triangleSoup(stl: ArrayBuffer): Float32Array {
   for (let i = 0; i < n; i++) {
     for (let k = 0; k < 9; k++) out[i * 9 + k] = dv.getFloat32(84 + i * 50 + 12 + k * 4, true);
   }
-  return out;
-}
-
-/** Centres the soup on (cx, cy) and rests it on z = 0, as the engine asks for a mesh in bed coordinates. */
-export function placeOnBed(soup: Float32Array, cx: number, cy: number): Float32Array {
-  let minx = Infinity, miny = Infinity, minz = Infinity, maxx = -Infinity, maxy = -Infinity;
-  for (let i = 0; i < soup.length; i += 3) {
-    minx = Math.min(minx, soup[i]); maxx = Math.max(maxx, soup[i]);
-    miny = Math.min(miny, soup[i + 1]); maxy = Math.max(maxy, soup[i + 1]);
-    minz = Math.min(minz, soup[i + 2]);
-  }
-  const dx = cx - (minx + maxx) / 2, dy = cy - (miny + maxy) / 2, dz = -minz;
-  const out = new Float32Array(soup.length);
-  for (let i = 0; i < soup.length; i += 3) { out[i] = soup[i] + dx; out[i + 1] = soup[i + 1] + dy; out[i + 2] = soup[i + 2] + dz; }
   return out;
 }
