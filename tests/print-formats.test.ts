@@ -161,6 +161,16 @@ describe("G-code without width tags", () => {
     expect(runs(print(false))).toBe(3 + 2);
   });
 
+  test("keeps inner walls on both sides of a layer that has only an outer wall", () => {
+    const text = [1, 2, 3, 4, 5, 6, 7].map((k) => [
+      "; CHANGE_LAYER", `G1 Z${(k * H).toFixed(1)} F600`, loop(0, 0.42, false),
+      k === 4 ? "" : loop(1, 0.45, false),
+    ].join("\n")).join("\n");
+    const { fl, wq, zq } = centrelineOfGcode(text, H, 0).centreline;
+    const starts = Array.from(zq).filter((_, i) => (fl[i] & 1) && wq[i] === 90);
+    expect(starts).toEqual([20, 60, 100, 140]);
+  });
+
   test("keeps every loop once the slicer tags the widths itself", () => {
     expect(runs(print(true))).toBe(3 + 3);
   });
