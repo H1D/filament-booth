@@ -28,6 +28,7 @@ from mathutils import Matrix
 WORD_FEATURE = (1, 4)
 WORD_LAYER = (4, 2048)
 WORD_SPEED = (8192, 256)
+WORD_SLOT = (2097152, 8)
 SPEED_STEP_MMS = 2
 PLATE_EPS = 5e-6
 ROUGH_MIN = 0.05
@@ -157,7 +158,14 @@ def part_arrays(mesh, material):
     layer = np.minimum(unpack(word, WORD_LAYER), count - 1)
     speed = unpack(word, WORD_SPEED) * SPEED_STEP_MMS
     speed_rel = np.clip(speed / mesh['vRefMmS'] - 1, -1, 1)
-    rough = (layers['rough'][layer * 4 + feature] + speed_rel * material['speedGain']).astype(np.float32)
+    if 'palette' in material:
+        palette = material['palette']
+        slot = unpack(word, WORD_SLOT)
+        table = np.stack([m['layers']['rough'] for m in palette])
+        rough = table[slot, layer * 4 + feature]
+    else:
+        rough = layers['rough'][layer * 4 + feature]
+    rough = (rough + speed_rel * material['speedGain']).astype(np.float32)
 
     n = mesh['normal'].reshape(-1, 3).astype(np.float64)
     wall = feature == 0
@@ -293,7 +301,11 @@ def add_part(part):
     me.attributes.new('plate', 'FLOAT', 'POINT').data.foreach_set('value', plate)
     # Not "tangent": Cycles resolves that name to the UV tangent, not to this attribute.
     me.attributes.new('path_tangent', 'FLOAT_VECTOR', 'POINT').data.foreach_set('vector', tangent)
-    me.materials.append(bead_material(mat))
+    for surface in mat.get('palette', [mat]):
+        me.materials.append(bead_material(surface))
+    if 'palette' in mat:
+        slots = unpack(mesh['word'][mesh['index'][::3]].astype(np.int32), WORD_SLOT)
+        me.polygons.foreach_set('material_index', slots)
     t = part['toWorld']
     ob.matrix_world = Matrix([[t[c * 4 + r] for c in range(4)] for r in range(4)])
     collection = bpy.data.collections.new('lit_part')

@@ -4,6 +4,7 @@
  * + Fresnel-layered diffuse), procedural mottle/bump, thin-lens DoF, scrims,
  * analytic floor card ring, HDR world NEE, shadow catcher and OIDN guides.
  */
+import { BEAD_WORD } from "../print";
 import { GGX_EAVG_OFFSET, GGX_SCHLICK_IOR_S_OFFSET } from "./webgpu-tables";
 
 export const PATH_TRACE_WGSL = /* wgsl */ `
@@ -23,6 +24,12 @@ const GGX_E_OFFSET: u32 = 0u;
 const GGX_EAVG_OFFSET: u32 = ${GGX_EAVG_OFFSET}u;
 const GGX_S_OFFSET: u32 = ${GGX_SCHLICK_IOR_S_OFFSET}u;
 
+struct PartSlotMat {
+  colorIor: vec4<f32>,    // baseColor.rgb, ior
+  finish: vec4<f32>,      // anisotropy, mottleScale, mottleAmp, subsurface
+  plate: vec4<f32>,       // plateRough, plateTextured, grainPerM, bumpDistanceM
+};
+
 struct Params {
   dims: vec4<u32>,          // width, height, tileX, tileY
   tile: vec4<u32>,          // tileW, tileH, sampleIndex, totalSamples
@@ -30,21 +37,19 @@ struct Params {
   flags: vec4<u32>,         // hasPart, hasShadowCatcher, hasFloorRing, emitterCount
   studioOff: vec4<u32>,     // trisOff, posOff, normOff, matsOff (in vec4 units of studioBuf)
   auxOff: vec4<u32>,        // bhOff, emittersOff, bhRes, 0 (in f32 units of auxBuf)
-  hdrInfo: vec4<u32>,       // hdrW, hdrH, 0, 0
+  hdrInfo: vec4<u32>,       // hdrW, hdrH, paletteCount, 0
   clampFilter: vec4<f32>,   // clampDirect, clampIndirect, filterWidthPx, totalEmitterWeightStudio
   camPos: vec4<f32>,        // pos.xyz, fovYRad
   camRight: vec4<f32>,      // right.xyz, apertureRadiusM
   camUp: vec4<f32>,         // up.xyz, focusDistanceM
   camFwd: vec4<f32>,        // fwd.xyz, clipStartM
   worldInfo: vec4<f32>,     // strength, rotationRad, worldPower, totalEmitterWeightPart
-  partColorIor: vec4<f32>,  // baseColor.rgb, ior
-  partRough: vec4<f32>,     // anisotropy, mottleScale, mottleAmp, roughMin
-  partPlate: vec4<f32>,     // plateRough, plateTextured, grainPerM, bumpDistanceM
   floorRing0: vec4<f32>,    // centre.xyz, innerRadiusM
   floorRing1: vec4<f32>,    // outerRadiusM, keyRadiance, farRadiance, keyAzimuthRad
   partToWorld: mat4x4<f32>,
   worldToPart: mat4x4<f32>,
-  partRealism: vec4<f32>,   // surfaceWear, dust, subsurface, 0
+  partRealism: vec4<f32>,   // surfaceWear, dust, roughMin, 0
+  partPalette: array<PartSlotMat, ${BEAD_WORD.slot.size}>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -375,8 +380,7 @@ fn voronoi_3d_f1(coord: vec3<f32>) -> f32 {
   return voronoi_3d_f1_dist_col_r(coord).x;
 }
 
-fn plate_height(p_local: vec3<f32>) -> f32 {
-  let grain = params.partPlate.z;
+fn plate_height(p_local: vec3<f32>, grain: f32) -> f32 {
   let grit_scale = grain * (25000.0 / 6000.0);
   return voronoi_3d_f1(p_local * grain) + 0.35 * noise_fbm_3d_int(p_local * grit_scale, 2u);
 }
@@ -432,6 +436,16 @@ fn tri_intersect(
 fn load_part_pos(vi: u32) -> vec3<f32> {
   let o = vi * 3u;
   return vec3<f32>(partPos[o], partPos[o + 1u], partPos[o + 2u]);
+}
+
+fn unpack_plate(ay: u32) -> f32 {
+  return f32((ay >> 16u) & 1u);
+}
+
+fn part_slot_index(ay: u32) -> u32 {
+  let count = params.hdrInfo.z;
+  if (count <= 1u) { return 0u; }
+  return min(ay >> 17u, count - 1u);
 }
 
 fn load_studio_vec3(base_vec4: u32, idx: u32) -> vec3<f32> {
@@ -1473,6 +1487,8 @@ fn apply_plate_bump(
   n_obj_in: vec3<f32>,
   dPdx_w: vec3<f32>,
   dPdy_w: vec3<f32>,
+  grain: f32,
+  bump_dist: f32,
 ) -> vec3<f32> {
   let dPdx_o = mat3_mul_w2p(dPdx_w);
   let dPdy_o = mat3_mul_w2p(dPdy_w);
@@ -1484,12 +1500,12 @@ fn apply_plate_bump(
   if (absdet <= 1e-24) {
     return normal_p2w(n_obj_in);
   }
-  let hc = plate_height(p_local);
-  let hx = plate_height(p_local + dPdx_o * fw);
-  let hy = plate_height(p_local + dPdy_o * fw);
+  let hc = plate_height(p_local, grain);
+  let hx = plate_height(p_local + dPdx_o * fw, grain);
+  let hy = plate_height(p_local + dPdy_o * fw, grain);
   let surfgrad = (hx - hc) * Rx + (hy - hc) * Ry;
   let sgn = select(-1.0, 1.0, det >= 0.0);
-  let bumped_o = safe_normalize_fallback(fw * absdet * n_obj_in - params.partPlate.w * sgn * surfgrad, n_obj_in);
+  let bumped_o = safe_normalize_fallback(fw * absdet * n_obj_in - bump_dist * sgn * surfgrad, n_obj_in);
   return normal_p2w(bumped_o);
 }
 
@@ -1702,21 +1718,22 @@ fn trace_burley_exit(
   let a0 = partVerts[i0];
   let a1 = partVerts[i1];
   let a2 = partVerts[i2];
-  let n0p0 = unpack2x16snorm(a0.x); let n0p1 = unpack2x16snorm(a0.y);
-  let n1p0 = unpack2x16snorm(a1.x); let n1p1 = unpack2x16snorm(a1.y);
-  let n2p0 = unpack2x16snorm(a2.x); let n2p1 = unpack2x16snorm(a2.y);
-  let N_loc_raw = w0 * vec3<f32>(n0p0.x, n0p0.y, n0p1.x) + h_sel.u * vec3<f32>(n1p0.x, n1p0.y, n1p1.x) + h_sel.v * vec3<f32>(n2p0.x, n2p0.y, n2p1.x);
+  let n0p0 = unpack2x16snorm(a0.x); let n0z = unpack2x16snorm(a0.y).x;
+  let n1p0 = unpack2x16snorm(a1.x); let n1z = unpack2x16snorm(a1.y).x;
+  let n2p0 = unpack2x16snorm(a2.x); let n2z = unpack2x16snorm(a2.y).x;
+  let N_loc_raw = w0 * vec3<f32>(n0p0.x, n0p0.y, n0z) + h_sel.u * vec3<f32>(n1p0.x, n1p0.y, n1z) + h_sel.v * vec3<f32>(n2p0.x, n2p0.y, n2z);
   let N_obj = safe_normalize_fallback(N_loc_raw, Ng_loc);
   let n_obj_in = select(N_obj, -N_obj, entry_backfacing);
   var Ns_exit = normal_p2w(n_obj_in);
-  let plate_mask = w0 * n0p1.y + h_sel.u * n1p1.y + h_sel.v * n2p1.y;
+  let plate_mask = w0 * unpack_plate(a0.y) + h_sel.u * unpack_plate(a1.y) + h_sel.v * unpack_plate(a2.y);
+  let exit_plate = params.partPalette[part_slot_index(a0.y)].plate;
   var exit_bump = false;
-  if (plate_mask > 0.999 && params.partPlate.y > 0.5) {
+  if (plate_mask > 0.999 && exit_plate.y > 0.5) {
     exit_bump = true;
     var dPdx_w: vec3<f32>;
     var dPdy_w: vec3<f32>;
     surface_differentials(false, 0.0, 0.0, entry_hit_t, half_h, h_f, hit_Ps[picked], hit_Ngs[picked], &dPdx_w, &dPdy_w);
-    Ns_exit = apply_plate_bump(p_loc, n_obj_in, dPdx_w, dPdy_w);
+    Ns_exit = apply_plate_bump(p_loc, n_obj_in, dPdx_w, dPdy_w, exit_plate.z, exit_plate.w);
   }
   *out_p = hit_Ps[picked];
   *out_Ng = hit_Ngs[picked];
@@ -1958,6 +1975,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       var rough_val: f32;
       var aniso_val: f32 = 0.0;
       var ior_val: f32 = 1.5;
+      var sss_val: f32 = 0.0;
 
       if (hit.kind == HIT_PART) {
         on_part = true;
@@ -1983,11 +2001,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let a1 = partVerts[i1];
         let a2 = partVerts[i2];
 
-        let n0p0 = unpack2x16snorm(a0.x); let n0p1 = unpack2x16snorm(a0.y);
-        let n1p0 = unpack2x16snorm(a1.x); let n1p1 = unpack2x16snorm(a1.y);
-        let n2p0 = unpack2x16snorm(a2.x); let n2p1 = unpack2x16snorm(a2.y);
+        let n0p0 = unpack2x16snorm(a0.x); let n0z = unpack2x16snorm(a0.y).x;
+        let n1p0 = unpack2x16snorm(a1.x); let n1z = unpack2x16snorm(a1.y).x;
+        let n2p0 = unpack2x16snorm(a2.x); let n2z = unpack2x16snorm(a2.y).x;
 
-        let N_local_raw = w0 * vec3<f32>(n0p0.x, n0p0.y, n0p1.x) + hit.u * vec3<f32>(n1p0.x, n1p0.y, n1p1.x) + hit.v * vec3<f32>(n2p0.x, n2p0.y, n2p1.x);
+        let N_local_raw = w0 * vec3<f32>(n0p0.x, n0p0.y, n0z) + hit.u * vec3<f32>(n1p0.x, n1p0.y, n1z) + hit.v * vec3<f32>(n2p0.x, n2p0.y, n2z);
         var Ns_w = normal_p2w(safe_normalize_fallback(N_local_raw, Ng_local));
         if (entry_backfacing) { Ns_w = -Ns_w; }
         Ns = Ns_w;
@@ -2000,32 +2018,36 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Matches cb_shader_bead: cross(geometry.Normal (world), path_tangent (raw attribute))
         T_world = cross(N, pt_raw);
 
+        let slot_mat = params.partPalette[part_slot_index(a0.y)];
+        let rough_min = params.partRealism.z;
+
         let r0_h = unpack2x16float(a0.w).y;
         let r1_h = unpack2x16float(a1.w).y;
         let r2_h = unpack2x16float(a2.w).y;
         var bead_r = w0 * r0_h + hit.u * r1_h + hit.v * r2_h;
-        let mottle_amp = params.partRough.z;
+        let mottle_amp = slot_mat.finish.z;
         if (mottle_amp > 0.0) {
-          let m_noise = noise_fbm_3d_int(p_local * params.partRough.y, 3u);
+          let m_noise = noise_fbm_3d_int(p_local * slot_mat.finish.y, 3u);
           bead_r += (m_noise - 0.5) * mottle_amp;
         }
-        bead_r = clamp(bead_r, params.partRough.w, 1.0);
+        bead_r = clamp(bead_r, rough_min, 1.0);
 
-        let plate_mask = w0 * n0p1.y + hit.u * n1p1.y + hit.v * n2p1.y;
+        let plate_mask = w0 * unpack_plate(a0.y) + hit.u * unpack_plate(a1.y) + hit.v * unpack_plate(a2.y);
         let is_plate = plate_mask > 0.999;
 
-        base_color = params.partColorIor.xyz;
-        ior_val = params.partColorIor.w;
-        rough_val = select(bead_r, params.partPlate.x, is_plate);
+        base_color = slot_mat.colorIor.xyz;
+        ior_val = slot_mat.colorIor.w;
+        rough_val = select(bead_r, slot_mat.plate.x, is_plate);
         let wear = params.partRealism.x;
         if (wear > 0.0) {
           let smudge_amp = 1.05 * wear;
           let scuff_amp = 0.65 * wear;
           let smudge = (noise_fbm_3d_int(p_local * 32.0, 2u) - 0.5) * smudge_amp;
           let scuff = (noise_fbm_3d_int(p_local * 180.0, 3u) - 0.5) * scuff_amp;
-          rough_val = clamp(rough_val + smudge + scuff, params.partRough.w, 1.0);
+          rough_val = clamp(rough_val + smudge + scuff, rough_min, 1.0);
         }
-        aniso_val = select(params.partRough.x, 0.0, is_plate);
+        aniso_val = select(slot_mat.finish.x, 0.0, is_plate);
+        sss_val = slot_mat.finish.w;
 
         let dust = params.partRealism.y;
         if (dust > 0.0) {
@@ -2041,14 +2063,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
           aniso_val *= (1.0 - mask);
         }
 
-        if (is_plate && params.partPlate.y > 0.5) {
+        if (is_plate && slot_mat.plate.y > 0.5) {
           bump_correct = true;
           var dPdx_w: vec3<f32>;
           var dPdy_w: vec3<f32>;
           surface_differentials(bounce == 0u, jx, jy, hit.t, half_h, h_f, p_world, Ng, &dPdx_w, &dPdy_w);
           let N_obj = safe_normalize_fallback(N_local_raw, Ng_local);
           let n_obj_in = select(N_obj, -N_obj, entry_backfacing);
-          N = apply_plate_bump(p_local, n_obj_in, dPdx_w, dPdy_w);
+          N = apply_plate_bump(p_local, n_obj_in, dPdx_w, dPdy_w, slot_mat.plate.z, slot_mat.plate.w);
         }
       } else {
         // HIT_STUDIO
@@ -2089,7 +2111,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
       bsdf = setup_principled_dielectric(
         base_color, rough_val, aniso_val, ior_val, T_world, N, Ng, Ns, wi, min_ray_pdf, bump_correct,
-        select(0.0, params.partRealism.z, on_part && !had_diffuse_ancestor),
+        select(0.0, sss_val, on_part && !had_diffuse_ancestor),
       );
 
       if (!wrote_guides) {

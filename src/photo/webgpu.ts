@@ -8,8 +8,8 @@
  * BVH in ~0 ms.
  */
 import { frameFloats } from "../film";
-import { hiddenFacesSettled } from "../print";
-import type { BackdropSection, BeadMaterial, PartSection, PropItem, Scene } from "../scene";
+import { BEAD_WORD, hiddenFacesSettled, unpackBeadWord } from "../print";
+import { ROUGH_MIN, type BackdropSection, type BeadMaterial, type PartSection, type PropItem, type Scene } from "../scene";
 import { decodeRgbe, partNormals, partRoughness, pathTangents, plateMask, visiblePart, visiblePartInSlices, visibleTriangles, type WorldImage } from "./cycles-upload";
 import type { PhotoEngine } from "./photo";
 import { BVH_NODE_WORDS, buildBvhSync } from "./webgpu-bvh";
@@ -95,8 +95,13 @@ function quantizeSnorm16(v: number): number {
   return Math.round(c * 32767) & 0xffff;
 }
 
+export const MAX_PALETTE_SLOTS = BEAD_WORD.slot.size;
+export const PALETTE_SLOT_FLOATS = 12;
+const PALETTE_FLOAT_OFFSET = 96;
+const PARAMS_VEC4S = (PALETTE_FLOAT_OFFSET + MAX_PALETTE_SLOTS * PALETTE_SLOT_FLOATS) / 4;
+
 /** Packs vertices [0, mesh's count) of `mesh` into `out`, 4 words each. Every vertex stands alone. */
-function packPartVertsInto(mesh: PartSection["mesh"], material: BeadMaterial, out: Uint32Array): void {
+export function packPartVertsInto(mesh: PartSection["mesh"], material: BeadMaterial, out: Uint32Array): void {
   const nverts = mesh.position.length / 3;
   const normals = partNormals(mesh, material);
   const tangents = pathTangents(mesh);
@@ -106,17 +111,39 @@ function packPartVertsInto(mesh: PartSection["mesh"], material: BeadMaterial, ou
     const nx = quantizeSnorm16(normals[i * 3 + 0]);
     const ny = quantizeSnorm16(normals[i * 3 + 1]);
     const nz = quantizeSnorm16(normals[i * 3 + 2]);
-    const pl = quantizeSnorm16(plate[i]);
+    const slot = unpackBeadWord(mesh.word[i], BEAD_WORD.slot);
+    const flags = Number(plate[i] > 0.5) | (slot << 1);
     const tx = quantizeSnorm16(tangents[i * 3 + 0]);
     const ty = quantizeSnorm16(tangents[i * 3 + 1]);
     const tz = quantizeSnorm16(tangents[i * 3 + 2]);
     const rh = floatToHalf(rough[i]);
     const o = i * 4;
     out[o + 0] = nx | (ny << 16);
-    out[o + 1] = nz | (pl << 16);
+    out[o + 1] = nz | (flags << 16);
     out[o + 2] = tx | (ty << 16);
     out[o + 3] = tz | (rh << 16);
   }
+}
+
+/** Writes per-slot part material uniforms into `out` starting at `offset` floats; returns slot count. */
+export function writePartPalette(material: BeadMaterial | undefined, out: Float32Array, offset = 0): number {
+  if (!material) {
+    out[offset + 0] = 0.5; out[offset + 1] = 0.5; out[offset + 2] = 0.5; out[offset + 3] = 1.5;
+    out[offset + 4] = 0; out[offset + 5] = 0; out[offset + 6] = 0; out[offset + 7] = 0;
+    out[offset + 8] = 0.5; out[offset + 9] = 0; out[offset + 10] = 0; out[offset + 11] = 0;
+    return 0;
+  }
+  const slots = material.palette ?? [material];
+  const count = Math.min(slots.length, MAX_PALETTE_SLOTS);
+  for (let i = 0; i < count; i++) {
+    const s = slots[i];
+    const o = offset + i * PALETTE_SLOT_FLOATS;
+    out[o + 0] = s.baseColor[0]; out[o + 1] = s.baseColor[1]; out[o + 2] = s.baseColor[2]; out[o + 3] = s.ior;
+    out[o + 4] = s.anisotropy; out[o + 5] = s.mottleScale; out[o + 6] = s.mottleAmp; out[o + 7] = s.subsurface;
+    out[o + 8] = s.plate.rough; out[o + 9] = s.plate.textured ? 1 : 0;
+    out[o + 10] = s.plate.grainPerM; out[o + 11] = s.plate.bumpDistanceM;
+  }
+  return count;
 }
 
 const PACK_SLICE_VERTS = 262_144;
@@ -649,7 +676,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         readAlbBuf = device.createBuffer({ size: frameBytes, usage: USAGE.MAP_READ | USAGE.COPY_DST });
         readNrmBuf = device.createBuffer({ size: frameBytes, usage: USAGE.MAP_READ | USAGE.COPY_DST });
 
-        const traceUniformBuf = device.createBuffer({ size: 28 * 16, usage: USAGE.UNIFORM | USAGE.COPY_DST });
+        const traceUniformBuf = device.createBuffer({ size: PARAMS_VEC4S * 16, usage: USAGE.UNIFORM | USAGE.COPY_DST });
         const resolveUniformBuf = device.createBuffer({ size: 16, usage: USAGE.UNIFORM | USAGE.COPY_DST });
         transients.push(traceUniformBuf, resolveUniformBuf);
 
@@ -696,7 +723,7 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
           ],
         });
 
-        const paramsAb = new ArrayBuffer(28 * 16);
+        const paramsAb = new ArrayBuffer(PARAMS_VEC4S * 16);
         const pU32 = new Uint32Array(paramsAb);
         const pF32 = new Float32Array(paramsAb);
         pU32[0] = width; pU32[1] = height;
@@ -717,22 +744,19 @@ export function webgpuEngine(options: WebGpuEngineOptions = {}): PhotoEngine {
         pF32[48] = scene.world.strength; pF32[49] = scene.world.rotationRad;
         pF32[50] = scene.world.strength * hdrCache.envPower; pF32[51] = totalEmitterWeightPart;
 
-        const pMat = scene.part?.material;
-        pF32[52] = pMat?.baseColor[0] ?? 0.5; pF32[53] = pMat?.baseColor[1] ?? 0.5;
-        pF32[54] = pMat?.baseColor[2] ?? 0.5; pF32[55] = pMat?.ior ?? 1.5;
-        pF32[56] = pMat?.anisotropy ?? 0; pF32[57] = pMat?.mottleScale ?? 0;
-        pF32[58] = pMat?.mottleAmp ?? 0; pF32[59] = 0.05;
-        pF32[60] = pMat?.plate.rough ?? 0.5; pF32[61] = pMat?.plate.textured ? 1 : 0;
-        pF32[62] = pMat?.plate.grainPerM ?? 0; pF32[63] = pMat?.plate.bumpDistanceM ?? 0;
         const fc = scene.lights.floorCards;
-        pF32[64] = fc?.centre[0] ?? 0; pF32[65] = fc?.centre[1] ?? 0; pF32[66] = fc?.centre[2] ?? 0; pF32[67] = fc?.innerRadiusM ?? 0;
-        pF32[68] = fc?.outerRadiusM ?? 0; pF32[69] = fc?.keyRadiance ?? 0; pF32[70] = fc?.farRadiance ?? 0; pF32[71] = fc?.keyAzimuthRad ?? 0;
-        pF32.set(partToWorld, 72);
-        pF32.set(worldToPart, 88);
-        pF32[104] = pMat?.surfaceWear ?? 0;
-        pF32[105] = pMat?.dust ?? 0;
-        pF32[106] = pMat?.subsurface ?? 0;
-        pF32[107] = 0;
+        pF32[52] = fc?.centre[0] ?? 0; pF32[53] = fc?.centre[1] ?? 0; pF32[54] = fc?.centre[2] ?? 0; pF32[55] = fc?.innerRadiusM ?? 0;
+        pF32[56] = fc?.outerRadiusM ?? 0; pF32[57] = fc?.keyRadiance ?? 0; pF32[58] = fc?.farRadiance ?? 0; pF32[59] = fc?.keyAzimuthRad ?? 0;
+        pF32.set(partToWorld, 60);
+        pF32.set(worldToPart, 76);
+
+        const pMat = scene.part?.material;
+        pF32[92] = pMat?.surfaceWear ?? 0;
+        pF32[93] = pMat?.dust ?? 0;
+        pF32[94] = ROUGH_MIN;
+        pF32[95] = 0;
+        pU32[26] = writePartPalette(pMat, pF32, PALETTE_FLOAT_OFFSET);
+        pU32[27] = 0;
 
         const uploadMs = performance.now() - tUpload0;
         measureStage("resources", tUpload0);

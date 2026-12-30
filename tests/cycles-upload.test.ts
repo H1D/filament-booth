@@ -42,6 +42,15 @@ test("a layer past the table reads its last row", () => {
   expect(rough[0]).toBeCloseTo(0.52, 6);
 });
 
+test("the same bead speed and layer take their roughness from the printing filament", () => {
+  const m = mesh([packBeadWord(1, 1, 15), packBeadWord(1, 1, 15, 1)], new Array(6).fill(0), [1, 1]);
+  const matte = material(TABLE, [1, 1, 1]);
+  const silk = material(TABLE.map((r) => r - 0.1), [1, 1, 1]);
+  const rough = partRoughness(m, { ...matte, palette: [matte, silk] });
+  expect(rough[0]).toBeCloseTo(0.26, 6);
+  expect(rough[1]).toBeCloseTo(0.16, 6);
+});
+
 test("wall normals tilt less by their layer's flatten factor and skins keep theirs", () => {
   const s = Math.SQRT1_2;
   const m = mesh([packBeadWord(0, 1, 30), packBeadWord(1, 1, 30)], [s, 0, s, s, 0, s], [1, 1]);

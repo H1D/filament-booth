@@ -45,7 +45,7 @@ SAVE_LIMIT = 64 * 1024 * 1024
 FILAMENT_KEYS = ("filament_colour", "filament_type", "filament_settings_id")
 MAX_SLOTS = 64
 _HEX = re.compile(r"^#?([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?$")
-_TOOL = re.compile(rb"^T(\d+)\s*(?:;|$)", re.M)
+_TOOL = re.compile(rb"^[ \t]*T(\d+)(?=\s|;|$)", re.M)
 
 # Events after which the G-code on show is not the plate any more.
 CHANGES = frozenset({

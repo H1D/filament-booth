@@ -39,7 +39,7 @@ function layerJitter(runs: readonly Run[], jitter: number = JITTER): Map<number,
  * wall they end at), W clipped to the calibrated range. `jitter` is the wobble
  * sigma in mm; 0 gives a perfect printer, which the parity test relies on.
  */
-export function centreline(runs: Run[], H: number = H0, jitter: number = JITTER): Centreline {
+export function centreline(runs: Run[], H: number = H0, jitter: number = JITTER, tools?: readonly number[]): Centreline {
   const jit = layerJitter(runs, jitter);
   const P: number[] = [], Z: number[] = [], W: number[] = [], FL: number[] = [], V: number[] = [];
   for (const r of runs) {
@@ -54,7 +54,9 @@ export function centreline(runs: Run[], H: number = H0, jitter: number = JITTER)
       const dx = px[k + 1] - px[k], dy = py[k + 1] - py[k], l = Math.hypot(dx, dy);
       return [dx / l, dy / l];
     };
-    const fc = featureCode(r.feat), f1 = r.z <= H + 1e-6, s1 = px.length - 1;
+    const feature = featureCode(r.feat), slot = tools?.indexOf(r.tool ?? 0) ?? 0;
+    const flags = (feature << 1) | (slot << 3);
+    const f1 = r.z <= H + 1e-6, s1 = px.length - 1;
     const [ax, ay] = dir(0), [bx, by] = dir(s1 - 1);
     for (let k = 0; k <= s1; k++) {
       const w = Math.min(Math.max(pw[k], WIDTH_RANGE[0]), WIDTH_RANGE[1]);
@@ -62,7 +64,7 @@ export function centreline(runs: Run[], H: number = H0, jitter: number = JITTER)
       if (f1 && k === 0) { x -= ax * w / 4; y -= ay * w / 4; }
       if (f1 && k === s1) { x += bx * w / 4; y += by * w / 4; }
       P.push(x * 1e-3, y * 1e-3); Z.push(rint(r.z * 100)); W.push(rint(w * 200));
-      FL.push((k === 0 ? 1 : 0) | (fc << 1)); V.push(Math.min(Math.max(rint(pv[k] / 2), 0), 255));
+      FL.push((k === 0 ? 1 : 0) | flags); V.push(Math.min(Math.max(rint(pv[k] / 2), 0), 255));
     }
   }
   return {

@@ -40,6 +40,7 @@ export interface PartShadingGpu {
   readonly hidden: Uint8Array | undefined;
   readonly layers: BeadMaterial["layers"];
   readonly speedGain: number;
+  readonly paletteShading: BeadMaterial["palette"];
   readonly vertsBuf: GPUBuffer;
   readonly bytes: number;
 }
@@ -130,10 +131,28 @@ export function untilCancelled<T>(work: Promise<T>, signal: AbortSignal): Promis
 
 const cancelled = (signal: AbortSignal) => signal.aborted && signal.reason !== "finish";
 
+function sameSlotShading(
+  a: BeadMaterial["palette"],
+  b: BeadMaterial["palette"],
+): boolean {
+  if (a === b) return true;
+  return !!a && !!b && a.length === b.length
+    && a.every((slot, i) => slot.layers === b[i].layers && slot.speedGain === b[i].speedGain);
+}
+
+function shadingMatches(cached: PartShadingGpu | null, part: PartSection): boolean {
+  const mat = part.material;
+  return cached !== null && cached.mesh === part.mesh && cached.hidden === part.mesh.hidden
+    && cached.layers === mat.layers && cached.speedGain === mat.speedGain
+    && sameSlotShading(cached.paletteShading, mat.palette);
+}
+
 /** Whether two scenes need the same cached resources (part BVH and shading, studio, world). */
 function samePreparedWork(a: Scene, b: Scene): boolean {
-  return a.part?.mesh === b.part?.mesh && a.part?.material.layers === b.part?.material.layers
-    && a.part?.material.speedGain === b.part?.material.speedGain
+  const am = a.part?.material, bm = b.part?.material;
+  return a.part?.mesh === b.part?.mesh
+    && am?.layers === bm?.layers && am?.speedGain === bm?.speedGain
+    && sameSlotShading(am?.palette, bm?.palette)
     && a.backdrop === b.backdrop && a.props === b.props && a.world.hdrId === b.world.hdrId;
 }
 
@@ -196,10 +215,9 @@ export class SceneCache {
   holds(scene: Scene): boolean {
     const part = scene.part;
     if (part === null) return this.studio?.backdrop === scene.backdrop && this.studio.props === scene.props && this.hdr?.hdrId === scene.world.hdrId;
-    const mat = part.material, hidden = part.mesh.hidden;
+    const hidden = part.mesh.hidden;
     return this.partBlas?.mesh === part.mesh && this.partBlas.hidden === hidden
-      && this.partShading?.mesh === part.mesh && this.partShading.hidden === hidden
-      && this.partShading.layers === mat.layers && this.partShading.speedGain === mat.speedGain
+      && shadingMatches(this.partShading, part)
       && this.studio?.backdrop === scene.backdrop && this.studio.props === scene.props && this.hdr?.hdrId === scene.world.hdrId;
   }
 
@@ -402,15 +420,14 @@ export class SceneCache {
       }
 
       const mat = part.material;
-      if (!(this.partShading && this.partShading.mesh === part.mesh && this.partShading.hidden === hidden
-        && this.partShading.layers === mat.layers && this.partShading.speedGain === mat.speedGain)) {
+      if (!shadingMatches(this.partShading, part)) {
         if (this.partShading) { this.partShading.vertsBuf.destroy(); this.partShading = null; }
         const tPack = performance.now();
         const packed = await d.packPartVerts(await visible(), mat, pause);
         if (cancelled(signal)) throw signal.reason;
         d.measure("pack-verts", tPack);
         this.partShading = {
-          device, mesh: part.mesh, hidden, layers: mat.layers, speedGain: mat.speedGain,
+          device, mesh: part.mesh, hidden, layers: mat.layers, speedGain: mat.speedGain, paletteShading: mat.palette,
           vertsBuf: await d.upload(device, packed, pause), bytes: packed.byteLength,
         };
       }

@@ -95,14 +95,16 @@ export interface WorldImage {
 
 /** BeadMaterial's roughness before mottle: table[layer][feature] + speedRel * speedGain. */
 export function partRoughness(mesh: BeadMesh, material: BeadMaterial, out: Float32Array = new Float32Array(mesh.word.length)): Float32Array {
-  const { rough, count } = material.layers;
+  const { palette } = material;
   for (let v = 0; v < mesh.word.length; v++) {
     const word = mesh.word[v];
+    const surface = palette ? palette[unpackBeadWord(word, BEAD_WORD.slot)] : material;
+    const { rough, count } = surface.layers;
     const feature = unpackBeadWord(word, BEAD_WORD.feature);
     const layer = Math.min(unpackBeadWord(word, BEAD_WORD.layer), count - 1);
     const speed = unpackBeadWord(word, BEAD_WORD.speed) * SPEED_STEP_MMS;
     const speedRel = Math.min(1, Math.max(-1, speed / mesh.vRefMmS - 1));
-    out[v] = rough[layer * 4 + feature] + speedRel * material.speedGain;
+    out[v] = rough[layer * 4 + feature] + speedRel * surface.speedGain;
   }
   return out;
 }
@@ -148,10 +150,12 @@ export function wallTriangles(mesh: BeadMesh, out: Uint8Array = new Uint8Array(m
 
 /** Triangles of the part Cycles renders: those not marked hidden. */
 export function visibleTriangles(mesh: BeadMesh): number {
-  const { hidden } = mesh;
-  if (!hidden) return mesh.index.length / 3;
+  return mesh.hidden ? countGroup(mesh.hidden, 0) : mesh.index.length / 3;
+}
+
+function countGroup(groups: Uint8Array, selected: number): number {
   let n = 0;
-  for (let t = 0; t < hidden.length; t++) if (hidden[t] === 0) n++;
+  for (let t = 0; t < groups.length; t++) if (groups[t] === selected) n++;
   return n;
 }
 
@@ -160,7 +164,11 @@ export function visibleTriangles(mesh: BeadMesh): number {
  * and only the vertices they use, renumbered in order. The mesh itself unchanged when nothing is hidden.
  */
 export function visiblePart(mesh: BeadMesh): BeadMesh {
-  const steps = visiblePartSteps(mesh);
+  return compactPart(mesh, mesh.hidden, 0);
+}
+
+function compactPart(mesh: BeadMesh, groups: Uint8Array | undefined, selected: number): BeadMesh {
+  const steps = compactPartSteps(mesh, groups, selected);
   for (;;) {
     const step = steps.next();
     if (step.done) return step.value;
@@ -169,7 +177,7 @@ export function visiblePart(mesh: BeadMesh): BeadMesh {
 
 /** visiblePart, letting the page have a turn (`pause`) every few hundred thousand elements. */
 export async function visiblePartInSlices(mesh: BeadMesh, pause: () => Promise<void>): Promise<BeadMesh> {
-  const steps = visiblePartSteps(mesh);
+  const steps = compactPartSteps(mesh, mesh.hidden, 0);
   for (;;) {
     const step = steps.next();
     if (step.done) return step.value;
@@ -180,19 +188,17 @@ export async function visiblePartInSlices(mesh: BeadMesh, pause: () => Promise<v
 /** Elements between two turns of the page in visiblePartInSlices. A power of two, less one. */
 const SLICE_MASK = (1 << 19) - 1;
 
-/** visiblePart's work, yielding between slices. Both callers get the same arrays. */
-function* visiblePartSteps(mesh: BeadMesh): Generator<void, BeadMesh> {
-  const { hidden } = mesh;
-  if (!hidden) return mesh;
-  const tris = visibleTriangles(mesh);
-  if (tris === hidden.length) return mesh;
+function* compactPartSteps(mesh: BeadMesh, groups: Uint8Array | undefined, selected: number): Generator<void, BeadMesh> {
+  if (!groups) return mesh;
+  const tris = countGroup(groups, selected);
+  if (tris === groups.length) return mesh;
   yield;
   const nverts = mesh.position.length / 3;
   const index = new Uint32Array(tris * 3);
   const remap = new Int32Array(nverts).fill(-1);
-  for (let t = 0, o = 0; t < hidden.length; t++) {
+  for (let t = 0, o = 0; t < groups.length; t++) {
     if ((t & SLICE_MASK) === SLICE_MASK) yield;
-    if (hidden[t] !== 0) continue;
+    if (groups[t] !== selected) continue;
     for (let c = 0; c < 3; c++) {
       const v = mesh.index[3 * t + c];
       index[o++] = v;
@@ -342,9 +348,25 @@ function uploadFrame(M: CyclesModule, { film, camera }: Frame): void {
     camera.focusDistanceM, camera.clipStartM);
 }
 
-function uploadPart(M: CyclesModule, part: PartSection): void {
-  const { material } = part;
-  const mesh = visiblePart(part.mesh);
+function uploadPart(M: CyclesModule, { mesh, material, toWorld }: PartSection): void {
+  const { palette } = material;
+  if (!palette) return uploadFilament(M, visiblePart(mesh), material, toWorld);
+  const slots = visibleTriangleSlots(mesh);
+  for (const [slot, surface] of palette.entries()) {
+    const group = compactPart(mesh, slots, slot);
+    if (group.tris) uploadFilament(M, group, surface, toWorld);
+  }
+}
+
+function visibleTriangleSlots(mesh: BeadMesh): Uint8Array {
+  const slots = new Uint8Array(mesh.tris);
+  for (let t = 0; t < slots.length; t++) {
+    slots[t] = mesh.hidden?.[t] ? BEAD_WORD.slot.size : unpackBeadWord(mesh.word[mesh.index[3 * t]], BEAD_WORD.slot);
+  }
+  return slots;
+}
+
+function uploadFilament(M: CyclesModule, mesh: BeadMesh, material: BeadMaterial, toWorld: Mat4): void {
   const nverts = mesh.position.length / 3;
   const handle = onHeap(M, nverts * 3, (normals) => partNormals(mesh, material, normals), (normals) =>
     copyToHeap(M, mesh.position, (positions) =>
@@ -367,7 +389,7 @@ function uploadPart(M: CyclesModule, part: PartSection): void {
     onHeap(M, Math.ceil(ntris / 4), (view) => wallTriangles(mesh, new Uint8Array(view.buffer, view.byteOffset, ntris)),
       (index) => check(M, M._cb_mesh_shader_index(handle, index), "part shaders"));
   }
-  copyToHeap(M, Float32Array.from(part.toWorld), (tfm) => check(M, M._cb_object(handle, shader, walls, tfm, OBJECT_PART), "part"));
+  copyToHeap(M, Float32Array.from(toWorld), (tfm) => check(M, M._cb_object(handle, shader, walls, tfm, OBJECT_PART), "part"));
 }
 
 function uploadBackdrop(M: CyclesModule, backdrop: BackdropSection): void {

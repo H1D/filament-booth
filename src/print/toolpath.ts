@@ -1,4 +1,5 @@
 /** Parsed toolpath to centreline: which extrusions are visible, and the tables the print reports. */
+import { BOUNDS } from "../document";
 import type { Centreline } from "../print";
 import { INNER_WALL_MIN_WIDTH, JITTER, KEEP, PART } from "./calibration";
 import { centreline } from "./centreline";
@@ -26,10 +27,14 @@ export function tablesOf(tp: Toolpath): PrintTables {
  * and PrusaSlicer, which tag no bottom surface, are told apart by what lies
  * above them.
  */
-export function wallsToCentreline(tp: Toolpath, H: number, jitter: number = JITTER, shown: Run[] = shownRuns(tp)): Centreline {
-  const cl = centreline(shown, H, jitter);
+export function wallsToCentreline(tp: Toolpath, H: number, jitter: number = JITTER, shown: Run[] = shownRuns(tp)): Centreline & { tools: number[] } {
+  const active = new Set<number>();
+  for (const r of shown) active.add(r.tool ?? 0);
+  const tools = [...active].sort((a, b) => a - b);
+  if (tools.length > BOUNDS.paletteSize.max) throw new Error(`this print uses ${tools.length} visible filaments. Use up to ${BOUNDS.paletteSize.max} per plate`);
+  const cl = centreline(shown, H, jitter, tools);
   if (!cl.n) throw new Error("no walls or skins found in this G-code (it needs the feature comments Bambu Studio, OrcaSlicer, PrusaSlicer and Cura write)");
-  return cl;
+  return { ...cl, tools };
 }
 
 /** Beads are placed a layer height apart from the plate up, so a first layer of another height cannot be placed. */

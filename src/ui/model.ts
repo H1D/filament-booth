@@ -9,12 +9,12 @@
  * document.
  */
 import {
-  DEFAULT_IMPERFECTIONS, DEFAULT_SLICE, defaultDocument,
+  DEFAULT_IMPERFECTIONS, DEFAULT_SLICE, defaultDocument, isSame,
   type BoothDocument, type LookId, type StudioLight,
 } from "../document";
 import { applyFilamentPreset, setFocal, type Edit } from "../edits";
 import { LOOK_PRESETS } from "../presets";
-import type { BeadMesh, PrintSource, PrintState } from "../print";
+import type { BeadMesh, LoadedPrint, PrintSource, PrintState } from "../print";
 import { defaultFStopForPart, framePart } from "../scene";
 
 export const SECTION_IDS = ["look", "photo", "filament", "lights", "camera", "world", "props", "part", "setup", "agent"] as const;
@@ -35,16 +35,7 @@ export const SECTION_TITLES: Record<SectionId, string> = {
 
 export const DEFAULTS: Readonly<BoothDocument> = defaultDocument();
 
-/** Deep equality for plain JSON data. */
-export function isSame(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => isSame(x, b[i]));
-  }
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && isSame(Reflect.get(a, k), Reflect.get(b, k)));
-}
+export { isSame };
 
 /** "monotonic-line" to "Monotonic line". */
 export function titleCase(id: string): string {
@@ -123,8 +114,9 @@ export interface SectionState {
 
 const resetSlicing: Edit = (d) => { d.slicing = { ...DEFAULT_SLICE }; };
 
-const resetFilament = (presetId: BoothDocument["filament"]["presetId"]): Edit => (d) => {
-  applyFilamentPreset(presetId ?? DEFAULTS.filament.presetId ?? "petg-basic")(d);
+const resetFilament = (multicolour: boolean): Edit => (d) => {
+  d.filament.palette = null;
+  if (!multicolour) applyFilamentPreset(d.filament.presetId ?? DEFAULTS.filament.presetId ?? "petg-basic")(d);
   d.filament.imperfections = { ...DEFAULT_IMPERFECTIONS };
   d.filament.bed = "auto";
 };
@@ -146,10 +138,12 @@ const resetBackdropColour = (base: LookId): Edit => (d) => {
   d.output.transparentBackground = DEFAULTS.output.transparentBackground;
 };
 
+export function loadedPrint(print: PrintState): LoadedPrint | null {
+  return print.status === "ready" || print.status === "error" ? print.loaded : null;
+}
+
 function loadedMesh(print: PrintState): BeadMesh | null {
-  if (print.status === "ready") return print.loaded.mesh;
-  if (print.status === "error") return print.loaded?.mesh ?? null;
-  return null;
+  return loadedPrint(print)?.mesh ?? null;
 }
 
 /**
@@ -210,9 +204,10 @@ export function sectionState(id: SectionId, ctx: SectionContext): SectionState {
     }
     case "filament": {
       const f = doc.filament;
-      const modified = ctx.filamentModified || f.presetId === null
+      const multicolour = !!loadedPrint(ctx.print)?.sliced.palette;
+      const modified = ctx.filamentModified || (!multicolour && f.presetId === null)
         || !isSame(f.imperfections, DEFAULT_IMPERFECTIONS) || f.bed !== "auto";
-      return { modified, reset: resetFilament(f.presetId) };
+      return { modified, reset: resetFilament(multicolour) };
     }
     case "lights":
       return doc.lookBase === null || look === null

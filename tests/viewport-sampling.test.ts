@@ -11,18 +11,19 @@ const shaderField = (word: number, f: WordField): number => {
 
 describe("BEAD_WORD in the shader", () => {
   test("every packable word is an exact float32, so the shader's float arithmetic is exact", () => {
-    const max = packBeadWord(3, BEAD_WORD.layer.size - 1, BEAD_WORD.speed.size - 1);
+    const max = packBeadWord(3, BEAD_WORD.layer.size - 1, BEAD_WORD.speed.size - 1, BEAD_WORD.slot.size - 1);
     expect(max).toBeLessThan(2 ** 24);
     expect(Math.fround(max)).toBe(max);
   });
 
-  test("the shader's field constants recover feature, layer and speed from packed words", () => {
+  test("the shader recovers feature, layer, speed and filament slot from packed words", () => {
     let seed = 7;
-    const rand = (n: number) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed % n; };
+    const rand = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return Math.floor(seed / 2 ** 32 * n); };
     for (let i = 0; i < 5000; i++) {
-      const f = rand(4), l = rand(BEAD_WORD.layer.size), s = rand(BEAD_WORD.speed.size);
-      const w = packBeadWord(f, l, s);
-      expect([shaderField(w, BEAD_WORD.feature), shaderField(w, BEAD_WORD.layer), shaderField(w, BEAD_WORD.speed)]).toEqual([f, l, s]);
+      const f = rand(4), l = rand(BEAD_WORD.layer.size), s = rand(BEAD_WORD.speed.size), slot = rand(BEAD_WORD.slot.size);
+      const w = packBeadWord(f, l, s, slot);
+      expect([shaderField(w, BEAD_WORD.feature), shaderField(w, BEAD_WORD.layer), shaderField(w, BEAD_WORD.speed),
+        shaderField(w, BEAD_WORD.slot)]).toEqual([f, l, s, slot]);
     }
   });
 

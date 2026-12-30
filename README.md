@@ -2,7 +2,7 @@
 
 # Filament booth
 
-Product photos of 3D-printed parts, made in a browser tab. Drop an STL or a G-code on
+Product photos of 3D-printed parts, made in a browser tab. Drop an STL, 3MF or G-code file on
 **[booth.artems.net](https://booth.artems.net)** and press PHOTO.
 
 ![A close-up of an orange 3DBenchy with every layer line visible](docs/media/hero.jpg)
@@ -25,6 +25,21 @@ a link in the same browser restores the model and exact camera automatically (or
 for a hosted STL/G-code).
 
 ![The booth with a Benchy open: the live preview, the photo card and the controls](docs/media/app.png)
+
+## Multicolour prints
+
+Open G-code, a sliced `.gcode.3mf` or a painted OrcaSlicer or Bambu Studio `.3mf` project.
+Under **Filament**, select a numbered swatch to change its colour, material or gloss.
+**Reset Filament** restores the file colours. The bed and imperfections apply to the whole print.
+
+The booth shows up to eight filaments used on the visible print. Numbers follow the slicer,
+so slots 2 and 4 can appear on their own. If a colour is missing, the booth suggests one.
+G-code needs tool selections such as `T0` and `T1`. A pause for a manual swap alone
+doesn't identify the next filament.
+
+Project files use the booth's slicing settings and preserve part assignments and facet paint.
+For exact slicer paths, modifiers or mirrored parts with several colours in one triangle,
+export a sliced plate from the slicer.
 
 ## Works offline
 

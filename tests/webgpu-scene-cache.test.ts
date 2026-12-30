@@ -35,6 +35,7 @@ function setup(options: { busy?: () => boolean; now?: () => number } = {}) {
   const builds: { signal: AbortSignal; done: ReturnType<typeof deferred<BvhData>> }[] = [];
   const timers: { fn: () => void; ms: number; live: boolean }[] = [];
   const buffers: FakeBuffer[] = [];
+  let packs = 0;
   let hidden = false;
   const visibilityListeners = new Set<() => void>();
   const deps: CacheDeps = {
@@ -50,7 +51,7 @@ function setup(options: { busy?: () => boolean; now?: () => number } = {}) {
       builds.push({ signal, done });
       return done.promise;
     },
-    packPartVerts: async () => new Uint32Array(4),
+    packPartVerts: async () => { packs++; return new Uint32Array(4); },
     buildStudio: () => ({ u32: new Uint32Array(4), trisOff: 0, posOff: 0, normOff: 0, matsOff: 0 }),
     loadWorld: async () => ({ width: 1, height: 1, envPower: 1, packed: new Float32Array(4) }),
     upload: async (device) => {
@@ -74,7 +75,7 @@ function setup(options: { busy?: () => boolean; now?: () => number } = {}) {
   const liveTimers = () => timers.filter((t) => t.live);
   const hide = () => { hidden = true; for (const fn of visibilityListeners) fn(); };
   const show = () => { hidden = false; for (const fn of visibilityListeners) fn(); };
-  return { cache, builds, timers, liveTimers, buffers, released, rt, hide, show };
+  return { cache, builds, timers, liveTimers, buffers, released, rt, hide, show, packCount: () => packs };
 }
 
 /** A render's resource step, as the engine runs it. */
@@ -473,5 +474,81 @@ describe("SceneCache", () => {
     await tick();
     expect(builds.length).toBe(1);
     expect(cache.holdsAnything).toBe(false);
+  });
+
+  test("recolouring a palette slot keeps both BVH and shading vertices; changing a slot's layers repacks without BVH rebuild", async () => {
+    const { cache, builds, rt, packCount } = setup();
+    const m = mesh();
+    const device = rt("a");
+    const l0 = { count: 1, rough: Float32Array.of(0.3, 0.3, 0.3, 0.3), flatten: Float32Array.of(1), heat: Float32Array.of(0) };
+    const l1 = { count: 1, rough: Float32Array.of(0.6, 0.6, 0.6, 0.6), flatten: Float32Array.of(1), heat: Float32Array.of(0) };
+    const l1Gloss = { count: 1, rough: Float32Array.of(0.15, 0.15, 0.15, 0.15), flatten: Float32Array.of(1), heat: Float32Array.of(0) };
+    const makeScene = (slot1Color: readonly [number, number, number], slot1Layers: typeof l1, withPalette = true): Scene => {
+      const s0 = { baseColor: [0.1, 0.1, 0.1], layers: l0, speedGain: 0 };
+      const s1 = { baseColor: slot1Color, layers: slot1Layers, speedGain: 0 };
+      const material = withPalette ? { ...s0, palette: [s0, s1] } : s0;
+      return { ...base, part: { mesh: m, material } as unknown as PartSection };
+    };
+
+    const first = makeScene([0.8, 0.1, 0.1], l1);
+    const r1 = render(cache, first, device);
+    await tick();
+    builds[0].done.resolve(bvhData());
+    expect((await r1).bvhCached).toBe(false);
+    expect(builds.length).toBe(1);
+    expect(packCount()).toBe(1);
+    const firstVerts = cache.partShading?.vertsBuf as unknown as FakeBuffer;
+
+    const recoloured = makeScene([0.1, 0.2, 0.9], l1);
+    expect(cache.holds(recoloured)).toBe(true);
+    const r2 = await render(cache, recoloured, device);
+    expect(r2.bvhCached).toBe(true);
+    expect(builds.length).toBe(1);
+    expect(packCount()).toBe(1);
+    expect(firstVerts.destroyed).toBe(false);
+
+    const glossChanged = makeScene([0.1, 0.2, 0.9], l1Gloss);
+    expect(cache.holds(glossChanged)).toBe(false);
+    const r3 = await render(cache, glossChanged, device);
+    expect(r3.bvhCached).toBe(true);
+    expect(builds.length).toBe(1);
+    expect(packCount()).toBe(2);
+    expect(firstVerts.destroyed).toBe(true);
+    const secondVerts = cache.partShading?.vertsBuf as unknown as FakeBuffer;
+
+    const mono = makeScene([0.1, 0.2, 0.9], l1Gloss, false);
+    expect(cache.holds(mono)).toBe(false);
+    const r4 = await render(cache, mono, device);
+    expect(r4.bvhCached).toBe(true);
+    expect(builds.length).toBe(1);
+    expect(packCount()).toBe(3);
+    expect(secondVerts.destroyed).toBe(true);
+  });
+
+  test("a head start edit changing a palette slot's layers supersedes shading while reusing the early BVH", async () => {
+    const { cache, builds, rt, packCount } = setup();
+    const m = mesh();
+    const device = rt("a");
+    const signal = new AbortController().signal;
+    const l0 = { count: 1, rough: Float32Array.of(0.3, 0.3, 0.3, 0.3), flatten: Float32Array.of(1), heat: Float32Array.of(0) };
+    const l1a = { count: 1, rough: Float32Array.of(0.5, 0.5, 0.5, 0.5), flatten: Float32Array.of(1), heat: Float32Array.of(0) };
+    const l1b = { count: 1, rough: Float32Array.of(0.2, 0.2, 0.2, 0.2), flatten: Float32Array.of(1), heat: Float32Array.of(0) };
+    const sceneWith = (l1: typeof l1a): Scene => {
+      const s0 = { layers: l0, speedGain: 0 };
+      const s1 = { layers: l1, speedGain: 0 };
+      return { ...base, part: { mesh: m, material: { ...s0, palette: [s0, s1] } } as unknown as PartSection };
+    };
+    const first = cache.prepare(sceneWith(l1a), signal, async () => device, Promise.resolve(4));
+    await tick();
+    const edited = sceneWith(l1b);
+    const second = cache.prepare(edited, signal, async () => device, Promise.resolve(4));
+    await tick();
+    expect(builds.length).toBe(1);
+    expect(builds[0].signal.aborted).toBe(false);
+    builds[0].done.resolve(bvhData());
+    await Promise.all([first, second]);
+    expect(builds.length).toBe(1);
+    expect(cache.holds(edited)).toBe(true);
+    expect(packCount()).toBeGreaterThanOrEqual(1);
   });
 });

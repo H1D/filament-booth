@@ -12,7 +12,7 @@ import { parse } from "../src/print/gcode";
 import { readHeader } from "../src/print/header";
 import { PrintSession } from "../src/print/session";
 import { stlFromObj, triangleSoup } from "../src/print/stl";
-import { hasGcode, stlFrom3mf } from "../src/print/threemf";
+import { hasGcode, sliceInputFrom3mf } from "../src/print/threemf";
 import { shownRuns } from "../src/print/toolpath";
 import { gcodeSource, recordingJob, zip } from "./support/print";
 
@@ -122,15 +122,21 @@ describe("PrusaSlicer binary G-code", () => {
 });
 
 describe("3MF models", () => {
+  async function plainStl(buf: ArrayBuffer): Promise<ArrayBuffer> {
+    const stl = await sliceInputFrom3mf(buf);
+    if (!stl) throw new Error("expected plain STL");
+    return stl;
+  }
+
   test("a PrusaSlicer project holds no G-code, and gives its mesh as placed", async () => {
     const buf = bufferOf(fixture("cube-prusa.3mf"));
     expect(hasGcode(buf)).toBe(false);
-    expect(shape(await stlFrom3mf(buf))).toEqual({ triangles: 12, size: [8, 8, 1] });
+    expect(shape(await plainStl(buf))).toEqual({ triangles: 12, size: [8, 8, 1] });
   });
 
   test("components are transformed, scaled and repeated", async () => {
     // four copies of a 2 x 4 x 1 box: two turned on X, one stretched to 4 mm, one plain
-    expect(shape(await stlFrom3mf(bufferOf(fixture("orca-shared-mesh-components.3mf"))))).toEqual({ triangles: 48, size: [82, 5, 4] });
+    expect(shape(await plainStl(bufferOf(fixture("orca-shared-mesh-components.3mf"))))).toEqual({ triangles: 48, size: [82, 5, 4] });
   });
 
   test("Bambu / Orca projects keep their meshes in other model files, in other units", async () => {
@@ -147,7 +153,7 @@ describe("3MF models", () => {
       { name: "3D/3dmodel.model", text: root, deflate: true },
       { name: "3D/Objects/part_1.model", text: box, deflate: true },
     ]);
-    expect(shape(await stlFrom3mf(buf))).toEqual({ triangles: 2, size: [20, 20, 30] });
+    expect(shape(await plainStl(buf))).toEqual({ triangles: 2, size: [20, 20, 30] });
   });
 
   test("a transform is in its own file's unit, and a mirrored one keeps the faces outward", async () => {
@@ -155,7 +161,7 @@ describe("3MF models", () => {
       <triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources></model>`;
     const root = `<model unit="millimeter"><resources><object id="2"><components><component p:path="/3D/tri.model" objectid="1" transform="-1 0 0 0 1 0 0 0 1 5 0 0"/></components></object></resources>
       <build><item objectid="2"/></build></model>`;
-    const soup = triangleSoup(await stlFrom3mf(zip([{ name: "3D/3dmodel.model", text: root, deflate: false }, { name: "3D/tri.model", text: tri, deflate: false }])));
+    const soup = triangleSoup(await plainStl(zip([{ name: "3D/3dmodel.model", text: root, deflate: false }, { name: "3D/tri.model", text: tri, deflate: false }])));
     expect(Math.max(...[soup[0], soup[3], soup[6]])).toBeCloseTo(5); // 5 mm, not 5 cm
     const [ax, ay, , bx, by, , cx, cy] = soup;
     expect((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)).toBeGreaterThan(0); // still facing +z

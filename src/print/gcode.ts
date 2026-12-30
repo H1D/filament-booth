@@ -2,10 +2,12 @@
  * G-code text to extrusion runs, plus the slicer's own header comments.
  * Millimetres and plate coordinates throughout.
  */
+import { BOUNDS } from "../document";
 import { ARC_TOL, DEFAULT_WIDTH, FILAMENT_DIAMETER, H0 } from "./calibration";
 
 /** One continuous extrusion: points, widths (mm) and feed (mm/s) run in parallel. */
 export interface Run {
+  tool?: number;
   feat: string | null;
   layer: number; // 0-based counter of layer changes
   z: number;
@@ -99,6 +101,7 @@ function seconds(s: string): number {
  */
 export function parse(text: string, H: number = H0): Toolpath {
   const runs: Run[] = [], lt: number[] = [], lf: number[] = [];
+  let tool = 0, flushing = false;
   let cur: Run | null = null, x = 0, y = 0, z = 0, absolute = true, feat: string | null = null, w = DEFAULT_WIDTH, layer = -1, pos = 0;
   let feed = 50, acc = 6000, fan = 0, total = 0, widthFromE = true, layerMark = -1, absoluteE = false, lastE = 0, otherSlicer = false;
   const featureOf = (tag: string): string => {
@@ -119,7 +122,9 @@ export function parse(text: string, H: number = H0): Toolpath {
     const c0 = text.charCodeAt(pos);
     if (c0 === 59) { // ;
       const mark = LAYER_MARKS.findIndex((m) => text.startsWith(m, pos));
-      if (text.startsWith("; FEATURE:", pos)) { feat = featureOf(text.slice(pos + 10, eol).trim()); cur = null; }
+      if (text.startsWith("; FLUSH_START", pos)) { flushing = true; cur = null; }
+      else if (text.startsWith("; FLUSH_END", pos)) flushing = false;
+      else if (text.startsWith("; FEATURE:", pos)) { feat = featureOf(text.slice(pos + 10, eol).trim()); cur = null; }
       else if (text.startsWith(";TYPE:", pos)) { feat = featureOf(text.slice(pos + 6, eol).trim()); cur = null; }
       else if (text.startsWith("; LINE_WIDTH:", pos)) { w = parseFloat(text.slice(pos + 13, eol)); widthFromE = false; }
       else if (text.startsWith(";WIDTH:", pos)) { w = parseFloat(text.slice(pos + 7, eol)); widthFromE = false; }
@@ -129,6 +134,10 @@ export function parse(text: string, H: number = H0): Toolpath {
       } else if (text.startsWith("; model printing time:", pos)) total = seconds(text.slice(pos, eol).split(";")[1]); // Bambu / Orca, e.g. 5h 58m 42s
       else if (text.startsWith(";TIME:", pos) && !total) total = parseFloat(text.slice(pos + 6, eol)) || 0; // Cura, in seconds
       else if (text.startsWith("; estimated printing time (normal mode) =", pos)) total = seconds(text.slice(pos + 41, eol)); // PrusaSlicer
+    } else if (c0 === 84 || c0 === 32 || c0 === 9) {
+      // The A1's start script indents Tn. T255 (unload) and T1000 (AMS check) aren't slots.
+      const selected = /^\s*T(\d+)(?=\s|;|$)/.exec(text.slice(pos, eol));
+      if (selected && +selected[1] <= BOUNDS.tool.max && +selected[1] !== tool) { tool = +selected[1]; cur = null; }
     } else if (c0 === 77) { // M
       const line = text.slice(pos, eol);
       if (line.startsWith("M82") && !/\d/.test(line[3] ?? "")) absoluteE = true;
@@ -166,9 +175,9 @@ export function parse(text: string, H: number = H0): Toolpath {
           for (let k = 0, px = x, py = y; k < arcBuf.length; k += 2) { len += Math.hypot(arcBuf[k] - px, arcBuf[k + 1] - py); px = arcBuf[k]; py = arcBuf[k + 1]; }
         } else len = Math.hypot(nx - x, ny - y);
         spend(moveTime(Math.hypot(len, nz - z) || Math.abs(e), feed, acc));
-        if (e > 0 && moved && Math.abs(nz - z) < 1e-6) {
+        if (!flushing && e > 0 && moved && Math.abs(nz - z) < 1e-6) {
           if (widthFromE && len > 0) w = e * filamentArea / (len * H) + H * (1 - Math.PI / 4);
-          if (!cur) { cur = { feat, layer, z, pts: [x, y], w: [w], v: [feed] }; runs.push(cur); }
+          if (!cur) { cur = { tool, feat, layer, z, pts: [x, y], w: [w], v: [feed] }; runs.push(cur); }
           const before = cur.pts.length;
           if (arc) cur.pts.push(...arcBuf);
           else cur.pts.push(nx, ny);

@@ -128,7 +128,7 @@ startOffline({ production: import.meta.env.PROD, navigator, window, open: (file)
 
 // In OrcaSlicer: every slice opens here, in the filament it prints with, and photos save through the plugin.
 const orca = orcaBridge === null ? null : new OrcaLink(orcaBridge, {
-  open: (file, options) => booth.open(file, options),
+  open: (file, options) => booth.open(file, { ...options, fromOrca: true }),
   applyFilament: (filament) => { booth.update(filamentEdit(filament)); },
 });
 orca?.start();

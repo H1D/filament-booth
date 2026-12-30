@@ -115,6 +115,21 @@ test("another light, backdrop, world or pose reuses the worker in studio mode; a
   expect(await shoot(engine, { ...culled, camera: { ...culled.camera, fovYRad: 0.3 } })).toBe(next);
 });
 
+test("a multicolour part keeps its studio session until a pose change must move every filament", async () => {
+  const engine = cyclesEngine(), base = fixture("a", small);
+  if (!base.part) throw new Error("fixture a has a part");
+  const material = base.part.material;
+  const part = { ...base.part, material: { ...material, palette: [material, material] } };
+  const scene = { ...base, part };
+  const first = await shoot(engine, scene);
+  const relit = { ...scene, world: { ...scene.world, strength: 2 } };
+  expect(await shoot(engine, relit)).toBe(first);
+  expect(await shoot(engine, moved(relit))).toBe(first);
+  const turned = await shoot(engine, { ...relit, part: { ...part, toWorld: [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2e-5, 1] } });
+  expect(first.terminated).toBe(true);
+  expect(turned.requests[0].mode).toBe("full");
+});
+
 test("a parked worker is ended after IDLE_MS", async () => {
   vi.useFakeTimers();
   const engine = cyclesEngine(), scene = fixture("a", small);

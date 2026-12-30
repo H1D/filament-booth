@@ -1,13 +1,15 @@
+import { use, useState } from "react";
 import {
   BED_TYPES, BOUNDS, DEFAULT_GLOSS, DEFAULT_IMPERFECTIONS, FILAMENT_PRESET_IDS, OVERLAYS,
-  type FeatureCode, type FilamentChoice, type FilamentRecipe,
+  type FeatureCode, type FilamentChoice, type FilamentFinish, type FilamentRecipe,
 } from "../document";
-import { applyFilamentPreset } from "../edits";
+import { editFinish } from "../edits";
+import { paletteSource, printPalette } from "../palette";
 import { FILAMENT_PRESETS } from "../presets";
-import { ColorField, Fold, Group, Scope, Select, Slider, type Option } from "./controls";
+import { ColorField, Fold, Group, Scope, Segmented, Select, Slider, type Option } from "./controls";
 import { linear } from "./mappings";
-import { useDoc, useEdit, useHost } from "./hooks";
-import { isSame, restoreOf, titleCase } from "./model";
+import { SceneKeyContext, useDoc, useEdit, useHost, usePrint } from "./hooks";
+import { isSame, loadedPrint, titleCase } from "./model";
 
 const GLOSS = linear(BOUNDS.gloss);
 const IOR = linear(BOUNDS.ior);
@@ -37,40 +39,59 @@ const FEATURES: readonly { code: FeatureCode; label: string; hint: string }[] = 
 ];
 
 export function FilamentPanel() {
-  const { filament: f } = useDoc();
+  const { filament } = useDoc();
+  const palette = printPalette(filament, loadedPrint(usePrint()));
+  const [tool, selectTool] = useState<number>();
+  const active = palette?.slots.find((slot) => slot.tool === tool) ?? palette?.slots[0];
+  const target = active && palette ? { ...active, source: palette.source } : null;
+  const scene = use(SceneKeyContext);
+  const fieldKey = active && palette ? `${scene}/${palette.source}/${active.tool}` : scene;
+  const f = active?.finish ?? filament;
   const { booth, ui } = useHost();
   const edit = useEdit();
   const preset = f.presetId === null ? null : FILAMENT_PRESETS[f.presetId].recipe;
-  const setRecipe = (change: (r: FilamentRecipe) => void) => { edit((d) => { change(d.filament.recipe); }); };
+  const setFinish = (change: (x: FilamentFinish) => void) => { edit(editFinish(target, change)); };
+  const setRecipe = (change: (r: FilamentRecipe) => void) => { setFinish((x) => { change(x.recipe); }); };
   const setFilament = (change: (x: FilamentChoice) => void) => { edit((d) => { change(d.filament); }); };
   const setImperfection = (change: (x: FilamentChoice["imperfections"]) => void) => { edit((d) => { change(d.filament.imperfections); }); };
 
   return (
-    <Scope name="Filament">
+    <SceneKeyContext value={fieldKey}><Scope name="Filament">
+      {palette && active && (
+        <Segmented label="Filament slot" value={String(active.tool)}
+          hint="Pick a slot to edit its colour, material and gloss. The bed and print imperfections apply to every slot."
+          options={palette.slots.map(({ tool, finish, name }) => ({
+            value: String(tool), label: String(tool + 1),
+            content: <><span className="swatch" style={{ backgroundColor: finish.recipe.colorHex }} title={name ?? undefined} />{tool + 1}</>,
+          }))}
+          onChange={(v) => { selectTool(Number(v)); }} />
+      )}
       <Select label="Material" value={f.presetId ?? ""} options={PRESETS}
         hint={f.presetId !== null && !FILAMENT_PRESETS[f.presetId].calibrated
           ? "The finish of a real filament; a colour or gloss you set stays. This one is an estimate, not yet matched to a photo."
           : "The finish of a real filament, and its colour unless you set your own. A gloss you set stays."}
         onChange={(id) => {
-          // The colour and gloss picked by hand are the user's, not the material's: they stay when the material changes.
           const old = f.presetId === null ? null : FILAMENT_PRESETS[f.presetId].recipe;
-          const own = old === null || f.recipe.colorHex !== old.colorHex ? f.recipe.colorHex : null;
-          const gloss = f.gloss;
-          // Anything else edited by hand (the Advanced sliders) is replaced, and the toast says so.
+          const keepColour = active !== undefined || old === null || f.recipe.colorHex !== old.colorHex;
           const tuned = old === null || !isSame({ ...f.recipe, colorHex: "" }, { ...old, colorHex: "" });
-          // Undo puts back the material and the settings it replaced, never the colour or gloss, which it kept.
-          const undo = restoreOf(booth.doc, ["filament.presetId", ...Object.keys(f.recipe).filter((k) => k !== "colorHex").map((k) => `filament.recipe.${k}`)]);
-          edit((d) => {
-            applyFilamentPreset(id)(d);
-            if (own !== null) d.filament.recipe.colorHex = own;
-            d.filament.gloss = gloss;
+          setFinish((x) => {
+            x.presetId = id;
+            x.recipe = structuredClone(FILAMENT_PRESETS[id].recipe);
+            if (keepColour) x.recipe.colorHex = f.recipe.colorHex;
           });
-          if (tuned) ui.toast(`Switched to ${FILAMENT_PRESETS[id].label}. It replaced your Advanced material settings.`, () => { edit(undo); });
+          if (tuned) ui.toast(`Switched to ${FILAMENT_PRESETS[id].label}. It replaced your Advanced material settings.`, () => {
+            if (paletteSource(loadedPrint(booth.print)) !== (palette?.source ?? null)) return;
+            setFinish((x) => {
+              x.presetId = f.presetId;
+              x.recipe = { ...f.recipe, colorHex: x.recipe.colorHex };
+            });
+          });
         }} />
-      <ColorField label="Colour" value={f.recipe.colorHex} onChange={(hex) => { setRecipe((r) => { r.colorHex = hex; }); }} />
+      <ColorField label="Colour" value={f.recipe.colorHex}
+        hint={active?.colorHex === null ? "The file has no colour for this slot. Pick one to replace the suggested colour." : undefined} onChange={(hex) => { setRecipe((r) => { r.colorHex = hex; }); }} />
       <Slider label="Gloss" mapping={GLOSS} value={f.gloss} defaultValue={DEFAULT_GLOSS}
         hint="Matte to shiny. The middle is the material as measured."
-        onChange={(v) => { setFilament((x) => { x.gloss = v; }); }} />
+        onChange={(v) => { setFinish((x) => { x.gloss = v; }); }} />
 
       <Fold title="Advanced">
         <Group title="Surface">
@@ -100,7 +121,7 @@ export function FilamentPanel() {
 
         <Scope name="Plate">
           <Group title="Build plate">
-            <Select label="Bed" value={f.bed} options={BEDS}
+            <Select label="Bed" value={filament.bed} options={BEDS}
               hint="The plate face of the print takes its texture from the bed."
               onChange={(bed) => { setFilament((x) => { x.bed = bed; }); }} />
             <Slider label="Roughness" mapping={ROUGHNESS} value={f.recipe.peiRough} defaultValue={preset?.peiRough}
@@ -114,33 +135,33 @@ export function FilamentPanel() {
 
         <Scope name="Imperfections">
           <Group title="Print imperfections">
-            <Slider label="Heat gloss" mapping={IMPERFECTION} value={f.imperfections.heatGloss} defaultValue={DEFAULT_IMPERFECTIONS.heatGloss}
+            <Slider label="Heat gloss" mapping={IMPERFECTION} value={filament.imperfections.heatGloss} defaultValue={DEFAULT_IMPERFECTIONS.heatGloss}
               hint="Layers that stayed warm while printing come out glossier."
               onChange={(v) => { setImperfection((x) => { x.heatGloss = v; }); }} />
-            <Slider label="Soft lines" mapping={IMPERFECTION} value={f.imperfections.softLines} defaultValue={DEFAULT_IMPERFECTIONS.softLines}
+            <Slider label="Soft lines" mapping={IMPERFECTION} value={filament.imperfections.softLines} defaultValue={DEFAULT_IMPERFECTIONS.softLines}
               hint="Layers that stayed warm get shallower grooves between lines."
               onChange={(v) => { setImperfection((x) => { x.softLines = v; }); }} />
-            <Slider label="Speed gloss" mapping={IMPERFECTION} value={f.imperfections.speedGloss} defaultValue={DEFAULT_IMPERFECTIONS.speedGloss}
+            <Slider label="Speed gloss" mapping={IMPERFECTION} value={filament.imperfections.speedGloss} defaultValue={DEFAULT_IMPERFECTIONS.speedGloss}
               hint="Walls printed fast come out rougher."
               onChange={(v) => { setImperfection((x) => { x.speedGloss = v; }); }} />
-            <Slider label="Cooling time" unit="s" mapping={COOLING_TAU} value={f.imperfections.tauS} defaultValue={DEFAULT_IMPERFECTIONS.tauS}
+            <Slider label="Cooling time" unit="s" mapping={COOLING_TAU} value={filament.imperfections.tauS} defaultValue={DEFAULT_IMPERFECTIONS.tauS}
               hint="How long a layer stays warm. Longer softens small layers more."
               onChange={(v) => { setImperfection((x) => { x.tauS = v; }); }} />
-            <Slider label="Fan cooling" unit="x" mapping={FAN} value={f.imperfections.fanCooling} defaultValue={DEFAULT_IMPERFECTIONS.fanCooling}
+            <Slider label="Fan cooling" unit="x" mapping={FAN} value={filament.imperfections.fanCooling} defaultValue={DEFAULT_IMPERFECTIONS.fanCooling}
               hint="How hard the fan cooled the print. More keeps layers crisper."
               onChange={(v) => { setImperfection((x) => { x.fanCooling = v; }); }} />
-            <Slider label="Surface wear" mapping={IMPERFECTION} value={f.imperfections.surfaceWear} defaultValue={DEFAULT_IMPERFECTIONS.surfaceWear}
+            <Slider label="Surface wear" mapping={IMPERFECTION} value={filament.imperfections.surfaceWear} defaultValue={DEFAULT_IMPERFECTIONS.surfaceWear}
               hint="Handling smudges and fine scuffs that break up uniform gloss."
               onChange={(v) => { setImperfection((x) => { x.surfaceWear = v; }); }} />
-            <Slider label="Micro-dust" mapping={IMPERFECTION} value={f.imperfections.dust} defaultValue={DEFAULT_IMPERFECTIONS.dust}
+            <Slider label="Micro-dust" mapping={IMPERFECTION} value={filament.imperfections.dust} defaultValue={DEFAULT_IMPERFECTIONS.dust}
               hint="Sparse matte dust specks settled mostly on upward-facing surfaces."
               onChange={(v) => { setImperfection((x) => { x.dust = v; }); }} />
-            <Select label="Overlay" value={f.imperfections.overlay} options={OVERLAY_OPTIONS}
+            <Select label="Overlay" value={filament.imperfections.overlay} options={OVERLAY_OPTIONS}
               hint="Colours the preview by heat or speed, to see where the effects above land. Never in a photo."
               onChange={(overlay) => { setImperfection((x) => { x.overlay = overlay; }); }} />
           </Group>
         </Scope>
       </Fold>
-    </Scope>
+    </Scope></SceneKeyContext>
   );
 }

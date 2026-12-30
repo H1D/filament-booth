@@ -197,10 +197,11 @@ function sweepRecording(cl: Centreline, lite: boolean, record: boolean): { mesh:
     let nx_ = ix * li + ox * lo, ny_ = iy * li + oy * lo;
     const nl_ = Math.hypot(nx_, ny_);
     if (nl_ > 1e-12) { nx_ /= nl_; ny_ /= nl_; } else { nx_ = tx; ny_ = ty; }
-    const px = P[2 * i], py = P[2 * i + 1], z = Zq[i] * 1e-5, w = Wq[i] * 5e-6, f1 = z <= Hm + 1e-9, top = !f1 && (FL[i] >> 1) === 1;
+    const feature = (FL[i] >> 1) & 3;
+    const px = P[2 * i], py = P[2 * i + 1], z = Zq[i] * 1e-5, w = Wq[i] * 5e-6, f1 = z <= Hm + 1e-9, top = !f1 && feature === 1;
     const layer = Math.round(Zq[i] / LQ);
     layerCount = Math.max(layerCount, layer);
-    const wordHere = packBeadWord(FL[i] >> 1, layer, Vq[i]);
+    const wordHere = packBeadWord(feature, layer, Vq[i], FL[i] >> 3);
     let first = true; // the first ring of a run connects to nothing
     // ring with lateral direction (rx, ry) for positions, (lx, ly) for normals; col: 1/2 = right/left side collapsed
     const ring = (rx: number, ry: number, sc: number, col: 0 | 1 | 2, lx = rx, ly = ry): void => {
@@ -262,7 +263,7 @@ function sweepRecording(cl: Centreline, lite: boolean, record: boolean): { mesh:
   const cx = (lx + hx) / 2, cy = (ly + hy) / 2;
   for (let o = 0; o < pos.length; o += 3) { pos[o] -= cx; pos[o + 1] -= cy; }
   const walls: number[] = []; // typical bead speed of the walls: the speed gloss is relative to it
-  for (let i = 0; i < N; i++) if ((FL[i] >> 1) === 0) walls.push(Vq[i]);
+  for (let i = 0; i < N; i++) if (((FL[i] >> 1) & 3) === 0) walls.push(Vq[i]);
   walls.sort((a, b) => a - b);
   if (at) at[N] = ti / 3;
   const mesh: BeadMesh = {

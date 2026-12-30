@@ -6,9 +6,10 @@
  * React panels and the viewport are subscribers. Persistence is one too.
  */
 import {
-  DEFAULT_GLOSS, DocumentError, defaultDocument, parseDocument,
+  DEFAULT_GLOSS, DocumentError, defaultDocument, isSame as same, parseDocument,
   type BoothDocument, type SliceSettings,
 } from "./document";
+import { paletteSource } from "./palette";
 import { NO_PART_CACHE, partCacheKey, propCacheKey, type PartCache } from "./part-cache";
 import type { PhotoRun } from "./photo/photo";
 import { FILAMENT_PRESETS, LOOK_PRESETS } from "./presets";
@@ -18,7 +19,7 @@ import { compileScene, framePart, stlPropGeometry, type PropGeometry, type Scene
 import type { SharePartMeta, ShareState } from "./share";
 import { isBgcode } from "./print/bgcode";
 import { stlFromObj, triangleSoup } from "./print/stl";
-import { hasGcode, stlFrom3mf } from "./print/threemf";
+import { hasGcode, isZip, sliceInputFrom3mf } from "./print/threemf";
 
 /**
  * The part of PrintPipeline that Booth uses. The real pipeline satisfies it
@@ -232,7 +233,9 @@ export class Booth {
 
   /** Derived, never stored: the recipe or gloss differs from the preset it was copied from. */
   get filamentModified(): boolean {
-    const { presetId, recipe, gloss } = this.#doc.filament;
+    const { presetId, recipe, gloss, palette } = this.#doc.filament;
+    const source = paletteSource(this.#shown);
+    if (source !== null) return palette?.source === source;
     return presetId !== null && !(gloss === DEFAULT_GLOSS && same(recipe, FILAMENT_PRESETS[presetId].recipe));
   }
 
@@ -350,11 +353,11 @@ export class Booth {
    * framed once and its focus point is cleared unless `keepCamera` is true
    * (or this file fulfils a pending shared link).
    */
-  open(file: File, options?: { readonly keepCamera?: boolean }): Promise<void> {
-    return this.#work(this.#open(file, options?.keepCamera ?? false));
+  open(file: File, options?: { readonly keepCamera?: boolean; readonly fromOrca?: boolean }): Promise<void> {
+    return this.#work(this.#open(file, options?.keepCamera ?? false, options?.fromOrca ?? false));
   }
 
-  async #open(file: File, keepCamera: boolean): Promise<void> {
+  async #open(file: File, keepCamera: boolean, fromOrca: boolean): Promise<void> {
     const job = this.#supersede();
     let source: PrintSource;
     try {
@@ -373,7 +376,7 @@ export class Booth {
       }
     }
     const preserve = keepCamera || this.#consumeSharedPart(source);
-    await this.#load(job, source, preserve);
+    await this.#load(job, source, preserve, fromOrca);
   }
 
   /**
@@ -672,42 +675,46 @@ export class Booth {
     return ++this.#job;
   }
 
-  async #load(job: number, source: PrintSource, keepCamera: boolean): Promise<void> {
+  async #load(job: number, source: PrintSource, keepCamera: boolean, fromOrca = false): Promise<void> {
     const settings = this.#doc.slicing;
     this.#stl = null;
     this.#commit({ print: { status: "loading", stage: "reading", source } });
     let loaded: LoadedPrint;
     try {
       loaded = await this.#deps.print.open(source, settings, (stage) => this.#stage(job, stage, source));
+      if (fromOrca && source.kind === "gcode" && loaded.sliced.palette) {
+        const key = JSON.stringify([source.file.name, loaded.sliced.palette]);
+        loaded = { ...loaded, paletteKey: await sha256Hex(new Blob([key])) };
+      }
     } catch (e) {
       if (job === this.#job) this.#fail(e);
       return;
     }
     if (job !== this.#job) return;
     try {
-      // The part and its framing land in one commit, so no subscriber sees the new part through the old camera.
-      // Shared links preserve the exact camera stored in the URL instead of re-framing.
-      const doc = keepCamera
-        ? this.#doc
-        : this.#revise((draft) => {
-          Object.assign(draft.camera, framePart(loaded.mesh, draft.camera, draft.output.aspect));
-          draft.camera.focusPartPoint = null;
-        });
-      // Every scene shows this part, so every scene is framed on it, each keeping its own angle and lens.
-      if (!keepCamera) {
-        for (const [id, stored] of this.#stored) {
-          const framed = structuredClone(stored);
-          Object.assign(framed.camera, framePart(loaded.mesh, framed.camera, framed.output.aspect));
-          framed.camera.focusPartPoint = null;
-          this.#stored.set(id, freezeDeep(framed));
+      const key = paletteSource(loaded);
+      const forPart = (current: BoothDocument): BoothDocument => {
+        const palette = current.filament.palette;
+        const clear = palette !== null && palette.source !== key;
+        if (keepCamera && !clear) return current;
+        const next = structuredClone(current);
+        if (clear) next.filament.palette = null;
+        if (!keepCamera) {
+          Object.assign(next.camera, framePart(loaded.mesh, next.camera, next.output.aspect));
+          next.camera.focusPartPoint = null;
         }
-        if (this.#stored.size > 0) {
-          this.#scenesDirty = true;
-          this.#scheduleSave();
-        }
+        return reuseUnchanged(current, parseDocument(next));
+      };
+      const doc = forPart(this.#doc);
+      for (const [id, stored] of this.#stored) {
+        const next = forPart(stored);
+        if (next === stored) continue;
+        this.#stored.set(id, next);
+        this.#scenesDirty = true;
+        this.#scheduleSave();
       }
       this.#stl = source.kind === "stl" ? source : null;
-      if (!keepCamera) this.#forget();
+      if (!keepCamera || key !== paletteSource(this.#shown)) this.#forget();
       this.#commit({ doc, shown: loaded, print: { status: "ready", loaded } });
     } catch (e) {
       this.#fail(e);
@@ -863,16 +870,6 @@ function changedPaths(a: unknown, b: unknown, path = "", depth = 4): string[] {
   return [...keys].sort().flatMap((k) => changedPaths(Reflect.get(a, k), Reflect.get(b, k), path === "" ? k : `${path}.${k}`, depth - 1));
 }
 
-/** Deep equality for plain JSON data. */
-function same(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((x, i) => same(x, b[i]));
-  if (Array.isArray(b)) return false;
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && same(Reflect.get(a, k), Reflect.get(b, k)));
-}
-
 function freezeDeep<T>(value: T): T {
   if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value;
   Object.freeze(value);
@@ -906,27 +903,27 @@ function reuseUnchanged(prev: BoothDocument, next: BoothDocument): BoothDocument
 
 // ---- files -------------------------------------------------------------------
 
-const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04] as const;
 const HEAD_BYTES = 512;
 const BINARY_STL_HEADER = 84;
 const BINARY_STL_TRIANGLE = 50;
 
 /**
- * Names the file's kind from its extension, then checks the bytes agree. A 3MF
- * holding no sliced plate and an OBJ become STL, which the booth slices; the
- * hash stays the dropped file's. Throws a message fit to show the user.
+ * Names the file's kind from its extension, then checks the bytes agree. The hash
+ * stays the dropped file's even when a model is converted to STL.
  */
 async function sourceOf(file: File): Promise<PrintSource> {
   const head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
   const name = file.name.toLowerCase();
-  const zip = ZIP_MAGIC.every((byte, i) => head[i] === byte);
+  const zip = isZip(head.buffer);
   const fileHash = await sha256Hex(file);
   const asStl = (stl: ArrayBuffer): PrintSource => ({ kind: "stl", file: new File([stl], file.name, { type: "model/stl" }), fileHash });
   if (name.endsWith(".3mf")) {
     if (!zip) throw new Error(`${file.name} is not a 3MF file (it is not a zip archive)`);
     if (name.endsWith(".gcode.3mf")) return { kind: "gcode", file, fileHash };
     const buf = await file.arrayBuffer();
-    return hasGcode(buf) ? { kind: "gcode", file, fileHash } : asStl(await stlFrom3mf(buf));
+    if (hasGcode(buf)) return { kind: "gcode", file, fileHash };
+    const stl = await sliceInputFrom3mf(buf);
+    return stl ? asStl(stl) : { kind: "stl", file, fileHash };
   }
   if (name.endsWith(".bgcode")) {
     if (!isBgcode(head.buffer)) throw new Error(`${file.name} is not binary G-code`);
@@ -956,7 +953,7 @@ function looksLikeStl(head: Uint8Array, size: number): boolean {
   return size === BINARY_STL_HEADER + BINARY_STL_TRIANGLE * triangles;
 }
 
-async function sha256Hex(file: File): Promise<string> {
+async function sha256Hex(file: Blob): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }

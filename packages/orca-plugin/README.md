@@ -46,9 +46,9 @@ Needs OrcaSlicer 2.5 or later (built and checked against 2.5.3).
 
 ## In the tab
 
-- **The filament comes from the G-code**: the slot the print starts with, its colour, and the nearest
-  finish by name (Silk, Matte, PETG, otherwise PLA). Change it in the tab and your change stays for
-  later slices, until OrcaSlicer's filament changes.
+- **Filament** shows a numbered swatch for each visible filament on a multicolour print, up to eight.
+  Pick one to change its colour, finish or gloss. The booth reads tool changes and colours from
+  the G-code. Your edits survive a new slice with the same project name and visible filament list.
 - **Only what a photo needs is open**: Look and Filament. Photo settings, lights, camera, backdrop and
   props are folded away underneath. There is no file to open and no link to share: the part is your
   plate.

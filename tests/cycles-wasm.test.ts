@@ -8,8 +8,9 @@ import { defaultDocument, m, type BoothDocument } from "../src/document";
 import { addProp, type Edit } from "../src/edits";
 import { sameButFrame } from "../src/photo/cycles";
 import { decodeRgbe, loadCycles, readPasses, RenderState, uploadAgain, uploadScene, uploadStudio, type CyclesModule, type Passes, type WorldImage } from "../src/photo/cycles-upload";
+import { BEAD_WORD, packBeadWord, unpackBeadWord } from "../src/print";
 import { compileScene, type Scene } from "../src/scene";
-import { beadMesh, fixture } from "../tools/parity/fixtures";
+import { beadMaterial, beadMesh, fixture } from "../tools/parity/fixtures";
 
 let M: CyclesModule;
 let world: WorldImage;
@@ -82,6 +83,36 @@ test("the bead fixture renders progressively with albedo and normal guides", asy
   if (!normal) throw new Error("no normal pass");
   const floor = (58 * 96 + 2) * 4;
   expect(Math.hypot(normal[floor], normal[floor + 1], normal[floor + 2])).toBeCloseTo(1, 2);
+}, 60_000);
+
+test("Cycles renders both visible filaments and omits the hidden one across a studio change", async () => {
+  const scene = fixture("a", { ...small, samples: 4 });
+  if (!scene.part) throw new Error("fixture a has no part");
+  const mesh = beadMesh({ layers: 12, perimeters: 1, segments: 72, ringVerts: 8, halfSizeM: [0.016, 0.011], layerHeightM: 0.0008, beadWidthM: 0.001 });
+  mesh.word = mesh.word.map((word) => {
+    const layer = unpackBeadWord(word, BEAD_WORD.layer);
+    return packBeadWord(0, layer, 30, Math.floor(layer / 4));
+  });
+  mesh.hidden = Uint8Array.from({ length: mesh.tris }, (_, t) => Number(unpackBeadWord(mesh.word[mesh.index[3 * t]], BEAD_WORD.slot) === 1));
+  const palette = [beadMaterial(12, [0.8, 0, 0], "gloss"), beadMaterial(12, [0, 0.8, 0], "dark"), beadMaterial(12, [0, 0, 0.8], "dark")];
+  const part = { ...scene.part, mesh, material: { ...palette[0], palette } };
+  try {
+    for (const mode of ["full", "studio"] as const) {
+      const world = { ...scene.world, strength: mode === "full" ? 1 : 2 };
+      const { passes } = await renderIn({ ...scene, part, world }, mode);
+      const a = passes.albedo;
+      if (!a) throw new Error("no albedo pass");
+      const dominant = [0, 0, 0];
+      for (let i = 0; i < a.length; i += 4) {
+        for (let c = 0; c < 3; c++) if (a[i + c] > 0.4 + Math.max(a[i + (c + 1) % 3], a[i + (c + 2) % 3])) dominant[c]++;
+      }
+      expect(dominant[0]).toBeGreaterThan(10);
+      expect(dominant[1]).toBe(0);
+      expect(dominant[2]).toBeGreaterThan(10);
+    }
+  } finally {
+    M._cb_session_free();
+  }
 }, 60_000);
 
 test("a part-only light reaches the part and not the backdrop", async () => {

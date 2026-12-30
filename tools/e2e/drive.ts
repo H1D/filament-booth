@@ -728,6 +728,68 @@ try {
     return `${shot.readout}; the card says "${shot.stopText}"; press to saved ${(shot.ms / 1000).toFixed(1)} s; PNG ${shot.img.width}x${shot.img.height} mean luma ${f1(all)}`;
   });
 
+  for (const [id, engine, query] of [
+    ["14", "WebGPU", ""], ["15", "Cycles", "?no-webgpu"], ["16", "Raster", "?no-webgpu&no-cycles"],
+  ]) {
+    await flow(id, `slice a two-filament 3MF and recolour one tool in ${engine}`, async () => {
+      const name = "two-colours.3mf";
+      await load(query, true);
+      await openPart(join(REPO, "tests/fixtures", name), name);
+      await setOutput(480, 8);
+      const panel = await openSection(page, "filament");
+      const swatches = panel.getByRole("radio");
+      const hex = panel.getByRole("textbox", { name: "Colour hex" });
+      expect(await swatches.count() === 2, "expected two filament slots");
+      const check = (img: Rgba8, right: "green" | "blue") => {
+        const n = img.width * img.height;
+        let red = 0, selected = 0;
+        for (let i = 0; i < n; i++) {
+          const r = img.data[i * 4], g = img.data[i * 4 + 1], b = img.data[i * 4 + 2];
+          if (i % img.width < img.width / 2) red += Number(r > Math.max(g, b) + 35);
+          else selected += Number(right === "green" ? g > Math.max(r, b) + 35 : b > Math.max(r, g) + 35);
+        }
+        expect(red > n * 0.02 && selected > n * 0.02, `only ${red} red and ${selected} ${right} pixels of ${n}`);
+      };
+      check((await previewShot(`${id}-original`)).img, "green");
+      const gloss = panel.getByRole("textbox", { name: "Gloss value", exact: false }).first();
+      const originalGloss = await gloss.inputValue();
+      await gloss.fill("abc");
+      await gloss.press("Enter");
+      expect(await gloss.getAttribute("aria-invalid") === "true", "expected invalid gloss");
+      await swatches.nth(1).check();
+      expect(await gloss.inputValue() === originalGloss && await gloss.getAttribute("aria-invalid") !== "true",
+        "invalid gloss followed the selected slot");
+      await hex.fill("#0044ff");
+      await hex.press("Enter");
+      await panel.getByRole("combobox", { name: "Material" }).selectOption("pla-silk");
+      check((await previewShot(`${id}-edited`)).img, "blue");
+      await page.screenshot({ path: join(OUT, `${id}-palette.png`) });
+      const shot = await photo(`${id}-photo`);
+      expect(shot.engine === engine, shot.readout);
+      check(shot.img, "blue");
+      await closeCard();
+      await gloss.fill("0");
+      await gloss.press("Enter");
+      const matte = await photo(`${id}-matte`);
+      expect(matte.engine === engine, matte.readout);
+      check(matte.img, "blue");
+      await closeCard();
+      const delta = [0, 0], pixels = [0, 0];
+      for (let i = 0; i < shot.img.width * shot.img.height; i++) {
+        const side = i % shot.img.width < shot.img.width / 2 ? 0 : 1;
+        const j = i * 4, rgb = shot.img.data;
+        if (rgb[j + side * 2] <= rgb[j + 1] + 35) continue;
+        pixels[side]++;
+        for (let c = 0; c < 3; c++) delta[side] += Math.abs(rgb[j + c] - matte.img.data[j + c]);
+      }
+      const [left, right] = delta.map((d, side) => d / (3 * pixels[side]));
+      expect(right > left + 1, `gloss change, left ${f1(left)}, right ${f1(right)}`);
+      await panel.getByRole("button", { name: "Reset Filament", exact: true }).click();
+      check((await previewShot(`${id}-restored`)).img, "green");
+      return `red and green in preview, red and blue in preview and ${engine} PNG, gloss edit changed left by ${f1(left)} and right by ${f1(right)}, original colours after reset`;
+    });
+  }
+
   await flow("hero", "the old LEKV2 hero_light still against the preview of the same shot", async () => {
     await load("", true);
     await openPart(LEKV2, "plate_1.gcode");
