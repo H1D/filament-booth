@@ -3,3 +3,7 @@
 /*
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: require-corp
+
+# Only the transfer page needs a cross-origin opener. The slicer runs at /.
+/receive/
+  ! Cross-Origin-Opener-Policy

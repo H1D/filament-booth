@@ -10,7 +10,7 @@ import {
   type BoothDocument, type SliceSettings,
 } from "./document";
 import { paletteSource } from "./palette";
-import { NO_PART_CACHE, partCacheKey, propCacheKey, type PartCache } from "./part-cache";
+import { NO_PART_CACHE, partCacheKey, propCacheKey, sha256Hex, type PartCache } from "./part-cache";
 import type { PhotoRun } from "./photo/photo";
 import { FILAMENT_PRESETS, LOOK_PRESETS } from "./presets";
 import type { LoadedPrint, PrintSource, PrintState } from "./print";
@@ -684,7 +684,7 @@ export class Booth {
       loaded = await this.#deps.print.open(source, settings, (stage) => this.#stage(job, stage, source));
       if (fromOrca && source.kind === "gcode" && loaded.sliced.palette) {
         const key = JSON.stringify([source.file.name, loaded.sliced.palette]);
-        loaded = { ...loaded, paletteKey: await sha256Hex(new Blob([key])) };
+        loaded = { ...loaded, paletteKey: await sha256Hex(new TextEncoder().encode(key).buffer) };
       }
     } catch (e) {
       if (job === this.#job) this.#fail(e);
@@ -915,7 +915,7 @@ async function sourceOf(file: File): Promise<PrintSource> {
   const head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
   const name = file.name.toLowerCase();
   const zip = isZip(head.buffer);
-  const fileHash = await sha256Hex(file);
+  const fileHash = await sha256Hex(await file.arrayBuffer());
   const asStl = (stl: ArrayBuffer): PrintSource => ({ kind: "stl", file: new File([stl], file.name, { type: "model/stl" }), fileHash });
   if (name.endsWith(".3mf")) {
     if (!zip) throw new Error(`${file.name} is not a 3MF file (it is not a zip archive)`);
@@ -951,11 +951,6 @@ function looksLikeStl(head: Uint8Array, size: number): boolean {
   if (head.length < BINARY_STL_HEADER) return false;
   const triangles = new DataView(head.buffer, head.byteOffset, head.byteLength).getUint32(80, true);
   return size === BINARY_STL_HEADER + BINARY_STL_TRIANGLE * triangles;
-}
-
-async function sha256Hex(file: Blob): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /** The photo's file name stem: the file or sample name without its print extension. */

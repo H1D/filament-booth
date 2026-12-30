@@ -20,7 +20,12 @@ const DB_NAME = "filament-booth-parts";
 const DB_VERSION = 1;
 const STORE = "files";
 const MAX_ENTRIES = 20;
-const MAX_TOTAL_BYTES = 200 * 1024 * 1024; // 200 MiB
+export const MAX_TOTAL_BYTES = 200 * 1024 * 1024; // 200 MiB
+
+export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 interface StoredFile {
   readonly key: string;
