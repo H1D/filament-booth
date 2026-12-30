@@ -19,6 +19,7 @@ import {
   type AgxLook, type BedType, type BoothDocument, type CameraSetup, type Degrees, type FeatureCode, type FilamentChoice,
   type FilmOptics, type Imperfections, type Metres, type Pose, type PropShape, type Rgb, type Studio, type StudioLight, type StudioProp, type Vec3,
 } from "./document";
+import { printPalette } from "./palette";
 import { BEAD_WORD, type BeadMesh, type LoadedPrint, type SlicedPrint } from "./print";
 
 export type Mat4 = readonly number[]; // 16, column-major, Blender frame
@@ -77,6 +78,7 @@ export interface PartSection {
  * expands it to a per-vertex attribute at upload.
  */
 export interface BeadMaterial {
+  readonly palette?: readonly BeadMaterial[];
   readonly baseColor: Rgb;
   readonly ior: number;
   readonly anisotropy: number;
@@ -613,7 +615,13 @@ function compilePart(doc: BoothDocument, print: LoadedPrint, prev: PartSection |
   const toWorld = keep(prev?.toWorld, solvePose(doc.pose, mesh.bboxM));
   const { min, max } = boundsOf(corners({ min: mesh.bboxM.min, max: mesh.bboxM.max }).map((p) => transformPoint(toWorld, p)));
   const worldBounds = keep(prev?.worldBounds, { min: vec(min), max: vec(max) });
-  const material = keep(prev?.material, resolveMaterial(doc.filament, mesh, sliced));
+  const slots = printPalette(doc.filament, print)?.slots;
+  const palette = slots?.map(({ finish }, i) => {
+    const before = prev?.material.palette?.[i];
+    const next = resolveMaterial({ ...doc.filament, ...finish }, mesh, sliced);
+    return keep(before, { ...next, layers: keep(before?.layers, next.layers) });
+  });
+  const material = keep(prev?.material, palette ? { ...palette[0], palette } : resolveMaterial(doc.filament, mesh, sliced));
   if (prev && prev.mesh === mesh && prev.toWorld === toWorld && prev.worldBounds === worldBounds && prev.material === material) return prev;
   return freezeDeep({ mesh, toWorld, worldBounds, material }, mesh);
 }

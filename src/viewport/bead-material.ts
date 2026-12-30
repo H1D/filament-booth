@@ -4,7 +4,7 @@
  *
  * Roughness follows the BeadMaterial doc comment in scene.ts:
  *   clamp(layers.rough[layer * 4 + feature] + speedRel * speedGain + mottle, ROUGH_MIN, 1)
- * with feature, layer and speed read from the packed word through BEAD_WORD.
+ * with feature, layer, speed and filament slot read through BEAD_WORD.
  * The plate face replaces it, the motion squash and per-layer flatten bend
  * the normal, and setupVariants keeps the clamped specular anti-aliasing.
  * Layers too fine to resolve trade their profile for an anisotropic lobe
@@ -12,7 +12,7 @@
  * The part is lit only by its environment (the studio bake): no live lights.
  */
 import {
-  Color, DataTexture, FloatType, InterpolationSamplingType, MeshPhysicalNodeMaterial, NearestFilter, RGBAFormat, Texture,
+  DataTexture, FloatType, InterpolationSamplingType, MeshPhysicalNodeMaterial, NearestFilter, RGBAFormat, Texture,
   type Node, type NodeBuilder,
 } from "three/webgpu";
 import {
@@ -32,8 +32,7 @@ const word = varying(attribute("word", "float")).setInterpolation(InterpolationS
 /** floor(word / scale) mod size, the layout print.ts defines once. Exact in float32: every packed word is below 2^24. */
 const wordField = (field: WordField) => word.div(field.scale).floor().mod(field.size);
 
-/** Row 0: roughness of features 0..3 per layer. Row 1: flatten, heat. */
-const TABLE_ROWS = 2;
+const COLOUR = 0, PLATE = 1, LAYERS = 2, ROWS_PER_SLOT = 2;
 
 // Three widens roughness by the screen-space change of the normal (getRoughness). Bead normals turn
 // 45 deg every ~0.07 mm, so that pushes bead sides to roughness ~1: glossy PETG reads matte. A clamped
@@ -76,14 +75,11 @@ export class BeadShading {
   /** 1 while moving: squashes sub-pixel layer profiles (see motionNormal). */
   readonly motionAA = uniform(1);
   readonly #env = pmremTexture(new Texture());
-  #table: DataTexture = emptyTable(1);
+  #table: DataTexture = emptyTable(1, 1);
   readonly #tableNode = uniformTexture(this.#table);
   readonly #u = {
-    baseColor: uniform(new Color(0.012, 0.012, 0.012)),
     layerCount: uniform(1), layerHeightM: uniform(2e-4), vRef: uniform(100), speedGain: uniform(0),
-    mottleScale: uniform(300), mottleAmp: uniform(0), surfaceWear: uniform(0), dust: uniform(0), overlay: uniform(0),
-    plateTextured: uniform(1), plateRough: uniform(0.5), plateFar: uniform(0.5), grainPerM: uniform(0),
-    anisotropy: uniform(0),
+    mottleScale: uniform(300), surfaceWear: uniform(0), dust: uniform(0), overlay: uniform(0),
   };
   #shown: BeadMaterial | null = null;
 
@@ -92,19 +88,23 @@ export class BeadShading {
     const feature = wordField(BEAD_WORD.feature);
     const layer = int(wordField(BEAD_WORD.layer).min(u.layerCount.sub(1)));
     const speedRel = wordField(BEAD_WORD.speed).mul(SPEED_STEP_MMS).div(u.vRef).sub(1).clamp(-1, 1);
-    const rough4 = textureLoad(table, ivec2(layer, int(0)));
-    const perLayer = textureLoad(table, ivec2(layer, int(1)));
-    const flatten = perLayer.x, heat = perLayer.y;
+    const slot = int(wordField(BEAD_WORD.slot));
+    const colour = textureLoad(table, ivec2(slot, int(COLOUR)));
+    const plate = textureLoad(table, ivec2(slot, int(PLATE)));
+    const row = slot.mul(int(ROWS_PER_SLOT)).add(int(LAYERS));
+    const rough4 = textureLoad(table, ivec2(layer, row));
+    const perLayer = textureLoad(table, ivec2(layer, row.add(int(1))));
+    const flatten = perLayer.x, heat = perLayer.y, stretch = perLayer.z, mottleAmp = perLayer.w;
     const isPlate = step(positionLocal.z, PLATE_EPS);
 
     // Textured PEI imprint on the face printed onto the plate (as render.py): ~0.17 mm grain, satin.
     // Each octave fades out before it gets smaller than ~2 px; its slope spread turns into roughness.
-    const grainPx = fwidth(positionLocal).length().mul(u.grainPerM);
+    const grainPx = fwidth(positionLocal).length().mul(plate.w);
     const plateNormal = Fn(() => {
-      const p = positionLocal.mul(u.grainPerM);
+      const p = positionLocal.mul(plate.w);
       const g = mx_noise_vec3(p).mul(smoothstep(0.25, 0.5, grainPx).oneMinus())
         .add(mx_noise_vec3(p.mul(4)).mul(smoothstep(0.06, 0.12, grainPx).oneMinus().mul(0.4)));
-      return normalize(vec3(0, 0, -1).add(vec3(g.x, g.y, 0).mul(u.plateTextured.mul(0.35))));
+      return normalize(vec3(0, 0, -1).add(vec3(g.x, g.y, 0).mul(plate.x.mul(0.35))));
     });
 
     // Motion level of detail: a 0.2 mm layer under ~3 px can't be resolved by one sample per frame,
@@ -124,13 +124,13 @@ export class BeadShading {
       return mix(vec3(n.x, n.y, n.z.mul(f).mul(flatten)), vec3(n.x.mul(f), n.y.mul(f), n.z), skin).normalize();
     });
     // What the squash takes from the profile goes into the lobe, on top of the filament's own anisotropy.
-    const spread = u.anisotropy.max(squash.oneMinus().div(0.95)).mul(isPlate.oneMinus());
+    const spread = stretch.max(squash.oneMinus().div(0.95)).mul(isPlate.oneMinus());
 
     const tableRough = mix(mix(mix(rough4.x, rough4.y, step(0.5, feature)), rough4.z, step(1.5, feature)), rough4.w, step(2.5, feature));
     // mx_noise is centred on 0 with a peak-to-peak of about 2, so half of it is the doc's (noise01 - 0.5).
-    const mottle = mx_noise_float(positionLocal.mul(u.mottleScale)).mul(0.5).mul(u.mottleAmp);
+    const mottle = mx_noise_float(positionLocal.mul(u.mottleScale)).mul(0.5).mul(mottleAmp);
     const beadRough = tableRough.add(speedRel.mul(u.speedGain)).add(mottle).clamp(ROUGH_MIN, 1);
-    const plateRough = mix(u.plateRough, u.plateFar, smoothstep(0.25, 0.5, grainPx));
+    const plateRough = mix(plate.y, plate.z, smoothstep(0.25, 0.5, grainPx));
     const smudge = mx_noise_float(positionLocal.mul(32)).mul(0.5).mul(1.05);
     const scuff = mx_noise_float(positionLocal.mul(180)).mul(0.5).mul(0.65);
     const wornRough = mix(beadRough, plateRough, isPlate).add(smudge.add(scuff).mul(u.surfaceWear)).clamp(ROUGH_MIN, 1);
@@ -150,7 +150,8 @@ export class BeadShading {
     const overlay = mix(ramp(heat), ramp(speedRel), step(1.5, u.overlay)).mul(step(0.5, u.overlay)).mul(0.6);
 
     const m = this.material = new BeadNodeMaterial(mix(wornRough, float(0.92), dustMask), spread.mul(dustMask.oneMinus()));
-    m.colorNode = mix(u.baseColor, vec3(0.48, 0.46, 0.42), dustMask.mul(0.85));
+    m.colorNode = mix(colour.rgb, vec3(0.48, 0.46, 0.42), dustMask.mul(0.85));
+    m.iorNode = colour.a;
     m.normalNode = transformNormalToView(mix(motionNormal(), plateNormal(), isPlate));
     m.emissiveNode = overlay;
     // On the node: three reads material.envMapIntensity only for an envMap, never for an envNode.
@@ -164,27 +165,17 @@ export class BeadShading {
   }
 
   update(section: BeadMaterial, mesh: BeadMesh): void {
-    const u = this.#u, m = this.material;
+    const u = this.#u;
     u.layerHeightM.value = mesh.layerHeightM;
     u.vRef.value = mesh.vRefMmS;
     if (section === this.#shown) return;
     this.#shown = section;
-    u.baseColor.value.setRGB(section.baseColor[0], section.baseColor[1], section.baseColor[2]);
-    m.color.setRGB(section.baseColor[0], section.baseColor[1], section.baseColor[2]);
-    m.ior = section.ior;
-    u.anisotropy.value = section.anisotropy;
     u.speedGain.value = section.speedGain;
     u.mottleScale.value = section.mottleScale;
-    u.mottleAmp.value = section.mottleAmp;
     u.surfaceWear.value = section.surfaceWear;
     u.dust.value = section.dust;
     u.overlay.value = section.overlay === "print" ? 0 : section.overlay === "heat" ? 1 : 2;
-    const p = section.plate;
-    u.plateTextured.value = p.textured ? 1 : 0;
-    u.plateRough.value = p.rough;
-    u.plateFar.value = p.roughUnresolved;
-    u.grainPerM.value = p.grainPerM;
-    this.#uploadTable(section.layers);
+    this.#uploadTable(section.palette ?? [section]);
   }
 
   dispose(): void {
@@ -192,28 +183,37 @@ export class BeadShading {
     this.material.dispose();
   }
 
-  #uploadTable(layers: BeadMaterial["layers"]): void {
-    const { count } = layers;
-    if (this.#table.image.width !== count) {
+  #uploadTable(palette: readonly BeadMaterial[]): void {
+    const { count } = palette[0].layers;
+    const width = Math.max(count, palette.length), height = LAYERS + palette.length * ROWS_PER_SLOT;
+    if (this.#table.image.width !== width || this.#table.image.height !== height) {
       this.#table.dispose();
-      this.#table = emptyTable(count);
+      this.#table = emptyTable(width, height);
       this.#tableNode.value = this.#table;
     }
     const data = this.#table.image.data;
     if (!(data instanceof Float32Array)) throw new Error("the layer table is not float data");
-    data.set(layers.rough, 0);
-    for (let k = 0; k < count; k++) {
-      const at = (count + k) * 4;
-      data[at] = layers.flatten[k];
-      data[at + 1] = layers.heat[k];
+    for (const [slot, material] of palette.entries()) {
+      const { layers, plate } = material;
+      data.set([...material.baseColor, material.ior], (COLOUR * width + slot) * 4);
+      data.set([Number(plate.textured), plate.rough, plate.roughUnresolved, plate.grainPerM], (PLATE * width + slot) * 4);
+      const row = LAYERS + slot * ROWS_PER_SLOT;
+      data.set(layers.rough, row * width * 4);
+      for (let k = 0; k < count; k++) {
+        const at = ((row + 1) * width + k) * 4;
+        data[at] = layers.flatten[k];
+        data[at + 1] = layers.heat[k];
+        data[at + 2] = material.anisotropy;
+        data[at + 3] = material.mottleAmp;
+      }
     }
     this.#table.needsUpdate = true;
     this.#u.layerCount.value = count;
   }
 }
 
-function emptyTable(count: number): DataTexture {
-  const t = new DataTexture(new Float32Array(count * TABLE_ROWS * 4), count, TABLE_ROWS, RGBAFormat, FloatType);
+function emptyTable(width: number, height: number): DataTexture {
+  const t = new DataTexture(new Float32Array(width * height * 4), width, height, RGBAFormat, FloatType);
   t.minFilter = t.magFilter = NearestFilter;
   t.generateMipmaps = false;
   t.needsUpdate = true;

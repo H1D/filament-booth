@@ -5,12 +5,12 @@
  */
 import { DEFAULT_SLICE } from "../document";
 import type { SliceSettings } from "../document";
-import type { BeadMesh, Centreline, PrintSource, SlicedPrint } from "../print";
+import type { BeadMesh, Centreline, FilamentSlot, PrintSource, SlicedPrint } from "../print";
 import { gcodeFromBgcode, isBgcode } from "./bgcode";
 import { fromBin, thin } from "./centreline";
 import { parse, type Run, type Toolpath } from "./gcode";
-import { readHeader } from "./header";
-import { sliceStl } from "./slicer";
+import { readHeader, readPalette } from "./header";
+import { sliceModel } from "./slicer";
 import { hiddenFaces, sweep, sweepWithFaces, type SweptFaces } from "./sweep";
 import { gcodeFrom3mf, isZip } from "./threemf";
 import { coverOfToolpathOnWorkers, coverOfToolpathParallel, evenLayers, shownRuns, tablesOf, wallsToCentreline } from "./toolpath";
@@ -154,13 +154,14 @@ export class PrintSession {
     if (!bytes) throw new Error("the file could not be read");
     await job.checkpoint();
 
-    let text: string, note: string | null = null, sliced: Omit<SlicedPrint, "layerTimeS" | "layerFan">;
+    let text: string, note: string | null = null, palette: FilamentSlot[] | undefined;
+    let sliced: Omit<SlicedPrint, "layerTimeS" | "layerFan">;
     if (src.kind === "stl") {
       job.stage("slicing");
-      text = await sliceStl(bytes, settings, job.signal);
+      ({ text, palette } = await sliceModel(bytes, settings, job.signal));
       sliced = { settings, settingsSource: "booth", layerHeightMm: settings.layerHeight, filamentName: null, bedFromFile: null, note };
     } else {
-      if (isZip(bytes)) ({ text, note } = await gcodeFrom3mf(bytes));
+      if (isZip(bytes)) ({ text, note, palette } = await gcodeFrom3mf(bytes));
       else text = isBgcode(bytes) ? await gcodeFromBgcode(bytes) : new TextDecoder().decode(bytes);
       const header = readHeader(text);
       if (header.unmodelled.length) note = [note, `file also sets ${header.unmodelled.join(", ")}`].filter(Boolean).join("; ");
@@ -177,6 +178,7 @@ export class PrintSession {
     await job.checkpoint();
     const shown = shownRuns(tp);
     const centreline = wallsToCentreline(tp, sliced.layerHeightMm, undefined, shown);
+    if (centreline.tools.length > 1) sliced.palette = readPalette(src.kind === "gcode" ? text : undefined, centreline.tools, palette);
     return { key, sliced: { ...sliced, ...tablesOf(tp) }, centreline, toolpath: tp, shown };
   }
 }

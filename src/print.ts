@@ -14,20 +14,27 @@
  * emitted in Blender Z-up metres — the app frame. The single Z→Y swap for
  * three.js lives in viewport.ts; Cycles consumes the mesh as-is.
  */
-import type { BedType, Mm, SliceSettings } from "./document";
+import { BOUNDS, type BedType, type Mm, type SliceSettings } from "./document";
 import { PrintSession } from "./print/session";
 import type { Job, Stage } from "./print/session";
 
 // ---- source: the editable/frozen distinction is a type, not a flag ---------
 
 export type PrintSource =
-  /** An STL the booth slices itself with `doc.slicing`. */
+  /** A model the booth slices itself with `doc.slicing`. */
   | { kind: "stl"; file: File; fileHash: string }
   /** G-code carries its slicing. The panel shows `SlicedPrint.settings`
    *  read-only when `settingsSource` is "file". */
   | { kind: "gcode"; file: File; fileHash: string }
   /** Prebuilt centreline (.bin) for the bundled sample parts. */
   | { kind: "bin"; url: string };
+
+export interface FilamentSlot {
+  tool: number;
+  colorHex: string | null;
+  name: string | null;
+  type: string | null;
+}
 
 export interface SlicedPrint {
   settings: SliceSettings;      // effective settings (from file or from us)
@@ -38,6 +45,7 @@ export interface SlicedPrint {
   layerTimeS: Float32Array;
   layerFan: Float32Array;       // 0..1 duty
   filamentName: string | null;  // slicer header, for display + preset hint
+  palette?: readonly FilamentSlot[]; // visible tools in BEAD_WORD.slot order, only on multicolour prints
   bedFromFile: BedType | null;  // curr_bed_type, finally actually read
   note: string | null;          // e.g. "plate 1 of 3"
 }
@@ -49,7 +57,7 @@ export interface Centreline {
   p: Float32Array;    // xy metres, plate frame
   zq: Uint16Array;    // Z in 0.01 mm
   wq: Uint8Array;     // width in 5 µm
-  fl: Uint8Array;     // bit0 run-start, bits1–2 FeatureCode
+  fl: Uint8Array;     // bit0 run-start, bits1–2 FeatureCode, bits3–5 palette slot
   vq: Uint8Array;     // speed in 2 mm/s
   h: Mm;              // layer height — .bin gains this field (was pinned 0.2)
   /** Per point: which faces neighbouring material hides (print/cover.ts COVER_*). */
@@ -67,12 +75,14 @@ export const BEAD_WORD = {
   feature: { scale: 1, size: 4 },      // FeatureCode
   layer: { scale: 4, size: 2048 },     // round(Z / layer height), clamped
   speed: { scale: 8192, size: 256 },   // bead speed in SPEED_STEP_MMS units
+  slot: { scale: 2 ** 21, size: BOUNDS.paletteSize.max },
 } as const satisfies Record<string, WordField>;
 export const SPEED_STEP_MMS = 2;
-export function packBeadWord(feature: number, layer: number, speedQ: number): number {
+export function packBeadWord(feature: number, layer: number, speedQ: number, slot = 0): number {
   return feature * BEAD_WORD.feature.scale
     + Math.min(layer, BEAD_WORD.layer.size - 1) * BEAD_WORD.layer.scale
-    + Math.min(speedQ, BEAD_WORD.speed.size - 1) * BEAD_WORD.speed.scale;
+    + Math.min(speedQ, BEAD_WORD.speed.size - 1) * BEAD_WORD.speed.scale
+    + slot * BEAD_WORD.slot.scale;
 }
 export function unpackBeadWord(word: number, field: WordField): number {
   return Math.floor(word / field.scale) % field.size;
@@ -121,6 +131,8 @@ type PrintReply =
 type OpenedReply = Extract<PrintReply, { kind: "opened" }>;
 
 export interface LoadedPrint {
+  /** Orca regenerates the file on every slice. Bind edits to the project and filament list there. */
+  paletteKey?: string;
   source: PrintSource;
   sliced: SlicedPrint;
   mesh: BeadMesh;

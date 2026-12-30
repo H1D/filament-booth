@@ -43,8 +43,10 @@ export function sameButFrame(last: Scene, lastHidden: Uint8Array | undefined, ne
 
 /** Whether `next` keeps `last`'s part mesh, hidden faces and material, so Cycles can reuse the part BVH. */
 export function samePart(last: Scene, lastHidden: Uint8Array | undefined, next: Scene): boolean {
-  return last.part !== null && next.part !== null &&
-    last.part.mesh === next.part.mesh && hiddenOf(next) === lastHidden && last.part.material === next.part.material;
+  if (!last.part || !next.part) return false;
+  const canReuseTransform = !last.part.material.palette || last.part.toWorld === next.part.toWorld;
+  return canReuseTransform && last.part.mesh === next.part.mesh && hiddenOf(next) === lastHidden
+    && last.part.material === next.part.material;
 }
 
 export interface CyclesEngineOptions {

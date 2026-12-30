@@ -1164,6 +1164,7 @@ export const RNA: { readonly [K in RnaTypeName]: RnaType } = {
  * test fails on a leaf that is in neither this list nor the table.
  */
 export const UNMAPPED: Readonly<Record<string, string>> = {
+  "filament.palette": "per-tool finishes belong to an imported plate. The Python material represents one filament.",
   "version": "the format of the saved setup, not a setting",
   "studio.lights[].id": "a light's identity: Python holds it in the object's handle",
   "studio.lights[].kind": "chosen when the light is added: object.light_add makes an area light, booth.scrim_add a scrim",

@@ -93,7 +93,7 @@ export type BedType = (typeof BED_TYPES)[number];
  *  `glossRoughness` in scene.ts. */
 export const DEFAULT_GLOSS = 0.5;
 
-export interface FilamentChoice {
+export interface FilamentFinish {
   /** The preset the recipe was copied from. It stays when the recipe or gloss is
    *  edited: `Booth.filamentModified` compares them with that preset's, so
    *  editing a field back clears the mark. Null only for a document that names
@@ -104,6 +104,10 @@ export interface FilamentChoice {
    *  between presets: scene.ts applies it as one monotonic curve over every
    *  roughness in `recipe`, so both renderers inherit the same gloss. */
   gloss: number;
+}
+
+export interface FilamentChoice extends FilamentFinish {
+  palette: { source: string; slots: (FilamentFinish & { tool: number })[] } | null;
   imperfections: Imperfections;
   /** "auto" = trust the G-code's curr_bed_type when present (print.ts meta),
    *  else textured. An STL has no bed in file; auto means textured there. */
@@ -348,6 +352,8 @@ export const BOUNDS = {
   subsurface: UNIT,
   vary: { min: 0, max: 2, step: 0.01 },
   gloss: UNIT,
+  tool: { min: 0, max: 63, int: true },
+  paletteSize: { min: 1, max: 8, int: true },
   imperfection: UNIT,
   coolingTauS: { gt: 0, max: 3600, step: 0.5, slider: { min: 1, max: 60 } },
   fanCooling: { min: 0, max: 20, step: 0.05, slider: { min: 0, max: 3 } },
@@ -462,13 +468,37 @@ function parseImperfections(v: unknown, path: string): Imperfections {
   };
 }
 
-function parseFilament(v: unknown, path: string): FilamentChoice {
+function parseFinish(v: unknown, path: string): FilamentFinish {
   const o = object(v, path);
   const presetId = o.presetId === null ? null : oneOf(o.presetId, at(path, "presetId"), FILAMENT_PRESET_IDS);
   return {
     presetId,
     recipe: parseRecipe(o.recipe, at(path, "recipe")),
     gloss: num(o.gloss, at(path, "gloss"), BOUNDS.gloss),
+  };
+}
+
+function parsePalette(v: unknown, path: string): FilamentChoice["palette"] {
+  if (v == null) return null;
+  const o = object(v, path);
+  const items = array(o.slots, at(path, "slots"));
+  num(items.length, at(path, "slots"), BOUNDS.paletteSize);
+  const seen = new Set<number>();
+  const slots = items.map((item, index) => {
+    const key = at(at(path, "slots"), index);
+    const tool = num(object(item, key).tool, at(key, "tool"), BOUNDS.tool);
+    if (seen.has(tool)) fail(at(key, "tool"), "duplicate tool");
+    seen.add(tool);
+    return { tool, ...parseFinish(item, key) };
+  });
+  return { source: text(o.source, at(path, "source")), slots };
+}
+
+function parseFilament(v: unknown, path: string): FilamentChoice {
+  const o = object(v, path);
+  return {
+    ...parseFinish(o, path),
+    palette: parsePalette(o.palette, at(path, "palette")),
     imperfections: parseImperfections(o.imperfections, at(path, "imperfections")),
     bed: oneOf(o.bed, at(path, "bed"), ["auto", ...BED_TYPES]),
   };
@@ -677,6 +707,7 @@ export function defaultDocument(): BoothDocument {
     version: DOC_VERSION,
     slicing: { ...DEFAULT_SLICE },
     filament: {
+      palette: null,
       presetId: "petg-basic",
       recipe: structuredClone(FILAMENT_PRESETS["petg-basic"].recipe),
       gloss: DEFAULT_GLOSS,
@@ -700,4 +731,15 @@ export function defaultDocument(): BoothDocument {
     },
     props: [],
   };
+}
+
+/** Deep equality for plain JSON data. */
+export function isSame(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => isSame(x, b[i]));
+  }
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && isSame(Reflect.get(a, k), Reflect.get(b, k)));
 }

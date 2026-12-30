@@ -5,8 +5,8 @@
  * studio) lives here, so panels never hand-write it.
  */
 import {
-  DEFAULT_GLOSS, deg, m, watts,
-  type AreaLight, type BoothDocument, type FilamentPresetId, type LookId, type OpticsPresetId, type PropShape, type Rgb, type ScrimLight, type StudioLight,
+  DEFAULT_GLOSS, deg, isSame, m, watts,
+  type AreaLight, type BoothDocument, type FilamentFinish, type FilamentPresetId, type LookId, type OpticsPresetId, type PropShape, type Rgb, type ScrimLight, type StudioLight,
   type StudioProp, type Vec3,
 } from "./document";
 import { FILAMENT_PRESETS, LOOK_PRESETS, OPTICS_PRESETS } from "./presets";
@@ -28,6 +28,28 @@ export function applyFilamentPreset(id: FilamentPresetId): Edit {
     draft.filament.presetId = id;
     draft.filament.recipe = structuredClone(FILAMENT_PRESETS[id].recipe);
     draft.filament.gloss = DEFAULT_GLOSS;
+  };
+}
+
+export function editFinish(
+  target: { source: string; tool: number; original: FilamentFinish } | null,
+  change: (finish: FilamentFinish) => void,
+): Edit {
+  return ({ filament }) => {
+    if (!target) return change(filament);
+    const { source, tool, original } = target;
+    if (filament.palette?.source !== source) filament.palette = { source, slots: [] };
+    const slots = filament.palette.slots;
+    let slot = slots.find((s) => s.tool === tool);
+    if (!slot) {
+      slot = { ...structuredClone(original), tool };
+      slots.push(slot);
+    }
+    change(slot);
+    if (isSame(slot, { ...original, tool })) {
+      slots.splice(slots.indexOf(slot), 1);
+      if (!slots.length) filament.palette = null;
+    }
   };
 }
 

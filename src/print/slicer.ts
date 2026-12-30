@@ -7,9 +7,12 @@
 import { EngineConnection, workerTransport } from "@muon3d/slicer-engine-protocol";
 import type { Config } from "@muon3d/slicer-engine-protocol";
 import type { SliceSettings } from "../document";
+import type { FilamentSlot } from "../print";
 import presets from "./a1mini-0.4.json";
 import { orcaOverrides } from "./orca";
 import { placeOnBed, triangleSoup } from "./stl";
+import { isZip, projectFrom3mf } from "./threemf";
+import type { ProjectMesh } from "./threemf";
 
 const ENGINE_FOLDER = `${import.meta.env.BASE_URL}slicer/engine/`;
 
@@ -32,10 +35,12 @@ function bedCentre(machine: Config): [number, number] {
 }
 
 /**
- * G-code text for `stl` sliced with `settings`. Aborting `signal` ends the
+ * G-code and source filaments for an STL or project 3MF. Aborting `signal` ends the
  * engine worker at once and rejects the call.
  */
-export async function sliceStl(stl: ArrayBuffer, settings: SliceSettings, signal: AbortSignal): Promise<string> {
+export async function sliceModel(bytes: ArrayBuffer, settings: SliceSettings, signal: AbortSignal): Promise<{ text: string; palette?: FilamentSlot[] }> {
+  signal.throwIfAborted();
+  const model: ProjectMesh = isZip(bytes) ? await projectFrom3mf(bytes) : { positions: triangleSoup(bytes) };
   signal.throwIfAborted();
   const base = new URL(ENGINE_FOLDER, globalThis.location.href);
   const manifestRes = await fetch(new URL("manifest.json", base), { signal });
@@ -46,16 +51,20 @@ export async function sliceStl(stl: ArrayBuffer, settings: SliceSettings, signal
   const stop = (): void => { conn.close(); worker.terminate(); };
   signal.addEventListener("abort", stop, { once: true });
   try {
-    await conn.open({ name: "filament-booth", version: "0.0.0" }, { required: ["slice"] });
+    const { paint } = model;
+    await conn.open({ name: "filament-booth", version: "0.0.0" }, { required: paint ? ["slice", "paint.v1"] : ["slice"] });
     await conn.request("load", { variant: "auto" });
     const [cx, cy] = bedCentre(presets.machine);
-    const positions = placeOnBed(triangleSoup(stl), cx, cy);
+    const positions = placeOnBed(model.positions, cx, cy);
+    const filaments = paint ? paint.palette.map(({ colorHex }) => ({ ...presets.filaments[0], filament_colour: [colorHex ?? ""] })) : presets.filaments;
+    // The booth never prints or needs a purge tower. Orca's default tower sits outside this bed.
+    const process = { ...presets.process, ...orcaOverrides(settings), ...(paint && { enable_prime_tower: "0" }) };
     const res = await conn.request("slice", {
-      configs: { machine: presets.machine, process: { ...presets.process, ...orcaOverrides(settings) }, filaments: presets.filaments },
-      objects: [{ name: "part.stl", mesh: { positions } }],
+      configs: { machine: presets.machine, process, filaments },
+      objects: [{ name: "part.stl", mesh: { positions }, paint: paint && { filaments: paint.filaments } }],
       output: { toolpaths: false, toolpathExtras: false },
     }, { transfer: "auto", signal });
-    return new TextDecoder().decode(res.gcode);
+    return { text: new TextDecoder().decode(res.gcode), palette: paint?.palette };
   } finally {
     signal.removeEventListener("abort", stop);
     stop();
