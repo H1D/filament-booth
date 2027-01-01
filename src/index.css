@@ -365,26 +365,24 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 /* ---- stage overlays --------------------------------------------------------------- */
 
 .empty { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
-@media (pointer: coarse) { .empty::before { display: none; } }
+@media (pointer: coarse), (max-width: 40rem) { .empty::before { display: none; } }
 .empty::before {
   content: ""; position: absolute; inset: 1.25rem;
   border: 1px dashed var(--line); border-radius: 12px;
 }
 .empty-card {
   position: relative; display: grid; justify-items: center; gap: 0.75rem; text-align: center;
-  max-width: 26rem; padding: 1.5rem; pointer-events: auto; color: var(--text-dim);
-}
-.empty-mark .icon { width: 28px; height: 28px; color: var(--accent); }
-.empty-card h2 { font-size: 17px; font-weight: 600; color: var(--text); }
-.empty-card b { color: var(--text); font-weight: 600; }
-.empty-card .actions { justify-content: center; }
-/* In OrcaSlicer nothing is dropped here: no drop outline, and a card that reads over the studio's paper. */
-.orca-empty::before { display: none; }
-.orca-empty .empty-card {
-  overflow-wrap: anywhere; max-width: min(26rem, 95%);
+  max-width: min(26rem, 95%); max-height: 95%; overflow: auto; overflow-wrap: anywhere;
+  padding: 1.5rem; pointer-events: auto; color: var(--text-dim);
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
   box-shadow: 0 8px 28px oklch(0 0 0 / 0.35);
 }
+.empty-mark .icon { width: 28px; height: 28px; color: var(--accent); }
+.empty-card h2 { font-size: 17px; font-weight: 600; color: var(--text); text-wrap: balance; }
+.empty-card b { color: var(--text); font-weight: 600; }
+.empty-card .actions { justify-content: center; }
+/* In OrcaSlicer nothing is dropped here. */
+.orca-empty::before { display: none; }
 .orca-empty .busy-bar { width: 9rem; }
 
 .overlays {
@@ -588,7 +586,12 @@ progress:indeterminate::-webkit-progress-bar {
   .status-film, .status-viewport { display: none; }
 }
 
+@media (max-width: 52rem) and (max-height: 45rem) {
+  .empty-mark { display: none; }
+}
+
 @media (max-width: 40rem) {
+  .empty-card { padding: 0.875rem; gap: 0.5rem; }
   /* The top bar fits a 360 px phone, with the agent badge too: small words under the icons, tight gaps. */
   .topbar { gap: 0.2rem; padding: 0 0.35rem; }
   .photo { padding: 0 0.6rem; }
